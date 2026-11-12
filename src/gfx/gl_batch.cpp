@@ -28,6 +28,7 @@ out vec2 v_local;
 out vec2 v_virtual;
 out vec2 v_uv;
 out float v_t;
+out vec3 v_plane;
 flat out vec2 v_half;
 flat out vec4 v_top;
 flat out vec4 v_bottom;
@@ -57,6 +58,50 @@ void main()
         virt = a_rect.xy + 0.5 * size + vec2(c * centred.x - s * centred.y,
                                              s * centred.x + c * centred.y);
     }
+    v_plane = vec3(corner, 1.0);
+    if (shape == 9)
+    {
+        // A quad: the corners, clockwise from the top left, are in the rect
+        // and border slots. A rectangle seen in perspective has its depth at
+        // each corner in how its diagonals cut each other: a corner whose
+        // diagonal is cut short of its middle is nearer. Weighting the
+        // plane's coordinates by that (q) and dividing again per pixel gives
+        // the projective mapping, so the picture does not bend at the
+        // diagonal as two flat triangles would.
+        vec2 p0 = a_rect.xy;
+        vec2 p1 = a_rect.zw;
+        vec2 p2 = a_border.xy;
+        vec2 p3 = a_border.zw;
+        vec2 d0 = p2 - p0;
+        vec2 d1 = p3 - p1;
+        vec2 e = p1 - p0;
+        float den = d0.x * d1.y - d0.y * d1.x;
+        float t = 0.5;
+        float s = 0.5;
+        if (abs(den) > 1e-6)
+        {
+            t = (e.x * d1.y - e.y * d1.x) / den;
+            s = (e.x * d0.y - e.y * d0.x) / den;
+        }
+        if (t <= 0.01 || t >= 0.99 || s <= 0.01 || s >= 0.99)
+        {
+            t = 0.5;
+            s = 0.5;
+        }
+        // kCorners: (0,0) top left, (1,0) top right, (1,1) bottom right, (0,1) bottom left.
+        float q;
+        if (corner.y < 0.5)
+        {
+            virt = corner.x < 0.5 ? p0 : p1;
+            q = corner.x < 0.5 ? 1.0 / (1.0 - t) : 1.0 / (1.0 - s);
+        }
+        else
+        {
+            virt = corner.x < 0.5 ? p3 : p2;
+            q = corner.x < 0.5 ? 1.0 / s : 1.0 / t;
+        }
+        v_plane = vec3(corner * q, q);
+    }
     v_virtual = virt;
     v_local = centred;
     v_half = 0.5 * size;
@@ -82,6 +127,7 @@ in vec2 v_local;
 in vec2 v_virtual;
 in vec2 v_uv;
 in float v_t;
+in vec3 v_plane;
 flat in vec2 v_half;
 flat in vec4 v_top;
 flat in vec4 v_bottom;
@@ -186,6 +232,17 @@ void main()
         float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
         float d = length(pa - ba * h) - 0.5 * v_params.y;
         color = vec4(fill.rgb, fill.a * clamp(0.5 - d / px, 0.0, 1.0));
+    }
+    else if (shape == 9)
+    {
+        // A quad: the place on its plane, then the picture there. The edge
+        // fades over one output pixel, measured on the plane.
+        vec2 st = v_plane.xy / v_plane.z;
+        vec4 tint = mix(v_top, v_bottom, clamp(st.y, 0.0, 1.0));
+        color = v_params.x > 0.5 ? texture(u_texture, mix(v_extra.xy, v_extra.zw, st)) * tint
+                                 : tint;
+        vec2 inside = min(st, 1.0 - st) / max(fwidth(st), vec2(1e-6));
+        color.a *= clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
     }
     else if (shape == 8)
     {

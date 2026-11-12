@@ -270,6 +270,22 @@ void DrawList::image(std::uint32_t texture, const Rect &r, const Rect &uv, Color
     set4(i.extra, uv.x, uv.y, uv.x + uv.w, uv.y + uv.h);
 }
 
+void DrawList::quad(std::uint32_t texture, const Point (&corners)[4], const Rect &uv, Color top,
+                    Color bottom)
+{
+    Instance &i = append(texture);
+    // The corners ride in the rectangle and border slots, which a quad has
+    // no other use for; the shader finds each corner's depth from them.
+    set4(i.rect, apply_x(corners[0].x), apply_y(corners[0].y), apply_x(corners[1].x),
+         apply_y(corners[1].y));
+    set4(i.border_color, apply_x(corners[2].x), apply_y(corners[2].y), apply_x(corners[3].x),
+         apply_y(corners[3].y));
+    set_color(i.color_top, top);
+    set_color(i.color_bottom, bottom);
+    set4(i.params, texture != 0 ? 1.0f : 0.0f, 0.0f, 0.0f, static_cast<float>(Shape::quad));
+    set4(i.extra, uv.x, uv.y, uv.x + uv.w, uv.y + uv.h);
+}
+
 float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_view text, float x,
                      float baseline, float size, Color color, Align align, float tracking)
 {

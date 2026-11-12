@@ -74,6 +74,30 @@ TEST(DrawList, TransformsScaleAboutOriginAndCompose)
     EXPECT_FLOAT_EQ(i[2].rect[0], 100.0f);
 }
 
+TEST(DrawList, QuadCarriesItsFourCornersAndPicture)
+{
+    DrawList list;
+    list.push_transform(2.0f, 0.0f, 0.0f, 5.0f, 0.0f);
+    const hui::gfx::Point corners[4] = {{10, 10}, {40, 12}, {38, 60}, {12, 58}};
+    list.quad(7, corners, {0.0f, 0.0f, 1.0f, 0.5f}, Color{1, 1, 1, 1}, Color{0, 0, 0, 0.5f});
+    list.pop_transform();
+    list.quad(0, corners, hui::gfx::kFullUv, Color{}, Color{});
+    ASSERT_EQ(list.runs().size(), 1u); // the flat one joins the picture's run
+    EXPECT_EQ(list.runs()[0].texture, 7u);
+    const auto &i = list.instances();
+    EXPECT_EQ(i[0].params[3], static_cast<float>(Shape::quad));
+    EXPECT_FLOAT_EQ(i[0].params[0], 1.0f); // textured
+    EXPECT_FLOAT_EQ(i[1].params[0], 0.0f); // the tint alone
+    // Top left, top right in rect; bottom right, bottom left in the border slot.
+    EXPECT_FLOAT_EQ(i[0].rect[0], 25.0f); // 10 * 2 + 5
+    EXPECT_FLOAT_EQ(i[0].rect[3], 24.0f);
+    EXPECT_FLOAT_EQ(i[0].border_color[0], 81.0f);
+    EXPECT_FLOAT_EQ(i[0].border_color[3], 116.0f);
+    EXPECT_FLOAT_EQ(i[0].extra[3], 0.5f);
+    EXPECT_FLOAT_EQ(i[0].color_bottom[3], 0.5f);
+    EXPECT_FLOAT_EQ(i[1].rect[0], 10.0f);
+}
+
 TEST(DrawList, OpacityMultipliesAlpha)
 {
     DrawList list;

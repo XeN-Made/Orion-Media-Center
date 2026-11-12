@@ -88,6 +88,14 @@ enum class Shape : std::uint8_t
     star = 6,         // five-pointed star inscribed in the rect
     arc = 7,          // ring sector: gauges, spinners, radial menus
     chamfer = 8,      // rectangle with cut (45 degree) corners, optional border
+    quad = 9,         // any four corners, filled or textured in perspective
+};
+
+// A point in virtual pixels.
+struct Point
+{
+    float x = 0.0f;
+    float y = 0.0f;
 };
 
 // One instanced quad; field order matches the vertex attributes.
@@ -168,6 +176,14 @@ class DrawList
     // The blurred copy of what is behind r (see gfx::Renderer), for frosted
     // panels. texture is the frame's glass texture.
     void glass(std::uint32_t texture, const Rect &r, float radius, Color tint);
+    // A flat rectangle seen in perspective: its four corners on screen,
+    // clockwise from its top left. The picture (texture 0: none, the tint
+    // alone) is spread over it as over that plane, not as over two flat
+    // triangles, so a cover on a turned case keeps its straight lines; the
+    // tint blends from its top edge to its bottom one. Edges are smoothed.
+    // The corners must make a convex shape.
+    void quad(std::uint32_t texture, const Point (&corners)[4], const Rect &uv, Color top,
+              Color bottom);
     // Filled simple polygon (convex or concave) from interleaved x, y pairs.
     // Edges are not anti-aliased by the shader: keep polygons small or thin.
     void polygon(const float *xy, int count, Color fill);
