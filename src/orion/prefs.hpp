@@ -148,6 +148,7 @@ struct Placement
 //     "sort": "recent",
 //     "view": "grid",
 //     "case_pictures": true,
+//     "cases_3d": true,
 //     "square_covers": false,
 //     "reopen_last_tab": true,
 //     "group_systems": true,
@@ -210,6 +211,9 @@ struct LibraryPrefs
     // Cases view puts covers in the pictures of real cases (ORION's and the
     // player's, /data/orion/cases); off draws ORION's own plain case for all.
     bool case_pictures = true;
+    // Cases view draws each case as a box with depth, turned toward the
+    // shelf's middle; off, flat.
+    bool cases_3d = true;
     // SteamGridDB's square covers instead of its portrait ones, for players
     // whose tabs show square icons.
     bool square_covers = false;

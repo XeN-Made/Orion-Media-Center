@@ -37,6 +37,7 @@ enum : int
     kSort,
     kView,
     kCasePictures,
+    kCases3d,
     kReopen,
     kContinueRow,
     kGroupSystems,
@@ -732,6 +733,8 @@ void SettingsPanel::build_library(const LibraryPrefs &prefs)
         .description = tr("Grid of covers, big cases three to a screen, or a list");
     form_.add_toggle(kCasePictures, tr("Case pictures"), prefs.case_pictures).description =
         tr("Cases view puts each cover in a picture of its console's case; off draws a plain one");
+    form_.add_toggle(kCases3d, tr("3D cases"), prefs.cases_3d).description =
+        tr("Cases view shows each case with its depth and spine, turned toward the middle");
     form_.add_toggle(kReopen, tr("Reopen on last tab"), prefs.reopen_last_tab).description =
         tr("ORION starts on the tab you left it on");
     form_.add_toggle(kContinueRow, tr("Continue playing"), prefs.continue_row).description =
@@ -1997,6 +2000,9 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
         return Change::prefs;
     case kCasePictures:
         prefs->case_pictures = form_.toggle_value(kCasePictures);
+        return Change::prefs;
+    case kCases3d:
+        prefs->cases_3d = form_.toggle_value(kCases3d);
         return Change::prefs;
     case kGridShape:
         prefs->square_covers = form_.choice_index(kGridShape) == 1;

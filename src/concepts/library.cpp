@@ -1648,6 +1648,8 @@ class Library final : public app::Concept
                 ui::CardItem &to = cases_.item(i);
                 to.texture = from.texture;
                 to.image_aspect = from.image_aspect;
+                // A 3D case is its own shape: no flat bed of the theme under it.
+                to.bare = prefs_.cases_3d;
             }
             // The three in view and two either side, ready for a turn.
             constexpr int kReach = 3;
@@ -1660,6 +1662,9 @@ class Library final : public app::Concept
         }
         if (sharp != context_.sharp_icons)
             context_.sharp_icons = std::move(sharp);
+        // A 3D case darkens itself with distance (draw_case_3d): the shelf's
+        // fade would show its layers through each other.
+        cases_.style.neighbour_fade = prefs_.cases_3d ? 0.0f : 0.3f;
         cases_.set_active(!header_focus_);
         cases_.update(dt);
     }
@@ -9202,21 +9207,38 @@ class Library final : public app::Concept
                         const ui::CardItem &item, const Title &title, float radius) const
     {
         gfx::DrawList &list = canvas.list;
-        const bool sharp = title.sharp_texture != 0 && title.sharp_height > 0;
-        const std::uint32_t texture = sharp ? title.sharp_texture : item.texture;
+        const auto [texture, uv] = cover_crop(item, title, drawn.w / std::max(drawn.h, 1.0f));
         if (texture == 0)
         {
             list.gradient_rect(drawn, radius, item.top, item.bottom);
-            const std::string letters = monogram(item.title);
-            ui::text(list, canvas.fonts.display, letters.c_str(), cover.cx(),
-                     cover.y + cover.h * 0.5f + cover.h * 0.12f, cover.h * 0.3f,
-                     Color::rgb(0xffffff, 0.9f), gfx::Align::center);
+            draw_monogram(canvas, cover, item);
             return;
         }
+        list.image(texture, drawn, uv, Color::rgb(0xffffff), radius);
+    }
+
+    // A cover's letters, for a title with no picture yet.
+    static void draw_monogram(ui::Canvas &canvas, const Rect &cover, const ui::CardItem &item)
+    {
+        const std::string letters = monogram(item.title);
+        ui::text(canvas.list, canvas.fonts.display, letters.c_str(), cover.cx(),
+                 cover.y + cover.h * 0.5f + cover.h * 0.12f, cover.h * 0.3f,
+                 Color::rgb(0xffffff, 0.9f), gfx::Align::center);
+    }
+
+    // The picture a cover shows and the part of it that fills a frame of
+    // the given shape (width over height), trimmed evenly at the edges that
+    // differ. Texture 0: it has no picture yet.
+    std::pair<std::uint32_t, Rect> cover_crop(const ui::CardItem &item, const Title &title,
+                                              float shape) const
+    {
+        const bool sharp = title.sharp_texture != 0 && title.sharp_height > 0;
+        const std::uint32_t texture = sharp ? title.sharp_texture : item.texture;
+        if (texture == 0)
+            return {0u, gfx::kFullUv};
         const float picture =
             sharp ? static_cast<float>(title.sharp_width) / static_cast<float>(title.sharp_height)
                   : std::max(0.2f, item.image_aspect);
-        const float shape = drawn.w / std::max(drawn.h, 1.0f);
         Rect uv = sharp ? Rect{0.0f, 0.0f, 1.0f, 1.0f} : item.uv;
         if (picture > shape)
         {
@@ -9230,7 +9252,7 @@ class Library final : public app::Concept
             uv.y += uv.h * (1.0f - keep) * 0.5f;
             uv.h *= keep;
         }
-        list.image(texture, drawn, uv, Color::rgb(0xffffff), radius);
+        return {texture, uv};
     }
 
     // The player's picture of this title's case (<state_dir>/cases), if any.
@@ -9260,13 +9282,25 @@ class Library final : public app::Concept
     void draw_cover_fitted(ui::Canvas &canvas, const Rect &window, const ui::CardItem &item,
                            const Title &title, const library::CaseTemplate &shell) const
     {
-        const bool sharp = title.sharp_texture != 0 && title.sharp_height > 0;
-        const std::uint32_t texture = sharp ? title.sharp_texture : item.texture;
-        if (texture == 0 || shell.width <= 0 || shell.height <= 0 || shell.window_h <= 0.0f)
+        const auto [texture, uv] =
+            cover_in_window(item, title, shell, window.w / std::max(window.h, 1.0f));
+        if (texture == 0)
         {
             draw_cover_art(canvas, window, window, item, title, 0.0f);
             return;
         }
+        canvas.list.image(texture, window, uv, Color::rgb(0xffffff), 0.0f);
+    }
+
+    // The part of a cover a case picture's window frames (draw_cover_fitted).
+    std::pair<std::uint32_t, Rect> cover_in_window(const ui::CardItem &item, const Title &title,
+                                                   const library::CaseTemplate &shell,
+                                                   float window_shape) const
+    {
+        const bool sharp = title.sharp_texture != 0 && title.sharp_height > 0;
+        const std::uint32_t texture = sharp ? title.sharp_texture : item.texture;
+        if (texture == 0 || shell.width <= 0 || shell.height <= 0 || shell.window_h <= 0.0f)
+            return cover_crop(item, title, window_shape);
         const float picture =
             sharp ? static_cast<float>(title.sharp_width) / static_cast<float>(title.sharp_height)
                   : std::max(0.2f, item.image_aspect);
@@ -9284,7 +9318,7 @@ class Library final : public app::Concept
             uv.x += uv.w * kGbaBand;
             uv.w *= 1.0f - kGbaBand;
         }
-        canvas.list.image(texture, window, uv, Color::rgb(0xffffff), 0.0f);
+        return {texture, uv};
     }
 
     // A game in a case picture: the cover in its window, the picture over it
@@ -9328,11 +9362,281 @@ class Library final : public app::Concept
             draw_aurora_ring(list, art, kRadius, focus);
     }
 
+    // ---- 3D cases ----
+
+    // A case as a box on the shelf, seen by an eye in front of the screen's
+    // middle: its front lies on the cell the shelf gave it, its depth goes
+    // into the screen, and it is turned about its upright axis (positive
+    // turns its front toward the left).
+    struct CaseBox
+    {
+        float cx = 0.0f;
+        float depth = 0.0f;
+        float cos_yaw = 1.0f;
+        float sin_yaw = 0.0f;
+        static constexpr float kEye = 1500.0f; // the eye's distance from the screen
+
+        // Where a point of the box lands on screen: x and y as on the
+        // unturned front, z how far behind the front.
+        gfx::Point at(float x, float y, float z = 0.0f) const
+        {
+            constexpr float kMidX = gfx::kVirtualWidth * 0.5f;
+            constexpr float kMidY = gfx::kVirtualHeight * 0.5f;
+            const float dx = x - cx;
+            const float dz = z - depth * 0.5f;
+            const float rx = dx * cos_yaw - dz * sin_yaw;
+            const float rz = dx * sin_yaw + dz * cos_yaw + depth * 0.5f;
+            const float scale = kEye / (kEye + rz);
+            return {kMidX + (cx + rx - kMidX) * scale, kMidY + (y - kMidY) * scale};
+        }
+        // A rectangle of the front as the screen shows it.
+        void front(gfx::DrawList &list, const Rect &r, std::uint32_t texture, const Rect &uv,
+                   Color top, Color bottom) const
+        {
+            const gfx::Point corners[4] = {at(r.x, r.y), at(r.x + r.w, r.y),
+                                           at(r.x + r.w, r.y + r.h), at(r.x, r.y + r.h)};
+            list.quad(texture, corners, uv, top, bottom);
+        }
+        void front(gfx::DrawList &list, const Rect &r, Color top, Color bottom) const
+        {
+            front(list, r, 0u, gfx::kFullUv, top, bottom);
+        }
+        // Part of a side (x on the front's left or right edge) between two
+        // depths and two heights, wound so that it faces out.
+        void side(gfx::DrawList &list, float x, bool left, float z0, float z1, float y0, float y1,
+                  std::uint32_t texture, const Rect &uv, Color top, Color bottom) const
+        {
+            const float z_near = left ? z1 : z0;
+            const float z_far = left ? z0 : z1;
+            const gfx::Point corners[4] = {at(x, y0, z_near), at(x, y0, z_far), at(x, y1, z_far),
+                                           at(x, y1, z_near)};
+            list.quad(texture, corners, uv, top, bottom);
+        }
+        // How much a length on the front near (x, y) is drawn larger or smaller.
+        float scale_at(float x, float y) const
+        {
+            return (at(x, y + 50.0f).y - at(x, y - 50.0f).y) / 100.0f;
+        }
+        // Moves the flat drawing that follows so that (x, y) lands where the
+        // front shows it, at that point's size: text and marks, which stay
+        // upright rather than turn with the case.
+        void push_at(gfx::DrawList &list, float x, float y) const
+        {
+            const gfx::Point to = at(x, y);
+            list.push_transform(scale_at(x, y), x, y, to.x - x, to.y - y);
+        }
+    };
+
+    // Whether four corners on screen go round clockwise: a face turned
+    // toward the eye (y grows downward).
+    static bool facing(const gfx::Point (&c)[4])
+    {
+        float area = 0.0f;
+        for (int i = 0; i < 4; ++i)
+        {
+            const gfx::Point &a = c[i];
+            const gfx::Point &b = c[(i + 1) % 4];
+            area += a.x * b.y - b.x * a.y;
+        }
+        return area > 2.0f;
+    }
+
+    // A game in Cases view as a box: its spine (or, on the other side, its
+    // opening edge) and its front, turned toward the shelf's middle the
+    // further it stands from it, as cases on a shelf look from in front.
+    void draw_case_3d(ui::Canvas &canvas, const Rect &cell, const ui::CardItem &item,
+                      float focus) const
+    {
+        gfx::DrawList &list = canvas.list;
+        const Title &title = titles()[static_cast<std::size_t>(item.tag)];
+        const library::CaseTemplate *shell = case_template(title);
+        const CaseBand band = case_band(title);
+        const Color white = Color::rgb(0xffffff);
+        CaseBox box;
+        // The one in focus faces the player; the others turn their fronts
+        // toward the middle, a neighbour (about 500 px off it) by about two
+        // fifths of a right angle, showing their spines. Following the case's
+        // place, the turn eases as the shelf slides.
+        const float from_middle = cell.cx() - gfx::kVirtualWidth * 0.5f;
+        const float yaw = -std::clamp(from_middle / 700.0f, -1.0f, 1.0f) * 0.85f;
+        // Turned, its near edge comes closer and grows: the box is made
+        // smaller by as much, so that edge keeps to the cell and clears the
+        // name under it.
+        const float fit =
+            CaseBox::kEye / (CaseBox::kEye + cell.w * 0.5f * std::fabs(std::sin(yaw)));
+        const Rect art{cell.cx() - cell.w * fit * 0.5f, cell.cy() - cell.h * fit * 0.5f,
+                       cell.w * fit, cell.h * fit};
+        box.cx = art.cx();
+        box.depth = std::round(art.w * 0.14f);
+        box.cos_yaw = std::cos(yaw);
+        box.sin_yaw = std::sin(yaw);
+        const float x0 = art.x;
+        const float x1 = art.x + art.w;
+        const float y0 = art.y;
+        const float y1 = art.y + art.h;
+        const float d = box.depth;
+
+        // Its shadow on the shelf.
+        const gfx::Point foot_l = box.at(x0, y1, d * 0.5f);
+        const gfx::Point foot_r = box.at(x1, y1, d * 0.5f);
+        list.shadow({std::min(foot_l.x, foot_r.x) + 6.0f, foot_l.y - 12.0f,
+                     std::fabs(foot_r.x - foot_l.x) - 12.0f, 24.0f},
+                    12.0f, 20.0f, Color::rgb(0x000000, 0.55f));
+        const bool aurora = shown_.chrome.focus == orion::FocusRing::aurora && focus > 0.01f;
+        if (aurora)
+        {
+            const float time = context_.settings.reduced_motion ? 0.0f : clock_;
+            const Color light = hsv(std::fmod(time * 0.05f, 1.0f), 0.55f, 1.0f);
+            list.glow(art, 7.0f, 30.0f * focus, light.with_alpha(0.5f * focus));
+        }
+
+        // The side that shows: the spine on the left, the opening edge on
+        // the right. Away from the light, so darker than the front.
+        const gfx::Point spine[4] = {box.at(x0, y0, d), box.at(x0, y0), box.at(x0, y1),
+                                     box.at(x0, y1, d)};
+        const gfx::Point edge[4] = {box.at(x1, y0), box.at(x1, y0, d), box.at(x1, y1, d),
+                                    box.at(x1, y1)};
+        const Color shade_top = gfx::mix(band.rim, Color::rgb(0x000000), 0.35f);
+        const Color shade_bottom = gfx::mix(band.rim, Color::rgb(0x000000), 0.6f);
+        const bool header = shown_.chrome.badges && shell == nullptr;
+        const float band_frac = header ? (band.console ? 0.125f : 0.115f) : 0.0f;
+        const bool spine_shows = facing(spine);
+        const bool edge_shows = !spine_shows && facing(edge);
+        if (spine_shows)
+        {
+            list.quad(0u, spine, gfx::kFullUv, shade_top, shade_bottom);
+            // The printed spine inside the plastic: the header's colour at
+            // its top, then a thin slice of the cover's left edge.
+            const float inset = d * 0.14f;
+            const float top = y0 + art.h * 0.02f;
+            const float bottom = y1 - art.h * 0.02f;
+            const float split = top + (bottom - top) * band_frac;
+            const Color dim = Color::rgb(0xb4b4b4);
+            if (band_frac > 0.0f)
+                box.side(list, x0, true, inset, d - inset, top, split, 0u, gfx::kFullUv,
+                         gfx::mix(band.fill, Color::rgb(0x000000), 0.25f),
+                         gfx::mix(band.fill, Color::rgb(0x000000), 0.25f));
+            const auto [texture, uv] = cover_crop(item, title, 0.75f);
+            if (texture != 0)
+                box.side(list, x0, true, inset, d - inset, split, bottom, texture,
+                         {uv.x, uv.y, uv.w * 0.06f, uv.h}, dim, dim);
+            else
+                box.side(list, x0, true, inset, d - inset, split, bottom, 0u, gfx::kFullUv,
+                         gfx::mix(item.top, Color::rgb(0x000000), 0.3f),
+                         gfx::mix(item.bottom, Color::rgb(0x000000), 0.3f));
+        }
+        else if (edge_shows)
+        {
+            list.quad(0u, edge, gfx::kFullUv, shade_top, shade_bottom);
+            // The sleeve's edge, a pale line along the middle of the side.
+            box.side(list, x1, false, d * 0.42f, d * 0.58f, y0 + art.h * 0.02f, y1 - art.h * 0.02f,
+                     0u, gfx::kFullUv, Color::rgb(0xffffff, 0.16f), Color::rgb(0xffffff, 0.08f));
+        }
+
+        // The front.
+        Rect window = art;
+        if (shell != nullptr)
+        {
+            window = {art.x + shell->window_x * art.w, art.y + shell->window_y * art.h,
+                      shell->window_w * art.w, shell->window_h * art.h};
+            if (shell->window_solid)
+                box.front(list, art, shell->texture, gfx::kFullUv, white, white);
+            const auto [texture, uv] =
+                cover_in_window(item, title, *shell, window.w / std::max(window.h, 1.0f));
+            if (texture != 0)
+                box.front(list, window, texture, uv, white, white);
+            else
+                box.front(list, window, item.top, item.bottom);
+            if (!shell->window_solid)
+                box.front(list, art, shell->texture, gfx::kFullUv, white, white);
+        }
+        else
+        {
+            // As draw_case lays it out, each part laid on the turned front.
+            box.front(list, art, band.rim, band.rim);
+            box.front(list, art, Color::rgb(0xffffff, 0.22f), Color::rgb(0x000000, 0.18f));
+            const float side = std::round(art.w * (band.console ? 0.018f : 0.024f));
+            const float ends = band.console ? std::round(art.h * 0.02f) : side;
+            const Rect sleeve{art.x + side, art.y + ends, art.w - 2.0f * side, art.h - 2.0f * ends};
+            const float band_h = std::round(sleeve.h * band_frac);
+            box.front(list, sleeve, band.fill, band.fill);
+            if (band.orion)
+                box.front(list, sleeve, Color::rgb(0x1b1450), Color::rgb(0x0b0e20));
+            window = {sleeve.x, sleeve.y + band_h, sleeve.w, sleeve.h - band_h};
+            const auto [texture, uv] = cover_crop(item, title, window.w / std::max(window.h, 1.0f));
+            if (texture != 0)
+                box.front(list, window, texture, uv, white, white);
+            else
+                box.front(list, window, item.top, item.bottom);
+            if (header)
+            {
+                if (band.rule.a > 0.0f)
+                    box.front(list, {sleeve.x, window.y - 2.0f, sleeve.w, 3.0f}, band.rule,
+                              band.rule);
+                box.push_at(list, sleeve.x, sleeve.y + band_h * 0.5f);
+                draw_case_label(canvas, sleeve, band, band_h);
+                list.pop_transform();
+            }
+        }
+        if (item.texture == 0 && title.sharp_texture == 0)
+        {
+            box.push_at(list, window.cx(), window.cy());
+            draw_monogram(canvas, window, item);
+            list.pop_transform();
+        }
+        // The plastic over the cover: a faint sheen, then the case's edge.
+        box.front(list, window, Color::rgb(0xffffff, 0.1f), Color::rgb(0xffffff, 0.0f));
+        const gfx::Point outline[4] = {box.at(x0, y0), box.at(x1, y0), box.at(x1, y1),
+                                       box.at(x0, y1)};
+        for (int i = 0; i < 4; ++i)
+        {
+            const gfx::Point &a = outline[i];
+            const gfx::Point &b = outline[(i + 1) % 4];
+            list.line(a.x, a.y, b.x, b.y, 1.5f, Color::rgb(0xffffff, 0.24f));
+        }
+        // Further from the focus, darker: a veil of the night over the box,
+        // not a fade (which would show each layer through the one above).
+        const float away = std::fabs(from_middle) / (art.w + 70.0f);
+        const float veil = std::min(0.3f * away, 0.8f);
+        if (veil > 0.01f)
+        {
+            const Color night = Color::rgb(0x05060f, veil);
+            list.quad(0u, outline, gfx::kFullUv, night, night);
+            if (spine_shows)
+                list.quad(0u, spine, gfx::kFullUv, night, night);
+            else if (edge_shows)
+                list.quad(0u, edge, gfx::kFullUv, night, night);
+        }
+        if (favourite_of(title.id))
+        {
+            const float r = std::max(16.0f, art.w * 0.06f);
+            const float cx = window.x + window.w - r - 12.0f;
+            const float cy = window.y + r + 12.0f;
+            box.push_at(list, cx, cy);
+            list.circle(cx, cy, r, Color::rgb(0x0b0e20, 0.72f));
+            list.star(cx, cy, r * 0.72f, Color::rgb(0xffc94a));
+            list.pop_transform();
+        }
+        if (aurora)
+        {
+            const float left = std::min(outline[0].x, outline[3].x);
+            const float right = std::max(outline[1].x, outline[2].x);
+            const float top = std::min(outline[0].y, outline[1].y);
+            const float bottom = std::max(outline[2].y, outline[3].y);
+            draw_aurora_ring(list, {left, top, right - left, bottom - top}, 7.0f, focus);
+        }
+    }
+
     // A game in Cases view. The picture is the sharp copy when the app has
     // made one (Context::sharp_icons), else the grid's small one. With the
     // player's picture of its case, the cover goes in that instead.
     void draw_case(ui::Canvas &canvas, const Rect &art, const ui::CardItem &item, float focus) const
     {
+        if (prefs_.cases_3d)
+        {
+            draw_case_3d(canvas, art, item, focus);
+            return;
+        }
         gfx::DrawList &list = canvas.list;
         const Title &title = titles()[static_cast<std::size_t>(item.tag)];
         if (const library::CaseTemplate *shell = case_template(title))
@@ -9416,9 +9720,16 @@ class Library final : public app::Concept
     void draw_case_header(ui::Canvas &canvas, const Rect &sleeve, const Rect &cover,
                           const CaseBand &band, float band_h) const
     {
-        gfx::DrawList &list = canvas.list;
         if (band.rule.a > 0.0f)
-            list.rounded_rect({sleeve.x, cover.y - 2.0f, sleeve.w, 3.0f}, 0.0f, band.rule);
+            canvas.list.rounded_rect({sleeve.x, cover.y - 2.0f, sleeve.w, 3.0f}, 0.0f, band.rule);
+        draw_case_label(canvas, sleeve, band, band_h);
+    }
+
+    // The system's name on a case's header, large at its left.
+    void draw_case_label(ui::Canvas &canvas, const Rect &sleeve, const CaseBand &band,
+                         float band_h) const
+    {
+        gfx::DrawList &list = canvas.list;
         const float size = band_h * 0.6f;
         float x = sleeve.x + band_h * 0.32f;
         const float mid = sleeve.y + band_h * 0.5f;

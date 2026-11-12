@@ -812,6 +812,7 @@ LibraryPrefs load_prefs(const std::string &state_dir)
     prefs.continue_row = root["continue_row"].bool_or(prefs.continue_row);
     prefs.case_pictures = root["case_pictures"].bool_or(prefs.case_pictures);
     prefs.square_covers = root["square_covers"].bool_or(prefs.square_covers);
+    prefs.cases_3d = root["cases_3d"].bool_or(prefs.cases_3d);
     prefs.ask_player = root["ask_player"].bool_or(prefs.ask_player);
     prefs.setup_done = root["setup_done"].bool_or(prefs.setup_done);
     prefs.autostart = root["autostart"].bool_or(prefs.autostart);
@@ -872,6 +873,7 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
     text += std::string("  \"group_systems\": ") + (prefs.group_systems ? "true" : "false") + ",\n";
     text += std::string("  \"continue_row\": ") + (prefs.continue_row ? "true" : "false") + ",\n";
     text += std::string("  \"case_pictures\": ") + (prefs.case_pictures ? "true" : "false") + ",\n";
+    text += std::string("  \"cases_3d\": ") + (prefs.cases_3d ? "true" : "false") + ",\n";
     text += std::string("  \"square_covers\": ") + (prefs.square_covers ? "true" : "false") + ",\n";
     text += std::string("  \"ask_player\": ") + (prefs.ask_player ? "true" : "false") + ",\n";
     text += std::string("  \"setup_done\": ") + (prefs.setup_done ? "true" : "false") + ",\n";

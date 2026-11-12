@@ -954,3 +954,5 @@ author = ORION
 "Portrait" = "Álló"
 "Square suits tabs with square icons. Find other art… on a title replaces a cover it already has" = "A négyzetes a négyzetes ikonokat mutató lapokhoz illik. Egy címen a Más borító… lecseréli a meglévő borítót"
 "The system's name on each cover, and the header across the top of a case" = "A rendszer neve minden borítón, és a fejléc a tok tetején"
+"3D cases" = "3D-tokok"
+"Cases view shows each case with its depth and spine, turned toward the middle" = "A Tokok nézet minden tokot vastagsággal és gerinccel mutat, középre fordítva"

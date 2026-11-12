@@ -565,6 +565,7 @@ author =
 "{0}  ·  {1}" = ""
 
 # src/orion/settings_panel.cpp
+"3D cases" = ""
 "A focused game plays its own music, as on the home screen; yours from /data/orion/hover-music first" = ""
 "A folder of discs (and the folders in it), under /data or /mnt" = ""
 "A game already on the console (the same file, or the same name on the same system) shows once, from the console" = ""
@@ -620,6 +621,7 @@ author =
 "Built in, or a theme file of yours; everything below adjusts it" = ""
 "Case pictures" = ""
 "Cases view puts each cover in a picture of its console's case; off draws a plain one" = ""
+"Cases view shows each case with its depth and spine, turned toward the middle" = ""
 "Category banners" = ""
 "Check for updates" = ""
 "Check now" = ""
