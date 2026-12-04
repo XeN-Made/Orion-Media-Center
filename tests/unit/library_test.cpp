@@ -143,6 +143,72 @@ TEST(Library, MissingRootsGiveAnEmptyLibrary)
     EXPECT_TRUE(library::scan(options).empty());
 }
 
+// ShadowMountPlus finds games in etaHEN/games folders and on the drives'
+// roots too; ORION lists what it can mount.
+TEST(Library, LooksWhereShadowMountPlusLooks)
+{
+    const library::ScanOptions options = library::console_defaults();
+    const auto has = [&](const char *root)
+    { return std::find(options.roots.begin(), options.roots.end(), root) != options.roots.end(); };
+    EXPECT_TRUE(has("/data/homebrew"));
+    EXPECT_TRUE(has("/data/etaHEN/games"));
+    EXPECT_TRUE(has("/mnt/usb3/etaHEN/games"));
+    EXPECT_TRUE(has("/mnt/ext1/homebrew"));
+    EXPECT_TRUE(has("/mnt/usb0"));
+    EXPECT_EQ(options.depth, 1);
+}
+
+TEST(Library, FollowsShadowMountPlusSettings)
+{
+    library::ScanOptions options = library::console_defaults();
+    library::follow_shadowmount(&options,
+                                "[config]\nversion = 2\n\n[scan]\ndepth = 2\n"
+                                "path = /mnt/usb0/MyGames/\npath = relative/ignored\n"
+                                "# path = /mnt/usb1/commented\n[web]\npath = /not/a/scan/root\n",
+                                "/mnt/usb0/One/PPSA12345\n# a note\n\n  /data/two.ffpkg  \n");
+    // Its paths replace the built-in ones, as they do for it.
+    EXPECT_EQ(options.roots, (std::vector<std::string>{"/mnt/usb0/MyGames"}));
+    EXPECT_EQ(options.depth, 2);
+    EXPECT_EQ(options.titles,
+              (std::vector<std::string>{"/mnt/usb0/One/PPSA12345", "/data/two.ffpkg"}));
+
+    // The older file: scanpath= anywhere, recursive_scan for depth 2.
+    library::ScanOptions old = library::console_defaults();
+    library::follow_shadowmount(&old, "scanpath=/mnt/usb1/ps5\nrecursive_scan=1\n", "");
+    EXPECT_EQ(old.roots, (std::vector<std::string>{"/mnt/usb1/ps5"}));
+    EXPECT_EQ(old.depth, 2);
+
+    // No paths of the player's: the built-in ones stay.
+    library::ScanOptions none = library::console_defaults();
+    library::follow_shadowmount(&none, "# scanpath=/data/homebrew\ndebug=1\n", "");
+    EXPECT_EQ(none.roots, library::console_defaults().roots);
+}
+
+TEST(Library, ScansOneLevelDeeperAtDepthTwo)
+{
+    library::ScanOptions options;
+    options.roots = {fixture()}; // its games are one folder down, in homebrew
+    options.icon_cache = fixture() + "/icon-cache";
+    EXPECT_TRUE(library::scan(options).empty());
+    options.depth = 2;
+    EXPECT_EQ(library::scan(options).size(), 7u);
+}
+
+TEST(Library, ListsSingleGamesWhereverTheyAre)
+{
+    library::ScanOptions options;
+    options.icon_cache = fixture() + "/icon-cache";
+    options.titles = {fixture() + "/homebrew/PPSA90103",
+                      fixture() + "/homebrew/Velvet Circuit-PPSA90105-USA.ffpkg",
+                      fixture() + "/homebrew/missing"};
+    const std::vector<Title> titles = library::scan(options);
+    ASSERT_EQ(titles.size(), 2u);
+    EXPECT_NE(find(titles, "PPSA90103"), nullptr);
+    const Title *image = find(titles, "PPSA90105");
+    ASSERT_NE(image, nullptr);
+    EXPECT_EQ(image->source, Source::image);
+}
+
 TEST(Library, ParsesImageNames)
 {
     Title title;

@@ -391,6 +391,15 @@ int main()
     };
     {
         library::ScanOptions scan = library::console_defaults();
+        {
+            // Where the player told ShadowMountPlus to look, so that what it
+            // mounts from there is listed too.
+            std::string config;
+            std::string manual;
+            save::read_file("/data/shadowmount/config.ini", &config, 256u << 10);
+            save::read_file("/data/shadowmount/manual.lst", &manual, 256u << 10);
+            library::follow_shadowmount(&scan, config, manual);
+        }
         std::string param;
         library::Title self;
         const bool known = save::read_file("/app0/sce_sys/param.json", &param) &&
