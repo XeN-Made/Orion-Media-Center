@@ -111,7 +111,8 @@ Image compose_sleeve(const Image &back, const Image &spine, const Image &front,
                                                   static_cast<std::size_t>(x)) *
                                                  4];
                 for (std::size_t c = 0; c < 3; ++c)
-                    out[c] = static_cast<std::uint8_t>(sum[c] / pixels / 2);
+                    out[c] =
+                        static_cast<std::uint8_t>(sum[c] / std::max<std::size_t>(pixels, 1) / 2);
             }
         }
     }
