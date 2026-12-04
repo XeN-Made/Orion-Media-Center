@@ -148,8 +148,7 @@ constexpr int kFtpPort = 2121;
 constexpr const char *kContinueConfig = "/app0/orion-continue.cfg";
 // The band down the left of an older Game Boy Advance box, as a share of its width.
 constexpr float kGbaBand = 0.2f;
-// Games without box art a run looks for by itself (Find box art now: all).
-constexpr std::size_t kArtPerRun = 300;
+
 // How long Circle is held to close ORION.
 constexpr float kHoldToExit = 1.2f;
 // The search panel sits under the first row of covers, so the results of
@@ -4460,7 +4459,6 @@ class Library final : public app::Concept
         art_paused_for_romm_ = true;
         // The run starts again from the games still without a picture.
         art_asked_.clear();
-        art_more_ = false;
     }
 
     // ---- saves between RomM and RetroArch (orion/romm_saves.hpp) ----
@@ -7266,9 +7264,7 @@ class Library final : public app::Concept
         std::string tried;
         if (!retry)
             save::read_file(state + "/art/tried.txt", &tried, 1u << 20);
-        // The tab in view first, then the rest; by itself (not asked for), a
-        // run is a few hundred games, and the next run takes the next few
-        // hundred, so the tab in view leads again each time.
+        // The tab in view first, then the rest: one run takes every game.
         std::vector<int> order(view_.begin(), view_.end());
         std::unordered_set<int> seen(order.begin(), order.end());
         for (int i = 0; i < static_cast<int>(titles().size()); ++i)
@@ -7287,11 +7283,7 @@ class Library final : public app::Concept
                 (!retry && art_asked_.count(title.id) != 0))
                 continue;
             jobs.push_back(art_job(title));
-            if (!retry && jobs.size() >= kArtPerRun)
-                break;
         }
-        if (jobs.size() >= kArtPerRun)
-            return jobs;
         // What a game with box art still lacks: its case's full cover (3D
         // cases) and its disc's picture (the launch scene), each asked once.
         std::string tried_full;
@@ -7317,8 +7309,6 @@ class Library final : public app::Concept
             if (!disc)
                 job.disc_target.clear();
             jobs.push_back(std::move(job));
-            if (jobs.size() >= kArtPerRun)
-                break;
         }
         return jobs;
     }
@@ -7336,9 +7326,7 @@ class Library final : public app::Concept
             return;
         }
         const std::string &state = context_.library.state_dir;
-        // A run by itself takes a few hundred, then the next few hundred
-        // (art_more_), each game once while ORION runs.
-        art_more_ = !manual && count >= kArtPerRun;
+        // A run by itself takes each game once while ORION runs.
         for (const orion::ArtJob &job : jobs)
         {
             if (job.full_only)
@@ -7444,13 +7432,7 @@ class Library final : public app::Concept
         remember_tried(art_.take_missing());
         remember_tried(art_.take_missing_full(), "tried-full.txt");
         remember_tried(art_.take_missing_disc(), "tried-disc.txt");
-        // More games without art: the next run goes on from them.
-        if (std::exchange(art_more_, false) && prefs_.auto_art)
-        {
-            start_art(false);
-            if (art_.running())
-                return;
-        }
+
         // Only case backs and disc pictures were asked: no box art to report.
         if (done.total == 0 && done.failed == 0)
         {
@@ -11653,8 +11635,8 @@ class Library final : public app::Concept
     bool romm_launch_after_ = false;             // the download is a launch's: start it after
     std::unordered_set<std::string> art_asked_;  // games a run by itself took
     std::unordered_set<std::string> full_asked_; // games a run took for a full cover
-    bool art_more_ = false;                      // that run was full: another follows
-    bool art_paused_for_romm_ = false;           // a box art run stopped for a RomM game
+
+    bool art_paused_for_romm_ = false;                    // a box art run stopped for a RomM game
     std::unordered_set<std::string> romm_save_checked_;   // games whose RomM save was looked at
     std::unordered_map<std::string, long long> romm_ids_; // RomM's ids by file name
     std::string romm_save_target_; // a save being brought from RomM: where it goes
