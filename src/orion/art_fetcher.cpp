@@ -8,6 +8,7 @@
 #include "core/zip.hpp"
 #include "library/art_match.hpp"
 #include "library/json.hpp"
+#include "library/sleeve.hpp"
 #include "orion/wide_copies.hpp"
 
 #include <algorithm>
@@ -60,6 +61,9 @@ bool is_picture(const std::string &bytes)
 // XboxUnity, where PS5X360 (and Aurora) find covers, by the game's title ID.
 constexpr const char *kXboxUnity = "https://xboxunity.net/Resources/Lib/";
 constexpr const char *kXbox360 = "Microsoft - Xbox 360";
+constexpr const char *kPs2 = "Sony - PlayStation 2";
+// How tall a full cover put together here is, in pixels.
+constexpr int kSleeveHeight = 560;
 
 // GameTDB's Switch list: about 3.5 MB zipped, read once, then kept as a
 // small index beside the Switch covers.
@@ -358,6 +362,52 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
         }
         return false;
     };
+    // A PS2 game's full cover: its back and spine from the OPL Manager art
+    // database, by its serial, put together with the front the player sees
+    // (or the database's). A game it has no back for is remembered.
+    const auto full_from_opl = [&](const ArtJob &job)
+    {
+        bool offline = false;
+        const auto fetch = [&](const std::string &url, library::Image *out)
+        {
+            std::string bytes;
+            std::string error;
+            if (url.empty())
+                return false;
+            if (get_(url, kMaxPicture, &bytes, &error) && is_picture(bytes))
+                return library::decode_png(bytes, 1024, out);
+            if (!error.empty() && !not_there(error))
+                offline = true;
+            return false;
+        };
+        const std::string back_url = library::opl_art_url(job.serial, "COV2");
+        library::Image back;
+        if (fetch(back_url, &back))
+        {
+            library::Image spine;
+            library::Image front;
+            fetch(library::opl_art_url(job.serial, "LAB"), &spine);
+            std::string file;
+            if (job.front_file.empty() || !save::read_file(job.front_file, &file, kMaxPicture) ||
+                !library::decode_png(file, 1024, &front))
+                fetch(library::opl_art_url(job.serial, "COV"), &front);
+            const library::Image sleeve = library::compose_sleeve(
+                back, spine, front, library::case_shape_of(job.system), kSleeveHeight);
+            // The decoder goes by the bytes (see is_picture).
+            if (sleeve.width > 0)
+                return keep_full(job, encode_tga(sleeve), "OPL art: " + back_url);
+        }
+        append_line(log_path, job.system + "/" + job.rom_file +
+                                  (offline ? ": full cover: no network" : ": no full cover"));
+        if (!offline)
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            missing_full_.push_back(job.id);
+        }
+        return false;
+    };
+    const auto fetch_full = [&](const ArtJob &job)
+    { return job.system == kPs2 ? full_from_opl(job) : full_from_gametdb(job); };
     // XboxUnity's sleeve for an Xbox 360 game (back, spine and front), by
     // its title ID. False, logged, when it has none.
     const auto xboxunity_sleeve = [&](const ArtJob &job, std::string *bytes, std::string *cover)
@@ -434,7 +484,7 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
                 }
             }
             else
-                full_from_gametdb(job);
+                fetch_full(job);
             const std::lock_guard<std::mutex> lock(mutex_);
             ++progress_.done;
             continue;
@@ -508,7 +558,7 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             failures_in_a_row = 0;
             keep(job, bytes, used);
             if (!job.full_target.empty())
-                full_from_gametdb(job);
+                fetch_full(job);
             continue;
         }
         const std::string folder =

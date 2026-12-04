@@ -37,6 +37,9 @@ struct ArtJob
     // full_only it has its box art already: only the full cover is asked.
     std::string full_target;
     bool full_only = false;
+    // The box art it has (a file), for a source that keeps a back and a
+    // spine apart from the front: the full cover is put together with it.
+    std::string front_file;
 };
 
 struct ArtFound

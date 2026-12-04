@@ -7148,6 +7148,7 @@ class Library final : public app::Concept
         if (wants_full_cover(title))
             job.full_target =
                 folder + "/full/" + title.system + "/" + library::art_stem(title.rom) + ".png";
+        job.front_file = title.icon.empty() ? job.target : title.icon;
         if (!title.remote_cover.empty())
         {
             job.first_url = title.remote_cover;
@@ -7167,7 +7168,9 @@ class Library final : public app::Concept
         const std::string platform = library::gametdb_full_platform(title.system);
         const bool has_id = !library::cover_id(title).empty();
         return (!platform.empty() && (has_id || platform == "switch")) ||
-               (title.system == "Microsoft - Xbox 360" && has_id);
+               ((title.system == "Microsoft - Xbox 360" ||
+                 title.system == "Sony - PlayStation 2") &&
+                has_id);
     }
 
     // Games for an emulator that have no box art yet. Without retry, games a
@@ -9794,6 +9797,71 @@ class Library final : public app::Concept
         }
     }
 
+    // The spine of a sleeve nobody scanned takes its colours from the
+    // cover's edge: one thin column of it, so that the print seems to go
+    // round the corner without a slice of the picture pulled across.
+    static Rect spine_print(const Rect &cover_uv)
+    {
+        return {cover_uv.x + cover_uv.w * 0.015f, cover_uv.y, cover_uv.w * 0.004f, cover_uv.h};
+    }
+
+    // What is printed down such a spine, as spines are laid out: the name
+    // (a stroke for each of its words, as long as the word: at a spine's
+    // size letters are no more than that), a maker's mark near the foot and
+    // a line under it. Between the depths z0 and z1 of the side at x.
+    static void draw_spine_marks(gfx::DrawList &list, const CaseBox &box, float x, float z0,
+                                 float z1, float top, float bottom, const Title &title)
+    {
+        const float tall = bottom - top;
+        const float deep = z1 - z0;
+        if (tall <= 0.0f || deep <= 0.0f)
+            return;
+        const auto mark = [&](float za, float zb, float ya, float yb, Color colour)
+        {
+            box.side(list, x, true, z0 + deep * za, z0 + deep * zb, ya, yb, 0u, gfx::kFullUv,
+                     colour, colour);
+        };
+        const Color ink = Color::rgb(0xffffff, 0.72f);
+        const Color under = Color::rgb(0x000000, 0.34f);
+        std::vector<int> words;
+        int letters = 0;
+        for (const char c : title.name)
+        {
+            if (c == ' ' || c == '-' || c == ':')
+            {
+                if (letters > 0)
+                    words.push_back(letters);
+                letters = 0;
+            }
+            else if ((static_cast<unsigned char>(c) & 0xc0u) != 0x80u)
+                ++letters;
+        }
+        if (letters > 0)
+            words.push_back(letters);
+        if (words.size() > 8)
+            words.resize(8);
+        float units = 0.0f;
+        for (const int word : words)
+            units += static_cast<float>(std::min(word, 12)) + 1.2f;
+        if (units > 0.0f)
+        {
+            const float unit = std::min(tall * 0.6f / units, tall * 0.035f);
+            float y = top + tall * 0.1f;
+            for (const int word : words)
+            {
+                const float length = static_cast<float>(std::min(word, 12)) * unit;
+                mark(0.3f, 0.7f, y - 1.0f, y + length + 1.0f, under);
+                mark(0.36f, 0.64f, y, y + length, ink);
+                y += length + unit * 1.2f;
+            }
+        }
+        const float foot = top + tall * 0.85f;
+        const float side = std::min(deep * 0.5f, tall * 0.05f);
+        mark(0.22f, 0.78f, foot - 1.0f, foot + side + 1.0f, under);
+        mark(0.25f, 0.75f, foot, foot + side, ink);
+        mark(0.36f, 0.64f, foot + side * 1.5f, foot + side * 1.5f + tall * 0.03f, ink);
+    }
+
     // The back of a sleeve nobody scanned, laid out as backs are from what
     // the front gives: the cover again, dark, behind three pictures cut from
     // it, lines where the words go, and a pale band along the bottom with a
@@ -10261,12 +10329,13 @@ class Library final : public app::Concept
                 {
                     // Cardboard printed round its edge: the cover's own edge.
                     if (cover_texture != 0)
-                        list.quad(cover_texture, spine,
-                                  {cover_uv.x, cover_uv.y, cover_uv.w * 0.05f, cover_uv.h}, dim,
-                                  gfx::mix(dim, dark, 0.2f), side_round);
+                        list.quad(cover_texture, spine, spine_print(cover_uv),
+                                  gfx::mix(dim, dark, 0.3f), gfx::mix(dim, dark, 0.45f),
+                                  side_round);
                     else
                         list.quad(0u, spine, gfx::kFullUv, gfx::mix(item.top, dark, 0.35f),
                                   gfx::mix(item.bottom, dark, 0.35f), side_round);
+                    draw_spine_marks(list, box, x0, 0.0f, d, y0, y1, title);
                 }
                 else
                 {
@@ -10294,13 +10363,18 @@ class Library final : public app::Concept
                     if (full)
                         box.side(list, x0, true, inset, d - inset, split, bottom,
                                  title.full_texture, spine_uv, dim, dim);
-                    else if (cover_texture != 0)
-                        box.side(list, x0, true, inset, d - inset, split, bottom, cover_texture,
-                                 {cover_uv.x, cover_uv.y, cover_uv.w * 0.06f, cover_uv.h}, dim,
-                                 dim);
                     else
-                        box.side(list, x0, true, inset, d - inset, split, bottom, 0u, gfx::kFullUv,
-                                 gfx::mix(item.top, dark, 0.3f), gfx::mix(item.bottom, dark, 0.3f));
+                    {
+                        if (cover_texture != 0)
+                            box.side(list, x0, true, inset, d - inset, split, bottom, cover_texture,
+                                     spine_print(cover_uv), gfx::mix(dim, dark, 0.3f),
+                                     gfx::mix(dim, dark, 0.45f));
+                        else
+                            box.side(list, x0, true, inset, d - inset, split, bottom, 0u,
+                                     gfx::kFullUv, gfx::mix(item.top, dark, 0.3f),
+                                     gfx::mix(item.bottom, dark, 0.3f));
+                        draw_spine_marks(list, box, x0, inset, d - inset, split, bottom, title);
+                    }
                     round_side(list, box, x0, true, y0, y1);
                 }
             }
@@ -10310,9 +10384,10 @@ class Library final : public app::Concept
                 {
                     if (cover_texture != 0)
                         list.quad(cover_texture, edge,
-                                  {cover_uv.x + cover_uv.w * 0.95f, cover_uv.y, cover_uv.w * 0.05f,
-                                   cover_uv.h},
-                                  dim, gfx::mix(dim, dark, 0.2f), side_round);
+                                  {cover_uv.x + cover_uv.w * 0.981f, cover_uv.y,
+                                   cover_uv.w * 0.004f, cover_uv.h},
+                                  gfx::mix(dim, dark, 0.3f), gfx::mix(dim, dark, 0.45f),
+                                  side_round);
                     else
                         list.quad(0u, edge, gfx::kFullUv, gfx::mix(item.top, dark, 0.35f),
                                   gfx::mix(item.bottom, dark, 0.35f), side_round);

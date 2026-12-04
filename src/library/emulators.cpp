@@ -2032,6 +2032,13 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
     int found = 0;
     for (Title &rom : roms)
     {
+        // A PS2 game's serial is also what its case's back is found by.
+        if (rom.system == kPs2 && rom.serial.empty())
+        {
+            const auto serial = serials.find(rom.path);
+            if (serial != serials.end())
+                rom.serial = serial->second;
+        }
         if (!rom.is_rom() || !rom.icon.empty())
             continue;
         std::vector<std::string> candidates;
