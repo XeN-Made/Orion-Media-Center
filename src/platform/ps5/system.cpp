@@ -372,12 +372,18 @@ std::string resolve_entry(const std::string &url, std::string *host_out)
     return entry;
 }
 
+// A file is written in pieces this large: curl hands over a few kilobytes at
+// a time, and a write to the console's storage for each of them made a
+// game of several hundred megabytes crawl.
+constexpr std::size_t kWriteBatch = 4u << 20;
+
 // What a request writes to: a string or a file. reset() starts it over (a
 // redirect's own body is thrown away).
 struct Target
 {
     std::string *body = nullptr; // or
     int fd = -1;
+    std::string pending;                               // a file's bytes not written yet
     const std::vector<std::string> *headers = nullptr; // for the first address only
     const std::string *post = nullptr;                 // a POST's body; nullptr: a GET
     std::size_t limit = 0;
@@ -388,10 +394,31 @@ struct Target
     void reset()
     {
         written = 0;
+        pending.clear();
         if (body != nullptr)
             body->clear();
         if (fd >= 0 && (::ftruncate(fd, 0) != 0 || ::lseek(fd, 0, SEEK_SET) != 0))
             failed = true;
+    }
+
+    // Writes what is pending to the file; false when it could not.
+    bool flush()
+    {
+        std::size_t done = 0;
+        while (done < pending.size())
+        {
+            const ssize_t result = ::write(fd, pending.data() + done, pending.size() - done);
+            if (result < 0 && errno == EINTR)
+                continue;
+            if (result <= 0)
+            {
+                failed = true;
+                return false;
+            }
+            done += static_cast<std::size_t>(result);
+        }
+        pending.clear();
+        return true;
     }
 };
 
@@ -408,19 +435,11 @@ std::size_t target_write(char *data, std::size_t size, std::size_t count, void *
         target->body->append(data, bytes);
     else
     {
-        std::size_t done = 0;
-        while (done < bytes)
-        {
-            const ssize_t result = ::write(target->fd, data + done, bytes - done);
-            if (result < 0 && errno == EINTR)
-                continue;
-            if (result <= 0)
-            {
-                target->failed = true;
-                return 0;
-            }
-            done += static_cast<std::size_t>(result);
-        }
+        if (target->pending.capacity() < kWriteBatch)
+            target->pending.reserve(kWriteBatch);
+        target->pending.append(data, bytes);
+        if (target->pending.size() >= kWriteBatch && !target->flush())
+            return 0;
     }
     target->written += bytes;
     return bytes;
@@ -465,6 +484,9 @@ std::string fetch(std::string url, Target *target, long whole)
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+        // A file: larger reads from the socket (curl's own are 16 KB).
+        if (target->fd >= 0)
+            curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 512L * 1024L);
         if (whole > 0)
             curl_easy_setopt(curl, CURLOPT_TIMEOUT, whole);
         // Signals and threads do not mix: worker threads call this.
@@ -551,8 +573,12 @@ bool http_download(const std::string &url, const std::vector<std::string> &heade
     target.fd = fd;
     target.limit = limit;
     target.headers = &headers;
-    // No limit on the whole but 15 minutes: a slow line takes a while.
-    std::string why = fetch(url, &target, 15L * 60L);
+    // No limit on the whole: a game of several gigabytes on a slow line takes
+    // hours (a limit of 15 minutes cut off anything over about 500 MB). A
+    // transfer that stalls still ends (under 1 KB/s for 30 s, fetch()).
+    std::string why = fetch(url, &target, 0L);
+    if (why.empty() && !target.flush())
+        why = "could not write the file (disk full?)";
     const bool closed = ::fsync(fd) == 0 && ::close(fd) == 0;
     if (why.empty() && !closed)
         why = "could not finish the file";
