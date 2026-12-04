@@ -17,6 +17,7 @@ enum class CaseKind : std::uint8_t
     keep_case, // a moulded case, the printed sleeve under a clear film round it
     jewel,     // a CD jewel case: a clear lid over a tray, hinged at the spine
     box,       // a printed cardboard box
+    cartridge, // a bare cartridge: moulded plastic, a label let into its front
 };
 
 // A game's case as it stands on a shelf: its size (front width, height and

@@ -447,17 +447,21 @@ Settings says so.
   Settings, Library, **Case pictures** off draws ORION's own case for every
   title.
 - **3D cases**: in Cases view each game stands in its system's own case, at
-  its real size: the PS5's and PS4's Blu-ray cases, the red Switch case, the
-  short DS case, DVD cases for PS2, Wii and GameCube, jewel cases for PS1 and
-  Dreamcast, cardboard boxes for NES, SNES, N64 and Game Boy games. The one
+  its real size: the PS5's and PS4's blue Blu-ray cases, the red Switch case,
+  the short DS case, DVD cases for PS2, Wii and GameCube, jewel cases for PS1
+  and Dreamcast, cardboard boxes for NES, SNES, N64 and Game Boy games, and
+  Game Boy Advance games as their grey cartridges, the box art on the label. The one
   in focus faces you; the others turn toward the middle, showing their
   spines, and turn back as the shelf slides. Settings, Library, **3D cases**
   off shows them flat.
 - **Backs and spines**: a game with a full cover (back, spine and front in
   one picture) wears it all round its case. GameCube, Wii, Wii U, Switch and
   DS games get theirs from GameTDB with their box art, Xbox 360 games their
-  whole sleeve. In Cases view, **Down** turns the case in focus round to its
-  back; Circle (or Down again) turns it to the front.
+  whole sleeve. In Cases view the **right stick** turns the case in focus as
+  far as you push it, past its spine to its back, and lets it swing back;
+  **Down** turns it round and leaves it there (Circle, or Down again, turns
+  it to the front). A case with nothing printed behind turns as far as its
+  spine.
 - **Your own case scans**: a picture of a whole cover, back, spine and front
   side by side as printed, in `/data/orion/case-scans`, named like your own
   pictures (the game's name or its title ID). It wraps round the game's case

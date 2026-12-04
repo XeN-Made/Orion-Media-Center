@@ -18,12 +18,13 @@ TEST(CaseShapes, ConsoleTitlesComeInBluRayCases)
     const library::CaseShape ps5 = library::case_shape(game);
     EXPECT_EQ(ps5.kind, library::CaseKind::keep_case);
     EXPECT_FLOAT_EQ(ps5.height, 170.0f);
-    EXPECT_TRUE(ps5.clear);
+    EXPECT_FALSE(ps5.clear);
     game.platform = library::Platform::ps4;
     const library::CaseShape ps4 = library::case_shape(game);
     EXPECT_FLOAT_EQ(ps4.height, 170.0f);
     EXPECT_FALSE(ps4.clear);
-    EXPECT_NE(ps4.plastic, ps5.plastic);
+    // Both are moulded in the same blue.
+    EXPECT_EQ(ps4.plastic, ps5.plastic);
 }
 
 TEST(CaseShapes, EachSystemHasItsOwn)
@@ -43,6 +44,11 @@ TEST(CaseShapes, EachSystemHasItsOwn)
     // CD systems: a jewel case with its hinge strip.
     const library::CaseShape ps1 = library::case_shape_of("Sony - PlayStation");
     EXPECT_EQ(ps1.kind, library::CaseKind::jewel);
+    // A Game Boy Advance game is its cartridge: wider than tall, thin.
+    const library::CaseShape gba = library::case_shape_of("Nintendo - Game Boy Advance");
+    EXPECT_EQ(gba.kind, library::CaseKind::cartridge);
+    EXPECT_GT(gba.width, gba.height);
+    EXPECT_LT(gba.depth, 10.0f);
     EXPECT_GT(ps1.width, ps1.height);
     EXPECT_GT(ps1.rim_spine, ps1.rim_open);
     // Anything else: a DVD case.
@@ -72,7 +78,7 @@ TEST(CaseShapes, EverySleeveFitsOnItsCase)
          {"Sony - PlayStation", "Sony - PlayStation 2", "Sony - PlayStation 3",
           "Sony - PlayStation Portable", "Sony - PlayStation Vita", "Nintendo - Switch",
           "Nintendo - Wii", "Nintendo - Wii U", "Nintendo - GameCube", "Nintendo - Nintendo DS",
-          "Nintendo - Nintendo 3DS", "Nintendo - Nintendo 64", "Nintendo - Game Boy Advance",
+          "Nintendo - Nintendo 3DS", "Nintendo - Nintendo 64", "Nintendo - Game Boy",
           "Microsoft - Xbox 360", "Sega - Mega Drive - Genesis", "Sega - Dreamcast"})
     {
         const library::CaseShape shape = library::case_shape_of(system);

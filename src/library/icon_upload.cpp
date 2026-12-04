@@ -37,7 +37,7 @@ bool load_icon(Title &title, gfx::GlBatch &batch)
 // One picture in a cases folder: taken when it decodes and has a window; one
 // of the same name taken before (ORION's own) gives way to it.
 void take_case_template(Library &library, const std::string &folder,
-                        const save::DirectoryEntry &entry, gfx::GlBatch &batch)
+                        const save::DirectoryEntry &entry, bool sleeve, gfx::GlBatch &batch)
 {
     const std::string &name = entry.name;
     const std::size_t dot = name.rfind('.');
@@ -68,6 +68,7 @@ void take_case_template(Library &library, const std::string &folder,
     shell.window_w = window.w;
     shell.window_h = window.h;
     shell.window_solid = window.solid;
+    shell.sleeve = sleeve;
     for (auto at = library.cases.begin(); at != library.cases.end(); ++at)
     {
         if (at->key == shell.key)
@@ -153,10 +154,12 @@ int load_case_templates(Library &library, const std::vector<std::string> &folder
             batch.delete_texture(shell.texture);
     }
     library.cases.clear();
-    for (const std::string &folder : folders)
+    // The first of several folders is ORION's own: printed sleeves.
+    for (std::size_t i = 0; i < folders.size(); ++i)
     {
-        for (const save::DirectoryEntry &entry : save::list_directory(folder))
-            take_case_template(library, folder, entry, batch);
+        const bool sleeve = i == 0 && folders.size() > 1;
+        for (const save::DirectoryEntry &entry : save::list_directory(folders[i]))
+            take_case_template(library, folders[i], entry, sleeve, batch);
     }
     return static_cast<int>(library.cases.size());
 }

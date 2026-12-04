@@ -185,6 +185,10 @@ struct CaseTemplate
     float window_w = 0.0f;
     float window_h = 0.0f;
     bool window_solid = false; // a flat colour, not clear: the cover goes over it
+    // Only the printed sleeve, no plastic round it (ORION's own pictures): a
+    // 3D case sets it inside its moulding's rims. A player's picture may be
+    // of the whole case, and covers the front.
+    bool sleeve = false;
 };
 
 struct Library

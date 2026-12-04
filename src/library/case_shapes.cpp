@@ -54,6 +54,23 @@ CaseShape box(float width, float height, float depth)
     return shape;
 }
 
+// A cartridge on its own, label to the front: plastic all round, small
+// round corners.
+CaseShape cartridge(float width, float height, float depth, std::uint32_t plastic)
+{
+    CaseShape shape;
+    shape.kind = CaseKind::cartridge;
+    shape.width = width;
+    shape.height = height;
+    shape.depth = depth;
+    shape.plastic = plastic;
+    shape.corner = 2.0f;
+    shape.rim_spine = 3.0f;
+    shape.rim_open = 3.0f;
+    shape.rim_ends = 3.0f;
+    return shape;
+}
+
 struct Known
 {
     std::string_view system;
@@ -89,7 +106,8 @@ CaseShape case_shape_of(std::string_view system)
         {"Nintendo - Nintendo 64", box(178.0f, 127.0f, 38.0f)},
         {"Nintendo - Game Boy", box(114.0f, 127.0f, 25.0f)},
         {"Nintendo - Game Boy Color", box(114.0f, 127.0f, 25.0f)},
-        {"Nintendo - Game Boy Advance", box(127.0f, 114.0f, 25.0f)},
+        // Kept loose, as most are: the cartridge itself, in its grey.
+        {"Nintendo - Game Boy Advance", cartridge(57.5f, 35.5f, 8.0f, 0x4a4d53)},
         {"Microsoft - Xbox", keep_case(135.0f, 190.0f, 14.0f, 0x16171b, false)},
         {"Microsoft - Xbox 360", keep_case(135.0f, 190.0f, 14.0f, 0x3f9a2e, false)},
         {"Sega - Mega Drive - Genesis", keep_case(140.0f, 188.0f, 26.0f, 0x111214, false)},
@@ -110,11 +128,10 @@ CaseShape case_shape_of(std::string_view system)
 
 CaseShape case_shape(const Title &title)
 {
-    // The PS5's and PS4's Blu-ray cases are slimmer than a DVD case.
-    if (title.platform == Platform::ps4)
-        return keep_case(135.0f, 170.0f, 13.0f, 0x1f56c8, false);
+    // The PS5's and PS4's Blu-ray cases are slimmer than a DVD case, and
+    // moulded in the same blue (homebrew and media stand in one too).
     if (!title.is_rom())
-        return keep_case(135.0f, 170.0f, 13.0f, 0xdfe4ea, true);
+        return keep_case(135.0f, 170.0f, 13.0f, 0x1b62e6, false);
     return case_shape_of(title.system);
 }
 
