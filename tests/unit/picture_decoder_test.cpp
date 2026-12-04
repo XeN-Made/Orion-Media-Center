@@ -112,5 +112,26 @@ TEST_P(PictureDecoderTest, HandsOverNoMoreThanTheBudget)
 
 INSTANTIATE_TEST_SUITE_P(ThreadedAndNot, PictureDecoderTest, testing::Bool());
 
+TEST(EdgeColour, IsTheMeanOfTheLeftEdgeWithoutWhatIsTransparent)
+{
+    // 24 x 2: the two left columns red and blue, the rest white.
+    library::Image image;
+    image.width = 24;
+    image.height = 2;
+    image.rgba.assign(24 * 2 * 4, 255);
+    for (int y = 0; y < 2; ++y)
+    {
+        std::uint8_t *row = image.rgba.data() + y * 24 * 4;
+        row[0] = 200, row[1] = 0, row[2] = 0;
+        row[4] = 0, row[5] = 0, row[6] = 100;
+    }
+    EXPECT_EQ(library::edge_colour(image), 0x640032u);
+    // A transparent pixel counts for nothing.
+    image.rgba[4 + 3] = 0;
+    image.rgba[24 * 4 + 4 + 3] = 0;
+    EXPECT_EQ(library::edge_colour(image), 0xc80000u);
+    EXPECT_EQ(library::edge_colour(library::Image{}), 0u);
+}
+
 } // namespace
 } // namespace hui

@@ -34,6 +34,11 @@ struct Image
 // down by a whole factor until neither side exceeds max_size. False, with
 // *out emptied, for anything that is not a readable PNG.
 bool decode_png(std::string_view bytes, int max_size, Image *out);
+// The colour a picture has along its left edge, 0xRRGGBB: the mean of its
+// leftmost twelfth, transparent pixels left out. 0 for an empty picture.
+// A sleeve nobody scanned prints its spine in it, so the spine belongs to
+// the cover without a slice of the picture pulled across it.
+std::uint32_t edge_colour(const Image &image);
 // Box-filters RGBA8 pixels down by a whole factor (1: a plain copy) into *out.
 void shrink_rgba(const std::uint8_t *pixels, int width, int height, int factor, Image *out);
 // Why the last decode_png failed, as stb_image says it ("outofmem", ...).

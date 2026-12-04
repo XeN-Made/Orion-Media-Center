@@ -68,6 +68,10 @@ struct Title
     std::uint32_t texture = 0;
     int icon_width = 0;
     int icon_height = 0;
+    // The colour along the icon's left edge (edge_colour, 0xRRGGBB), known
+    // once the icon was decoded: what a case's spine is printed in.
+    std::uint32_t edge_colour = 0;
+    bool edge_known = false;
     // The same picture kept sharp (up to kSharpSize) while a design shows it
     // large, then released (load_sharp_icons). sharp_width < 0: it could not
     // be read; not tried again.

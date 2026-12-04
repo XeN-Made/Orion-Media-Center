@@ -94,6 +94,31 @@ bool decode_png(std::string_view bytes, int max_size, Image *out)
     return !out->rgba.empty();
 }
 
+std::uint32_t edge_colour(const Image &image)
+{
+    if (image.width <= 0 || image.height <= 0 ||
+        image.rgba.size() < static_cast<std::size_t>(image.width) * image.height * 4)
+        return 0;
+    const int columns = std::max(image.width / 12, 1);
+    std::uint64_t sum[3] = {0, 0, 0};
+    std::uint64_t weight = 0;
+    for (int y = 0; y < image.height; ++y)
+    {
+        const std::uint8_t *row = image.rgba.data() + static_cast<std::size_t>(y) * image.width * 4;
+        for (int x = 0; x < columns; ++x)
+        {
+            const std::uint8_t *pixel = row + x * 4;
+            for (int c = 0; c < 3; ++c)
+                sum[c] += static_cast<std::uint64_t>(pixel[c]) * pixel[3];
+            weight += pixel[3];
+        }
+    }
+    if (weight == 0)
+        return 0;
+    return static_cast<std::uint32_t>(((sum[0] / weight) << 16) | ((sum[1] / weight) << 8) |
+                                      (sum[2] / weight));
+}
+
 void shrink_rgba(const std::uint8_t *pixels, int width, int height, int factor, Image *out)
 {
     factor = std::max(factor, 1);

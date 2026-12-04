@@ -32,6 +32,8 @@ bool load_icon(Title &title, gfx::GlBatch &batch)
     title.texture = batch.create_texture(image.width, image.height, image.rgba.data());
     title.icon_width = image.width;
     title.icon_height = image.height;
+    title.edge_colour = edge_colour(image);
+    title.edge_known = true;
     return title.texture != 0;
 }
 
@@ -225,6 +227,8 @@ std::size_t upload_decoded(Library &library, DecodedPictures *decoded, gfx::GlBa
                                                  icon.picture.rgba.data());
             title.icon_width = icon.picture.width;
             title.icon_height = icon.picture.height;
+            title.edge_colour = edge_colour(icon.picture);
+            title.edge_known = true;
         }
         decoded->icons.pop_back();
     }
@@ -383,6 +387,8 @@ int upload_pictures(Library &library, PictureDecoder &decoder, gfx::GlBatch &bat
                 title.texture = batch.create_texture(image.width, image.height, image.rgba.data());
                 title.icon_width = image.width;
                 title.icon_height = image.height;
+                title.edge_colour = edge_colour(image);
+                title.edge_known = true;
                 ++uploaded;
                 break;
             case 's':
