@@ -1214,7 +1214,7 @@ class Library final : public app::Concept
         header_refusal_.update(dt);
         update_status(dt);
         update_updates();
-        update_shared_themes();
+        update_shared_themes(dt);
         update_installer();
         if (update_waiting_ && !dialog_.is_open() && !menu_.is_open() && !settings_.is_open() &&
             !setup_.is_open() && typing_ == Typing::none && launch_pending_ <= 0.0f)
@@ -1791,6 +1791,8 @@ class Library final : public app::Concept
     // What the screen wears: the active tab's own theme, else the main look.
     orion::Look shown_look() const
     {
+        if (previewing_theme_)
+            return preview_look_; // a shared theme being tried on, on every tab
         const std::string id = prefs_.tab_theme(active_key());
         if (const orion::ThemeFile *file = id.empty() ? nullptr : themes_.find(id))
             return orion::look_of(*file);
@@ -3699,13 +3701,12 @@ class Library final : public app::Concept
             feedback.play(audio::Cue::select);
             break;
         case orion::SettingsPanel::Change::get_theme:
-            if (catalogue_.fetch(settings_.shared_theme()))
-            {
+            // Kept at once when its file is here (it was tried on), else
+            // when it arrives.
+            keep_file_ = settings_.shared_theme();
+            if (shared_texts_.count(keep_file_) == 0)
                 show_note(true, tr("Getting the theme…"));
-                feedback.play(audio::Cue::select);
-            }
-            else
-                feedback.play(audio::Cue::error); // another one is still on its way
+            feedback.play(audio::Cue::saved);
             break;
         case orion::SettingsPanel::Change::rename_tab:
         {
@@ -7586,44 +7587,117 @@ class Library final : public app::Concept
     // The theme browser's answers (Settings, Appearance, Browse themes): the
     // list goes to its page; a theme that arrived is checked, kept beside the
     // player's own and worn at once, so the preview beside the panel shows it.
-    void update_shared_themes()
+    void update_shared_themes(float dt)
     {
-        if (!catalogue_.take_finished())
-            return;
-        switch (catalogue_.state())
+        if (catalogue_.take_finished())
         {
-        case orion::ThemeCatalogue::State::listed:
-            settings_.set_shared_themes(catalogue_.themes(), tr("No themes are shared yet"));
-            break;
-        case orion::ThemeCatalogue::State::fetched:
-        {
-            std::string id;
-            std::string error;
-            const orion::ThemeFile *file =
-                themes_.install_user_theme(catalogue_.file(), catalogue_.text(), &id, &error)
-                    ? themes_.find(id)
-                    : nullptr;
-            if (file != nullptr)
+            switch (catalogue_.state())
             {
-                look_ = orion::look_of(*file);
-                orion::save_look(context_.library.state_dir, look_);
-                restyle();
-                show_note(true, trf("Now wearing “{0}”", {file->name}));
+            case orion::ThemeCatalogue::State::listed:
+                settings_.set_shared_themes(catalogue_.themes(), tr("No themes are shared yet"));
+                shared_failed_.clear();
+                break;
+            case orion::ThemeCatalogue::State::fetched:
+                shared_texts_[catalogue_.file()] = catalogue_.text();
+                break;
+            case orion::ThemeCatalogue::State::failed:
+                if (catalogue_.file().empty())
+                    settings_.set_shared_themes(
+                        catalogue_.themes(),
+                        trf("Could not reach GitHub: {0}", {catalogue_.error()}));
+                else
+                {
+                    shared_failed_.insert(catalogue_.file());
+                    if (keep_file_ == catalogue_.file())
+                        keep_file_.clear();
+                    show_note(false, trf("Could not get the theme: {0}", {catalogue_.error()}));
+                }
+                break;
+            default:
+                break;
             }
-            else
-                show_note(false, trf("Could not use that theme: {0}", {error}));
-            break;
+            if (settings_.is_open())
+                settings_.refresh(look_, prefs_);
         }
-        case orion::ThemeCatalogue::State::failed:
-            if (catalogue_.file().empty())
-                settings_.set_shared_themes(
-                    catalogue_.themes(), trf("Could not reach GitHub: {0}", {catalogue_.error()}));
-            else
-                show_note(false, trf("Could not get the theme: {0}", {catalogue_.error()}));
-            break;
-        default:
-            break;
+        // The one that was chosen is kept as soon as its file is here.
+        if (!keep_file_.empty())
+        {
+            if (shared_texts_.count(keep_file_) != 0)
+                keep_shared_theme(std::exchange(keep_file_, {}));
+            else if (!catalogue_.busy() && !catalogue_.fetch(keep_file_))
+                keep_file_.clear();
+            return;
         }
+        // The one in focus is tried on once the focus has rested on it; with
+        // none in focus (the page was left, Settings closed) the look returns.
+        const std::string wanted = settings_.focused_shared_theme();
+        if (wanted != preview_wanted_)
+        {
+            preview_wanted_ = wanted;
+            preview_wait_ = 0.25f;
+        }
+        else if (preview_wait_ > 0.0f)
+            preview_wait_ -= dt;
+        if (wanted == preview_file_ || (preview_wait_ > 0.0f && !wanted.empty()))
+            return;
+        if (wanted.empty())
+            end_theme_preview();
+        else if (shared_texts_.count(wanted) != 0)
+            show_theme_preview(wanted);
+        else if (shared_failed_.count(wanted) == 0 && !catalogue_.busy())
+            catalogue_.fetch(wanted);
+    }
+
+    // The library wears a shared theme without keeping it: nothing is
+    // written, and look_ is what it returns to.
+    void show_theme_preview(const std::string &file)
+    {
+        end_theme_preview();
+        preview_file_ = file; // tried once, whether it can be worn or not
+        std::string id;
+        std::string error;
+        const orion::ThemeFile *theme =
+            themes_.preview_theme(file, shared_texts_[file], &id, &error) ? themes_.find(id)
+                                                                          : nullptr;
+        if (theme == nullptr)
+        {
+            show_note(false, trf("Could not use that theme: {0}", {error}));
+            return;
+        }
+        preview_look_ = orion::look_of(*theme);
+        previewing_theme_ = true;
+        restyle();
+    }
+
+    void end_theme_preview()
+    {
+        preview_file_.clear();
+        if (!std::exchange(previewing_theme_, false))
+            return;
+        themes_.end_preview();
+        restyle();
+    }
+
+    // The player chose it: its file goes beside their own themes and it is
+    // the look from now on.
+    void keep_shared_theme(const std::string &file)
+    {
+        end_theme_preview();
+        std::string id;
+        std::string error;
+        const orion::ThemeFile *theme =
+            themes_.install_user_theme(file, shared_texts_[file], &id, &error) ? themes_.find(id)
+                                                                               : nullptr;
+        if (theme != nullptr)
+        {
+            look_ = orion::look_of(*theme);
+            orion::save_look(context_.library.state_dir, look_);
+            preview_file_ = file; // already what the library wears
+            show_note(true, trf("Now wearing “{0}”", {theme->name}));
+        }
+        else
+            show_note(false, trf("Could not use that theme: {0}", {error}));
+        restyle();
         if (settings_.is_open())
             settings_.refresh(look_, prefs_);
     }
@@ -11399,6 +11473,18 @@ class Library final : public app::Concept
     // A check whose request never returns cannot be stopped, only left
     // behind: Check now starts a new one (check_for_updates).
     std::unique_ptr<orion::UpdateCheck> updates_ = new_update_check();
+    // Shared themes: the files fetched this run, by name; the ones that
+    // could not be; the one the focus is on and how long until it is tried
+    // on; the one the library wears as a preview and its look; and the one
+    // chosen, kept when its file is here.
+    std::unordered_map<std::string, std::string> shared_texts_;
+    std::unordered_set<std::string> shared_failed_;
+    std::string preview_wanted_;
+    float preview_wait_ = 0.0f;
+    std::string preview_file_;
+    bool previewing_theme_ = false;
+    orion::Look preview_look_;
+    std::string keep_file_;
     // The shared themes. A source that is a folder (the PC preview's
     // HUI_THEME_FEED) is read from the disk.
     orion::ThemeCatalogue catalogue_{

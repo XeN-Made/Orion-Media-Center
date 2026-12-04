@@ -5,7 +5,7 @@ Backs and spines | Every case has a back: one laid out from its cover, or the re
 Turn a case round | Cases view: the right stick turns the case in focus as far as you push it, to its spine and round to its back; Down turns it round and leaves it there (Circle or Down again turns it back).
 Your own case scans | A scan of a whole cover (back, spine and front side by side) in /data/orion/case-scans, named after the game or its title ID, wraps round its case.
 A game goes in | Starting a game opens its case: the disc or the cartridge lifts out and goes into its console or handheld, whose light comes on. Settings, Library, Launch animation turns it off, and Reduce motion leaves it out.
-Browse themes | Settings, Appearance, Browse themes lists themes players shared on ORION's GitHub; choosing one fetches it and wears it. Four are there to start with, and yours can join them: the themes folder on GitHub says how.
+Browse themes | Settings, Appearance, Browse themeslists themes players shared on ORION's GitHub. The library beside the list tries on the one in focus, and Cross keeps it. Four are there to start with, and yours can join them: the themes folder on GitHub says how.
 Christmas look | From December 1 to January 6 snow falls over the sky. Settings, Appearance, Christmas look turns it off.
 A start screen | ORION's mark draws itself while the library loads, then fades into the library; at Christmas the ring is a wreath and the moon wears a hat.
 Select several does more | Square ticks a whole tab, and Options shows the ticked titles on another tab, stars, hides, labels or deletes them together as well as moving them.

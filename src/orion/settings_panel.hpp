@@ -230,6 +230,9 @@ class SettingsPanel
         shared_ = std::move(themes);
         shared_status_ = std::move(status);
     }
+    // The shared theme whose row has the focus on the "Browse themes" page
+    // (its file's name), for the screen to try on; empty anywhere else.
+    std::string focused_shared_theme() const;
     // The shared theme that was chosen: its file's name.
     const std::string &shared_theme() const
     {

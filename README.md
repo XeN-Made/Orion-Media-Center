@@ -266,8 +266,8 @@ within 30 minutes. Every step it took is written to
   label*); Options on a title, *Label…*, gives it one of yours or ORION's
   back.
 - **Themes players shared**: Settings, Appearance, *Browse themes* lists the
-  themes in this repository's [themes](themes/) folder; choosing one fetches
-  it and wears it. Yours can be there too: [themes/README.md](themes/README.md)
+themes in this repository's [themes](themes/) folder and tries on the one
+  in focus; Cross keeps it. Yours can be there too: [themes/README.md](themes/README.md)
   says how to send one in.
 - **Themes of your own**: a `.theme` text file in `/data/orion/themes/`;
   [docs/ORION_THEMES.md](docs/ORION_THEMES.md) has every key and

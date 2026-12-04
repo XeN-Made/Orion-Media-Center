@@ -985,3 +985,6 @@ author = ORION
 "Could not use that theme: {0}" = "Não foi possível usar esse tema: {0}"
 "Could not reach GitHub: {0}" = "Não foi possível acessar o GitHub: {0}"
 "Could not get the theme: {0}" = "Não foi possível baixar o tema: {0}"
+"Try them on" = "Experimente"
+"Cross keeps one" = "Cruz mantém um"
+"The library beside this shows the theme in focus" = "A biblioteca ao lado mostra o tema em foco"

@@ -980,3 +980,6 @@ author = Svenska ORION-bidragsgivare
 "Could not use that theme: {0}" = "Kunde inte använda temat: {0}"
 "Could not reach GitHub: {0}" = "Kunde inte nå GitHub: {0}"
 "Could not get the theme: {0}" = "Kunde inte hämta temat: {0}"
+"Try them on" = "Prova dem"
+"Cross keeps one" = "Kryss behåller ett"
+"The library beside this shows the theme in focus" = "Biblioteket bredvid visar temat i fokus"

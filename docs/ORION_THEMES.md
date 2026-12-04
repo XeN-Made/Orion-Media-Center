@@ -29,11 +29,12 @@ A file ORION cannot use is skipped, never fatal; the reason is written to
 ## Themes players shared
 
 Settings, Appearance, **Browse themes** lists the themes in the repository's
-[themes](../themes/) folder, with who made each one. Choosing one fetches its
-file (a few kilobytes of text), checks it as any theme file is checked, keeps
-it in `/data/orion/themes/` and wears it at once, so the library beside the
-panel shows it. It is then one of yours: it stays without a network, and
-*Theme for every tab* lists it.
+[themes](../themes/) folder, with who made each one. Rest the focus on one and
+the library beside the panel tries it on: its file (a few kilobytes of text)
+is fetched and checked as any theme file is checked, and nothing is kept.
+Circle, or moving on, puts your look back. Cross keeps the theme in
+`/data/orion/themes/` and wears it. It is then one of yours: it stays without
+a network, and *Theme for every tab* lists it.
 
 The list comes from GitHub each time the page opens, so a theme added there
 shows up on every console without an update of ORION. To add yours, open a

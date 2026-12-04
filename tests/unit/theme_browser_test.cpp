@@ -171,6 +171,32 @@ TEST_F(ThemeInstall, KeepsTheFileAndAddsTheTheme)
     EXPECT_TRUE(again.problems().empty());
 }
 
+TEST_F(ThemeInstall, TriesAThemeOnWithoutKeepingIt)
+{
+    std::string id;
+    std::string error;
+    const std::size_t before = themes_.size();
+    ASSERT_TRUE(themes_.preview_theme("deep-tide.theme", kTheme, &id, &error)) << error;
+    EXPECT_EQ(id, "deep-tide");
+    ASSERT_NE(themes_.find("deep-tide"), nullptr);
+    EXPECT_EQ(themes_.find("deep-tide")->author, "someone");
+    // Not listed, and nothing written.
+    EXPECT_EQ(themes_.size(), before);
+    EXPECT_FALSE(fs::exists(root_ / "themes" / "deep-tide.theme"));
+    // What cannot be worn leaves the one tried on in place.
+    EXPECT_FALSE(themes_.preview_theme("orion.theme", "name = ORION\n", &id, &error));
+    EXPECT_FALSE(themes_.preview_theme("other.theme", kTheme, &id, &error));
+    EXPECT_NE(themes_.find("deep-tide"), nullptr);
+    themes_.end_preview();
+    EXPECT_EQ(themes_.find("deep-tide"), nullptr);
+    // Kept, it is no longer a preview.
+    ASSERT_TRUE(themes_.preview_theme("deep-tide.theme", kTheme, &id, &error)) << error;
+    ASSERT_TRUE(themes_.install_user_theme("deep-tide.theme", kTheme, &id, &error)) << error;
+    EXPECT_EQ(themes_.size(), before + 1);
+    themes_.end_preview();
+    EXPECT_NE(themes_.find("deep-tide"), nullptr);
+}
+
 TEST_F(ThemeInstall, RefusesWhatIsNotAThemeOrTakesAnothersPlace)
 {
     std::string id;

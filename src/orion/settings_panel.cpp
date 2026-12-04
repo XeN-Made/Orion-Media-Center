@@ -79,6 +79,7 @@ enum : int
     kSaveTheme,
     kBrowseThemes,
     kThemesAgain,
+    kThemesHow,
     kThemesShare,
     kOwnBackground,
     kClearBackground,
@@ -1531,6 +1532,16 @@ std::vector<std::string> SettingsPanel::theme_names() const
     return names;
 }
 
+std::string SettingsPanel::focused_shared_theme() const
+{
+    if (!sheet_.is_open() || !in_rows_ || section_ != Section::appearance || !themes_page_)
+        return {};
+    const int index = form_.focus_id() - kSharedRow;
+    return index >= 0 && index < static_cast<int>(shared_.size())
+               ? shared_[static_cast<std::size_t>(index)].file
+               : std::string();
+}
+
 void SettingsPanel::build_shared_themes(const Look &look)
 {
     form_.add_header(tr("Appearance") + "  ·  " + tr("Themes players shared"));
@@ -1550,6 +1561,9 @@ void SettingsPanel::build_shared_themes(const Look &look)
                                                    : trf("by {0}", {theme.author});
         row.description = theme.description;
     }
+    if (!shared_.empty())
+        form_.add_value(kThemesHow, tr("Try them on"), tr("Cross keeps one")).description =
+            tr("The library beside this shows the theme in focus");
     form_.add_value(kThemesShare, tr("Share yours"), tr("On GitHub")).description = kThemesPage;
 }
 

@@ -152,10 +152,25 @@ class ThemeLibrary
     // the player's has, or a folder that cannot be written.
     bool install_user_theme(std::string_view file_name, std::string_view text, std::string *id,
                             std::string *error);
+    // The same theme tried on before it is kept: checked as above, written
+    // nowhere. Until end_preview() (or the next one) find() gives it under
+    // its id, ahead of a copy kept earlier; Settings does not list it.
+    // Whatever wears it must be restyled after end_preview(): a ui::Theme
+    // points into its file.
+    bool preview_theme(std::string_view file_name, std::string_view text, std::string *id,
+                       std::string *error);
+    void end_preview()
+    {
+        preview_.reset();
+    }
 
   private:
     void add(std::unique_ptr<ThemeFile> file);
     void read_dir(const std::string &dir, bool user);
+    bool read_shared(std::string_view file_name, std::string_view text, ThemeFile *file,
+                     std::string *error) const;
+
+    std::unique_ptr<ThemeFile> preview_; // a shared theme being tried on
 
     std::vector<std::unique_ptr<ThemeFile>> themes_;
     std::vector<std::string> problems_;

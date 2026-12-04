@@ -986,3 +986,6 @@ author = Deutsche ORION-Mitwirkende
 "Could not use that theme: {0}" = "Das Theme konnte nicht verwendet werden: {0}"
 "Could not reach GitHub: {0}" = "GitHub nicht erreichbar: {0}"
 "Could not get the theme: {0}" = "Das Theme konnte nicht geladen werden: {0}"
+"Try them on" = "Anprobieren"
+"Cross keeps one" = "Kreuz behält eines"
+"The library beside this shows the theme in focus" = "Die Bibliothek daneben zeigt das ausgewählte Theme"

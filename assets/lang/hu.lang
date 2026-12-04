@@ -980,3 +980,6 @@ author = ORION
 "Could not use that theme: {0}" = "A téma nem használható: {0}"
 "Could not reach GitHub: {0}" = "A GitHub nem érhető el: {0}"
 "Could not get the theme: {0}" = "A téma letöltése nem sikerült: {0}"
+"Try them on" = "Próbáld fel őket"
+"Cross keeps one" = "A Kereszt megtartja"
+"The library beside this shows the theme in focus" = "A mellette lévő könyvtár a kijelölt témát mutatja"

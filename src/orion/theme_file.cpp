@@ -416,6 +416,8 @@ std::string theme_id_from_name(std::string_view name)
 
 const ThemeFile *ThemeLibrary::find(std::string_view id) const
 {
+    if (preview_ != nullptr && preview_->id == id)
+        return preview_.get();
     for (const auto &file : themes_)
     {
         if (file->id == id)
@@ -755,8 +757,8 @@ bool theme_file_name_ok(std::string_view file_name)
                        { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; });
 }
 
-bool ThemeLibrary::install_user_theme(std::string_view file_name, std::string_view text,
-                                      std::string *id, std::string *error)
+bool ThemeLibrary::read_shared(std::string_view file_name, std::string_view text, ThemeFile *file,
+                               std::string *error) const
 {
     const auto fail = [&](std::string why)
     {
@@ -771,19 +773,60 @@ bool ThemeLibrary::install_user_theme(std::string_view file_name, std::string_vi
     const std::string stem(file_name.substr(0, file_name.size() - 6));
     std::string converted;
     std::string why;
-    ThemeFile file;
-    const ThemeResolver resolve = [this](std::string_view base) { return find(base); };
-    if (!theme_text_to_json(text, &converted, &why) ||
-        !parse_theme(converted, resolve, &file, &why))
+    // What it extends is a theme that stays: never the one being tried on.
+    const ThemeResolver resolve = [this](std::string_view base) -> const ThemeFile *
+    {
+        for (const auto &known : themes_)
+        {
+            if (known->id == base)
+                return known.get();
+        }
+        return nullptr;
+    };
+    if (!theme_text_to_json(text, &converted, &why) || !parse_theme(converted, resolve, file, &why))
         return fail(why);
     // The file's name is the id: one theme a file, and no file can stand in
     // for another theme.
-    if (file.id != stem)
-        return fail("its id is \"" + file.id + "\", not its file's name");
+    if (file->id != stem)
+        return fail("its id is \"" + file->id + "\", not its file's name");
+    for (const auto &known : themes_)
+    {
+        if (known->id == file->id && !known->user)
+            return fail("\"" + file->id + "\" is a built-in theme's id");
+    }
+    return true;
+}
+
+bool ThemeLibrary::preview_theme(std::string_view file_name, std::string_view text, std::string *id,
+                                 std::string *error)
+{
+    auto file = std::make_unique<ThemeFile>();
+    if (!read_shared(file_name, text, file.get(), error))
+        return false;
+    file->user = true;
+    file->bind();
+    if (id != nullptr)
+        *id = file->id;
+    preview_ = std::move(file);
+    return true;
+}
+
+bool ThemeLibrary::install_user_theme(std::string_view file_name, std::string_view text,
+                                      std::string *id, std::string *error)
+{
+    const auto fail = [&](std::string why)
+    {
+        if (error != nullptr)
+            *error = std::move(why);
+        return false;
+    };
+    // Kept, it is no longer only tried on.
+    end_preview();
+    ThemeFile file;
+    if (!read_shared(file_name, text, &file, error))
+        return false;
     const std::string path = user_dir_ + "/" + std::string(file_name);
     const ThemeFile *existing = find(file.id);
-    if (existing != nullptr && !existing->user)
-        return fail("\"" + file.id + "\" is a built-in theme's id");
     if (existing != nullptr && existing->path != path)
         return fail("a theme of yours is already called \"" + file.id + "\"");
     if (existing == nullptr && themes_.size() >= kMaxThemes)

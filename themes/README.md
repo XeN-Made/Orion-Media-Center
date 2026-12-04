@@ -1,8 +1,9 @@
 # Shared themes
 
 Every `.theme` file in this folder shows up on the console in ORION's theme
-browser: **Settings, Appearance, Browse themes**. Choosing one there fetches
-it, keeps it in `/data/orion/themes/` and wears it at once.
+browser: **Settings, Appearance, Browse themes**. The library beside the list
+tries on the theme in focus, so a player sees it before choosing; Cross keeps
+it in `/data/orion/themes/` and wears it from then on.
 
 A theme is a short text file. Yours can be here too.
 
