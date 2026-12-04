@@ -805,9 +805,14 @@ static int apply_update(const char *title, const char *stage, const char *target
             snprintf(from, sizeof(from), "%s/%s", stage, line);
             snprintf(to, sizeof(to), "%s/%s", target, line);
             snprintf(keep, sizeof(keep), "%s/%s", previous, line);
+            const int was_there = access(to, F_OK) == 0;
             if (!make_folders(target, line) || !make_folders(previous, line))
                 ok = 0;
-            else if (access(to, F_OK) == 0 && !copy_file(to, keep))
+            else if (was_there && !copy_file(to, keep))
+                ok = 0;
+            // A file this update adds: a copy an earlier update kept under
+            // that name is not its old one, and would come back on a failure.
+            else if (!was_there && remove(keep) != 0 && errno != ENOENT)
                 ok = 0;
             else if (!copy_file(from, to))
                 ok = 0;
@@ -833,8 +838,12 @@ static int apply_update(const char *title, const char *stage, const char *target
             char keep[1024];
             snprintf(to, sizeof(to), "%s/%s", target, line);
             snprintf(keep, sizeof(keep), "%s/%s", previous, line);
+            // What had no old file was added by this update: taken away
+            // again, so the old version is not left with half of the new.
             if (access(keep, F_OK) == 0)
                 copy_file(keep, to);
+            else
+                remove(to);
             ++i;
         }
         return 0;

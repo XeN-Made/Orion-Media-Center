@@ -40,8 +40,11 @@ the temporary-upload and required-file gates.
 Keeping `/data/homebrew/<TITLE_ID>/` itself in place preserves ShadowMountPlus's
 existing nullfs source while updating what the next launch reads. Fully close
 the application before deploying and do not launch it until the command
-finishes. Files removed from the local build are not deleted remotely; clean
-the title directory with `make undeploy` when an exact reset is required.
+finishes. Each deploy leaves a list of what it uploaded
+(`.deployed-files.txt`), and the next one removes the files on that list
+that the build no longer has; anything else in the folder (what the app
+keeps there, or files from before the list existed) is left alone. Clean the
+title directory with `make undeploy` when an exact reset is required.
 
 Select a non-default port with a Make variable:
 

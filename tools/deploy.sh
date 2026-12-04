@@ -191,12 +191,15 @@ PY
 
 python3 - "$host" "$port" "$user" "$password" "$title_id" "$artifact" <<'PY'
 from ftplib import FTP, error_perm
+from io import BytesIO
 from pathlib import Path
 from posixpath import dirname, join
 import sys
 
 host, port, user, password, title_id, artifact_name = sys.argv[1:]
 homebrew_root = "/data/homebrew"
+# The files this script uploaded, a path a line, kept beside them.
+MANIFEST = ".deployed-files.txt"
 
 
 def reply_code(error):
@@ -241,6 +244,25 @@ def remove_if_present(ftp, path):
         raise
 
 
+def read_manifest(ftp, path):
+    """The paths the last deploy listed; none when it left no list."""
+    chunks = []
+    try:
+        ftp.retrbinary(f"RETR {path}", chunks.append)
+    except error_perm as error:
+        if reply_code(error) == "550":
+            return set()
+        raise
+    names = set()
+    for line in b"".join(chunks).decode("utf-8", "replace").splitlines():
+        parts = line.split("/")
+        # A list is only ever this script's; a line that would leave the
+        # title's folder is not acted on all the same.
+        if line and not line.startswith("/") and ".." not in parts and "" not in parts:
+            names.add(line)
+    return names
+
+
 def upload_atomic(ftp, local, remote):
     directory = dirname(remote)
     temporary = join(directory, f".{remote.rsplit('/', 1)[-1]}.upload")
@@ -273,6 +295,20 @@ with FTP() as ftp:
         raise RuntimeError("FTP upload completed but eboot.bin is not listed")
     if "param.json" not in list_names(ftp, join(remote_root, "sce_sys")):
         raise RuntimeError("FTP upload completed but param.json is not listed")
+    # What the last deploy put there and this build no longer has is removed.
+    # Only what that deploy listed: the app and its helper keep files of
+    # their own in this folder, and those are not the build's to delete.
+    published = {local.relative_to(artifact).as_posix() for local in files}
+    manifest = join(remote_root, MANIFEST)
+    for relative in sorted(read_manifest(ftp, manifest) - published):
+        if remove_if_present(ftp, join(remote_root, relative)):
+            print(f"==> [deploy] removed (no longer built): {relative}")
+    listing = "".join(f"{relative}\n" for relative in sorted(published)).encode("utf-8")
+    temporary = join(remote_root, f".{MANIFEST}.upload")
+    remove_if_present(ftp, temporary)
+    ftp.storbinary(f"STOR {temporary}", BytesIO(listing))
+    remove_if_present(ftp, manifest)
+    ftp.rename(temporary, manifest)
     print(f"Deployment complete: ftp://{host}:{port}{remote_root}/")
     try:
         ftp.quit()
