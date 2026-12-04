@@ -149,6 +149,8 @@ struct Placement
 //     "view": "grid",
 //     "case_pictures": true,
 //     "cases_3d": true,
+//     "case_backs": true,
+//     "launch_animation": true,
 //     "square_covers": false,
 //     "reopen_last_tab": true,
 //     "group_systems": true,
@@ -214,6 +216,12 @@ struct LibraryPrefs
     // Cases view draws each case as a box with depth, turned toward the
     // shelf's middle; off, flat.
     bool cases_3d = true;
+    // 3D cases get their real back and spine from the internet, where a
+    // source keeps one; off, every case has the back ORION lays out.
+    bool case_backs = true;
+    // Starting a game opens its case and loads its disc or cartridge
+    // (orion/launch_scene.hpp); off, ORION closes for the game at once.
+    bool launch_animation = true;
     // SteamGridDB's square covers instead of its portrait ones, for players
     // whose tabs show square icons.
     bool square_covers = false;

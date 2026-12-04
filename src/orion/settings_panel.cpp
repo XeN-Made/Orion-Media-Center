@@ -88,6 +88,9 @@ enum : int
     kBlurredCovers,
     kBackgroundStrength,
     kArtNow,
+    kCaseBacks,
+    kCaseBacksAgain,
+    kLaunchAnimation,
     kArtKeyPage,
     kGridKey,
     kGridShape,
@@ -737,6 +740,8 @@ void SettingsPanel::build_library(const LibraryPrefs &prefs)
     form_.add_toggle(kCases3d, tr("3D cases"), prefs.cases_3d).description =
         tr("Cases view shows each case with its depth and spine; Down turns one round to its "
            "back");
+    form_.add_toggle(kLaunchAnimation, tr("Launch animation"), prefs.launch_animation).description =
+        tr("Starting a game opens its case and loads its disc or cartridge");
     form_.add_toggle(kReopen, tr("Reopen on last tab"), prefs.reopen_last_tab).description =
         tr("ORION starts on the tab you left it on");
     form_.add_toggle(kContinueRow, tr("Continue playing"), prefs.continue_row).description =
@@ -1234,6 +1239,11 @@ void SettingsPanel::build_art(const LibraryPrefs &prefs)
     form_.add_toggle(kArtAuto, tr("Find box art by itself"), prefs.auto_art).description =
         tr("When ORION starts, new games get covers from the internet");
     form_.add_action(kArtNow, tr("Find box art now")).description = art_status_;
+    form_.add_toggle(kCaseBacks, tr("Case backs and spines"), prefs.case_backs).description =
+        tr("3D cases get their real back and spine from the internet where one is kept");
+    if (prefs.case_backs)
+        form_.add_action(kCaseBacksAgain, tr("Look for case backs again")).description =
+            tr("Asks again for the games none was found for");
     if (!key_page_.empty())
         form_.add_value(kArtKeyPage, tr("Enter the key on a phone or PC"), key_page_).description =
             tr("Scan the code below, or open this address on the same network");
@@ -1829,6 +1839,8 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
         }
         if (id == kArtNow)
             return Change::fetch_art;
+        if (id == kCaseBacksAgain)
+            return Change::fetch_backs;
         if (id == kGridKey)
             return Change::type_grid_key;
         if (id == kAddRomFolder)
@@ -2007,6 +2019,14 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
         return Change::prefs;
     case kCases3d:
         prefs->cases_3d = form_.toggle_value(kCases3d);
+        return Change::prefs;
+    case kLaunchAnimation:
+        prefs->launch_animation = form_.toggle_value(kLaunchAnimation);
+        return Change::prefs;
+    case kCaseBacks:
+        prefs->case_backs = form_.toggle_value(kCaseBacks);
+        build(*look, *prefs); // the action under it comes and goes
+        layout();
         return Change::prefs;
     case kGridShape:
         prefs->square_covers = form_.choice_index(kGridShape) == 1;

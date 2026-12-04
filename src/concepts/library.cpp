@@ -3818,6 +3818,16 @@ class Library final : public app::Concept
             start_art(true);
             feedback.play(art_.running() ? audio::Cue::select : audio::Cue::error);
             break;
+        case orion::SettingsPanel::Change::fetch_backs:
+            // The games no back was found for are forgotten, then asked anew.
+            if (!art_.running())
+            {
+                std::remove((context_.library.state_dir + "/art/tried-full.txt").c_str());
+                full_asked_.clear();
+                start_art(true);
+            }
+            feedback.play(art_.running() ? audio::Cue::select : audio::Cue::error);
+            break;
         case orion::SettingsPanel::Change::none:
             break;
         }
@@ -7066,6 +7076,7 @@ class Library final : public app::Concept
         // machine while the console gets it ready (a PC shows it too, for
         // the pictures; there nothing starts).
         if ((launch_ok_ || !sys::on_console()) && !context_.settings.reduced_motion &&
+            prefs_.launch_animation &&
             (title->is_rom() || title->category == library::Category::game))
         {
             start_launch_scene(*title, static_cast<int>(title - titles().data()));
@@ -7162,7 +7173,8 @@ class Library final : public app::Concept
     // XboxUnity's sleeves).
     bool wants_full_cover(const Title &title) const
     {
-        if (!prefs_.cases_3d || !title.is_rom() || !title.full_cover.empty() ||
+        if (!prefs_.cases_3d || !prefs_.case_backs || !title.is_rom() ||
+            !title.full_cover.empty() ||
             library::case_shape(title).kind != library::CaseKind::keep_case)
             return false;
         const std::string platform = library::gametdb_full_platform(title.system);

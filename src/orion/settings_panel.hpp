@@ -97,6 +97,7 @@ class SettingsPanel
         rename_tab,        // "Rename" on a tab's page: tab_id() says which custom tab
         new_sub_tab,       // "New tab inside this one": tab_id() says inside which tab
         fetch_art,         // "Find box art now" was chosen
+        fetch_backs,       // "Look for case backs again": the ones not found are asked anew
         art_folder,        // the box art folder changed (prefs.art_dir)
         type_art_folder,   // "Your own folder" was chosen: the screen asks for a path
         type_grid_key,     // "SteamGridDB key" was chosen: the screen asks for it

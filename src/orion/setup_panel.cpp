@@ -30,6 +30,7 @@ enum : int
     kInfoEmulators,
     kBase,
     kGameBackgrounds,
+    kView,
     kScan,
     kGroup,
     kArtAuto,
@@ -296,6 +297,18 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
             names.emplace_back("ORION"); // a name
         form_.add_choice(kBase, tr("Theme"), std::move(names), base).description =
             tr("ORION's galaxy glass, or another; the screen changes as you choose");
+        {
+            int view = 0;
+            for (int i = 0; i < kViewCount; ++i)
+            {
+                if (prefs.view == kViewKeys[i])
+                    view = i;
+            }
+            form_
+                .add_choice(kView, tr("View"), i18n::tr_range(kViewNames, kViewNames + kViewCount),
+                            view)
+                .description = tr("Grid of covers, big cases three to a screen, or a list");
+        }
         form_.add_toggle(kGameBackgrounds, tr("Game backgrounds"), prefs.game_backgrounds)
             .description =
             tr("The focused game's picture behind the covers, as the home screen shows it");
@@ -646,6 +659,9 @@ SetupPanel::Change SetupPanel::handle(const InputFrame &input, ui::Feedback &fee
     }
     case kGameBackgrounds:
         prefs->game_backgrounds = form_.toggle_value(id);
+        return Change::prefs;
+    case kView:
+        prefs->view = kViewKeys[std::clamp(form_.choice_index(id), 0, kViewCount - 1)];
         return Change::prefs;
     case kPictureEffect:
         prefs->picture_effect =
