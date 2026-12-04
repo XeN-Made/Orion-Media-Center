@@ -588,33 +588,45 @@ int main(int argc, char **argv)
             game.machine_body = hui::gfx::Color::rgb(hui::orion::machine_colour(kind.system));
             if (std::string_view(kind.name) == "disc-art")
                 game.disc_art = disc_art;
-            hui::orion::LaunchScene scene;
-            scene.begin(game);
-            int age = 0;
-            for (const int frame : kFrames)
+            // The launch, then the case only opened to look into (one frame).
+            for (const bool look : {false, true})
             {
-                for (; age < frame; ++age)
-                    scene.update(1.0f / 60.0f);
-                hui::gfx::DrawList list;
-                scene.draw(list);
-                renderer.begin();
-                renderer.draw(list);
-                glBindFramebuffer(GL_FRAMEBUFFER, target);
-                glClearColor(0, 0, 0, 1);
-                glClear(GL_COLOR_BUFFER_BIT);
-                renderer.present(target, width, height);
-                glBindFramebuffer(GL_FRAMEBUFFER, target);
-                glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-                for (std::size_t i = 3; i < pixels.size(); i += 4)
-                    pixels[i] = 255;
-                char name[64];
-                std::snprintf(name, sizeof(name), "/launch-%s-%03d.png", kind.name, frame);
-                const std::string path = dir + name;
-                ok =
-                    stbi_write_png(path.c_str(), width, height, 4, pixels.data(), width * 4) != 0 &&
-                    ok;
-                std::fprintf(stderr, "wrote %s: %zu shapes, GL error 0x%x\n", path.c_str(),
-                             renderer.last_instances(), glGetError());
+                hui::orion::LaunchScene scene;
+                if (look)
+                    scene.open(game);
+                else
+                    scene.begin(game);
+                int age = 0;
+                for (const int frame : kFrames)
+                {
+                    if (look && frame != 70)
+                        continue;
+                    for (; age < frame; ++age)
+                        scene.update(1.0f / 60.0f);
+                    hui::gfx::DrawList list;
+                    scene.draw(list);
+                    renderer.begin();
+                    renderer.draw(list);
+                    glBindFramebuffer(GL_FRAMEBUFFER, target);
+                    glClearColor(0, 0, 0, 1);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    renderer.present(target, width, height);
+                    glBindFramebuffer(GL_FRAMEBUFFER, target);
+                    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                    for (std::size_t i = 3; i < pixels.size(); i += 4)
+                        pixels[i] = 255;
+                    char name[64];
+                    if (look)
+                        std::snprintf(name, sizeof(name), "/launch-%s-open.png", kind.name);
+                    else
+                        std::snprintf(name, sizeof(name), "/launch-%s-%03d.png", kind.name, frame);
+                    const std::string path = dir + name;
+                    ok = stbi_write_png(path.c_str(), width, height, 4, pixels.data(), width * 4) !=
+                             0 &&
+                         ok;
+                    std::fprintf(stderr, "wrote %s: %zu shapes, GL error 0x%x\n", path.c_str(),
+                                 renderer.last_instances(), glGetError());
+                }
             }
         }
         glDeleteRenderbuffers(1, &storage);

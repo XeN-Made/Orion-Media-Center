@@ -39,6 +39,8 @@ constexpr float kInsertFor = 0.45f;
 constexpr float kLightFrom = 2.0f;
 constexpr float kLightFor = 0.3f;
 constexpr float kDarkFor = 0.3f;
+// A case opened to be looked at stops here: open, nothing lifted yet.
+constexpr float kLookAt = kOpenFrom + kOpenFor;
 
 const Color kBlack = Color::rgb(0x000000);
 const Color kWhite = Color::rgb(0xffffff);
@@ -108,13 +110,47 @@ void LaunchScene::begin(const LaunchGame &game)
 {
     game_ = game;
     running_ = true;
+    looking_ = false;
+    closing_ = false;
+    instant_ = false;
     age_ = 0.0f;
+}
+
+void LaunchScene::open(const LaunchGame &game, bool instant)
+{
+    begin(game);
+    looking_ = true;
+    instant_ = instant;
+    if (instant)
+        age_ = kLookAt;
+}
+
+void LaunchScene::close()
+{
+    if (!running_ || !looking_)
+        return;
+    closing_ = true;
+    if (instant_)
+        running_ = false;
 }
 
 void LaunchScene::update(float dt)
 {
     if (!running_)
         return;
+    if (looking_)
+    {
+        // Open, it waits; shut again, it is over. Shutting is a little
+        // quicker than opening: the player has seen it and wants to go on.
+        const float step = std::clamp(dt, 0.0f, 0.1f);
+        age_ = closing_ ? age_ - step * 1.5f : std::min(age_ + step, kLookAt);
+        if (closing_ && age_ <= 0.0f)
+        {
+            age_ = 0.0f;
+            running_ = false;
+        }
+        return;
+    }
     // A late frame moves it on by no more than a tenth of a second: a stall
     // must not skip the part that is the point of it.
     age_ += std::clamp(dt, 0.0f, 0.1f);
@@ -267,7 +303,8 @@ void LaunchScene::draw(gfx::DrawList &list, const CartridgePainter &painter) con
     const float arrive = tween::cubic_out(phase(t, kMachineFrom, kMachineFor));
     const float lit = tween::smoothstep(phase(t, kLightFrom, kLightFor));
     const float my = kMachineY + 70.0f * (1.0f - arrive);
-    if (arrive > 0.0f)
+    // A case only looked into has no machine to go to.
+    if (arrive > 0.0f && !looking_)
     {
         list.push_opacity(arrive);
         draw_machine(list, kMachineX, my, lit);
@@ -284,11 +321,15 @@ void LaunchScene::draw(gfx::DrawList &list, const CartridgePainter &painter) con
     }
     const float gone = tween::smoothstep(phase(t, kCaseGoesFrom, kCaseGoesFor));
     const float shown = enter * (1.0f - gone);
-    const float cx = kCaseX - 70.0f * gone;
+    const float open = tween::cubic_in_out(phase(t, kOpenFrom, kOpenFor));
+    // Looked into, it stands in the middle and moves right as its lid
+    // swings out to the left, so that the open case is centred.
+    const float case_x =
+        looking_ ? gfx::kVirtualWidth * 0.5f + 0.34f * w * open : static_cast<float>(kCaseX);
+    const float cx = case_x - 70.0f * gone;
     const float cy = kCaseY + 30.0f * (1.0f - enter);
     const float x0 = cx - w * 0.5f;
     const float y0 = cy - h * 0.5f;
-    const float open = tween::cubic_in_out(phase(t, kOpenFrom, kOpenFor));
     if (shown > 0.0f)
     {
         list.push_opacity(shown);
@@ -332,7 +373,7 @@ void LaunchScene::draw(gfx::DrawList &list, const CartridgePainter &painter) con
         const float slot_y = drops ? my - top_rise : my + 12.0f;
         const float near_y = drops ? slot_y - near_h - 34.0f : slot_y + near_h + 26.0f;
         const float travel = drops ? 2.0f * near_h + 34.0f : -(2.0f * near_h + 26.0f);
-        const float mx = tween::lerp(kCaseX, kMachineX, lift);
+        const float mx = tween::lerp(case_x, kMachineX, lift);
         // It rises out of the tray on its way across.
         const float arc = -90.0f * std::sin(lift * 3.14159265f);
         const float my_now = tween::lerp(kCaseY, near_y, lift) + arc + travel * insert;

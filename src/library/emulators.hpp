@@ -234,6 +234,11 @@ std::string ps1_serial_in(std::string_view text);
 // (.cxi) in its product code ("CTR-P-AQBE"). Empty for anything else (a
 // .zip, a .cia) and for a file that says none.
 std::string read_handheld_code(const std::string &file);
+// A Wii U game's ID ("AQBE01": its code and its publisher's), read from the
+// meta/meta.xml beside the code folder its .rpx is in. Empty for anything
+// else: an installed title (title.tmd) and a .wua, .wud or .wux keep it
+// encrypted or packed.
+std::string read_wiiu_id(const std::string &file);
 
 // The command line Porpoise starts a disc with (one argument a line, the
 // launch helper's request format after the title ID). PS5-ECAM takes the

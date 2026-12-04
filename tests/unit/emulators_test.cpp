@@ -1004,6 +1004,46 @@ TEST(Emulators, ReadsAHandheldGamesCode)
     fs::remove_all(root);
 }
 
+// A Wii U game in a folder says its ID in meta/meta.xml; a PS2 disc image
+// names its program by its serial, as a PlayStation's does.
+TEST(Emulators, ReadsAWiiUAndAPlayStation2GamesId)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "hui-wiiu-ps2-id";
+    fs::remove_all(root);
+    fs::create_directories(root / "Quiet Bay" / "code");
+    fs::create_directories(root / "Quiet Bay" / "meta");
+    fs::create_directories(root / "Bare" / "code");
+    write_file(root / "Quiet Bay" / "code" / "bay.rpx", "x");
+    write_file(root / "Quiet Bay" / "meta" / "meta.xml",
+               "<menu><product_code type=\"string\" length=\"32\">WUP-P-AQBE</product_code>"
+               "<company_code type=\"string\" length=\"8\">0001</company_code></menu>");
+    write_file(root / "Bare" / "code" / "bare.rpx", "x");
+    write_file(root / "loose.rpx", "x");
+    const std::string game = (root / "Quiet Bay" / "code" / "bay.rpx").string();
+    EXPECT_EQ(library::read_wiiu_id(game), "AQBE01");
+    EXPECT_EQ(library::read_wiiu_id((root / "Bare" / "code" / "bare.rpx").string()), "");
+    EXPECT_EQ(library::read_wiiu_id((root / "loose.rpx").string()), "");
+    EXPECT_EQ(library::read_wiiu_id((root / "Quiet Bay" / "meta" / "meta.xml").string()), "");
+
+    write_file(root / "Moon Garden.iso", ps1_image(2048, 0, "BOOT2 = cdrom0:\\SLUS_203.12;1\r\n"));
+    std::vector<library::Title> roms(3);
+    roms[0].system = "Nintendo - Wii U";
+    roms[0].rom = roms[0].path = game;
+    roms[0].icon = "/kept.png";
+    roms[1].system = "Sony - PlayStation 2";
+    roms[1].rom = roms[1].path = (root / "Moon Garden.iso").string();
+    roms[2].system = "Sony - PlayStation 2";
+    roms[2].rom = roms[2].path = (root / "Moon Garden.iso").string();
+    roms[2].serial = "SLES-50001"; // its emulator's word stands
+    library::attach_emulator_covers(roms, (root / "PCSX2").string(), (root / "porpoise").string(),
+                                    (root / "disc-ids.tsv").string());
+    EXPECT_EQ(roms[0].serial, "AQBE01");
+    EXPECT_EQ(roms[1].serial, "SLUS-20312");
+    EXPECT_EQ(roms[2].serial, "SLES-50001");
+    fs::remove_all(root);
+}
+
 // A full ROM set's many files of one game show as one, the best: a verified
 // dump from the USA over bad dumps, hacks, trainers and translations; discs
 // stay apart, and another emulator's games are left alone.

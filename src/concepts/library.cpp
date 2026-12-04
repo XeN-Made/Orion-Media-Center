@@ -241,6 +241,7 @@ enum : int
     kItemPickLess,            // its page before
     kItemMoveMenu,            // Move to tab…: the list of tabs
     kItemDetails,             // Details…: the title's page
+    kItemOpenCase,            // Open case: a look inside it, nothing started
     kItemFindArtName,         // Find art by name… (SteamGridDB)
     kItemContinue,            // Continue from the last save state (RetroArch)
     kItemLabelMenu,           // Label…: ORION's label, then the player's
@@ -1141,7 +1142,7 @@ class Library final : public app::Concept
         }
 
         const bool browsing = typing_ == Typing::none && !menu_.is_open() && !settings_.is_open() &&
-                              !setup_.is_open() && !dialog_.is_open();
+                              !setup_.is_open() && !dialog_.is_open() && !launch_scene_.looking();
         const bool back_held = (input.held & action_bit(Action::back)) != 0;
         if (browsing && input.is_pressed(Action::back))
             hold_armed_ = true;
@@ -1164,7 +1165,16 @@ class Library final : public app::Concept
         // of them but a question or the keyboard.
         poll_preview(feedback);
         activity_.set_jobs(jobs());
-        if (activity_.is_open())
+        // A case opened to look into has the input until it is shut.
+        if (launch_scene_.looking())
+        {
+            if (input.is_pressed(Action::back) || input.is_pressed(Action::confirm))
+            {
+                launch_scene_.close();
+                feedback.play(audio::Cue::back);
+            }
+        }
+        else if (activity_.is_open())
         {
             if (activity_.handle(input, feedback))
                 activity_.close(feedback);
@@ -1419,6 +1429,8 @@ class Library final : public app::Concept
         {
             draw_launch_scene(canvas);
             draw_launch_card(list, paint); // again: what is starting, over the scene
+            if (launch_scene_.looking())
+                draw_look_hint(list, paint);
         }
         list.pop_opacity();
     }
@@ -3508,6 +3520,8 @@ class Library final : public app::Concept
         arrange_hints_ = {ui::Hint{ui::Button::dpad, mode_words_[3].c_str()},
                           ui::Hint{ui::Button::cross, mode_words_[4].c_str()},
                           ui::Hint{ui::Button::circle, mode_words_[5].c_str()}};
+        close_word_ = tr("Close");
+        look_hint_ = ui::Hint{ui::Button::circle, close_word_.c_str()};
     }
 
     // Where the folder browser starts; the ones not plugged in are left out.
@@ -5521,6 +5535,14 @@ class Library final : public app::Concept
         ui::MenuItem details = menu_item(tr("Details…"));
         details.tag = kItemDetails;
         items.push_back(details);
+        // What the launch scene shows, without the launch: the case open,
+        // its disc or cartridge in it.
+        if (title.is_rom() || title.category == library::Category::game)
+        {
+            ui::MenuItem look = menu_item(tr("Open case"));
+            look.tag = kItemOpenCase;
+            items.push_back(look);
+        }
         ui::MenuItem gap;
         gap.separator = true;
         items.push_back(gap);
@@ -6567,6 +6589,11 @@ class Library final : public app::Concept
             open_details(menu_title_, feedback);
             return;
         }
+        if (tag == kItemOpenCase)
+        {
+            open_case(menu_title_, feedback);
+            return;
+        }
         if (tag == kItemRemove)
         {
             open_remove_menu(feedback);
@@ -7127,7 +7154,18 @@ class Library final : public app::Concept
         }
     }
 
-    void start_launch_scene(const Title &title, int index)
+    // More, Open case: the launch scene's case opens and stays open, its
+    // disc or cartridge in it, until Back; nothing is started.
+    void open_case(const std::string &id, app::Feedback &feedback)
+    {
+        const Title *title = find_title(id);
+        if (title == nullptr || launch_scene_.running())
+            return;
+        start_launch_scene(*title, static_cast<int>(title - titles().data()), true);
+        feedback.play(audio::Cue::toggle);
+    }
+
+    void start_launch_scene(const Title &title, int index, bool look = false)
     {
         launch_scene_item_ = card_of(title, index);
         const ui::CardItem &item = launch_scene_item_;
@@ -7158,7 +7196,10 @@ class Library final : public app::Concept
             game.cartridge = Color::rgb(cartridge.plastic);
             game.cartridge_aspect = cartridge.height / cartridge.width;
         }
-        launch_scene_.begin(game);
+        if (look)
+            launch_scene_.open(game, context_.settings.reduced_motion);
+        else
+            launch_scene_.begin(game);
         // Its disc's own picture, where one was downloaded: the app reads
         // it now, and the scene takes it when it is there (update()).
         context_.disc_wanted = disc && wants_disc(title) ? disc_file(title) : std::string();
@@ -11228,6 +11269,19 @@ class Library final : public app::Concept
         return row;
     }
 
+    // Over a case opened to look into: how to shut it.
+    void draw_look_hint(gfx::DrawList &list, ui::Painter &paint) const
+    {
+        ui::HintLayout layout;
+        layout.size = 38.0f;
+        layout.text_size = 21.0f;
+        layout.cy = 1010.0f;
+        const float width = ui::measure_hints(context_.fonts, &look_hint_, 1, layout);
+        const float right = gfx::kVirtualWidth - kMargin;
+        plate(list, paint, {right - width - 30.0f, 972.0f, width + 60.0f, 76.0f}, 38.0f);
+        ui::draw_hints(list, context_.fonts, glyphs(), &look_hint_, 1, right, true, layout);
+    }
+
     void draw_hints(gfx::DrawList &list, ui::Painter &paint) const
     {
         const HintRow row = hint_row();
@@ -11432,6 +11486,8 @@ class Library final : public app::Concept
     std::array<ui::Hint, 8> cases_nested_hints_{};
     std::array<ui::Hint, 4> select_hints_{};
     std::array<ui::Hint, 3> arrange_hints_{};
+    std::string close_word_; // over an opened case (More, Open case)
+    ui::Hint look_hint_{};
     orion::Look look_;  // the main look, as Settings edits it
     orion::Look shown_; // what the active tab wears (its own theme, or look_)
     orion::LibraryPrefs prefs_;

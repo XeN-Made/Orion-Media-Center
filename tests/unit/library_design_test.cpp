@@ -356,13 +356,14 @@ TEST_F(LibraryDesign, CrossMovesATitleToACustomTabAndItIsRemembered)
     library_.state_dir = dir;
     auto design = with_fixture();
 
-    // Options opens the menu on Ciel Ouvert: Launch, Details, Favourite, Hide,
+    // Options opens the menu on Ciel Ouvert: Launch, Details, Open case,
+    // Favourite, Hide,
     // Rename, Label, Choose picture, Find other art, Find art by name, Choose music,
     // then Move to tab…, which lists the built-in shelves (Games, where it
     // is, then Homebrew and Media), the player's tabs and New tab….
     send(*design, press(hui::Action::menu));
     EXPECT_FALSE(last_cues_.empty());
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 11; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     expect_drawable(*design);
@@ -403,7 +404,7 @@ TEST_F(LibraryDesign, SelectedTitlesMoveTogether)
     // Ciel Ouvert's menu: Select several sits after Move to tab… and, with a
     // tab of the player's there, Also show in….
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 12; ++i)
+    for (int i = 0; i < 13; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     // Ciel Ouvert ticked; Glyph Garden too, then back to untick nothing more.
@@ -443,7 +444,7 @@ TEST_F(LibraryDesign, TickedTitlesAreStarredAndHiddenTogether)
     const auto start_selecting = [&]
     {
         send(*design, press(hui::Action::menu));
-        for (int i = 0; i < 11; ++i)
+        for (int i = 0; i < 12; ++i)
             send(*design, nav(Direction::down));
         send(*design, press(hui::Action::confirm));
     };
@@ -487,7 +488,7 @@ TEST_F(LibraryDesign, ATitleIsShownOnAnotherTabToo)
     auto design = with_fixture();
     // Ciel Ouvert's menu: Also show in… sits after Move to tab….
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 11; ++i)
+    for (int i = 0; i < 12; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     // exFAT first, under the heading; then Series.
@@ -516,7 +517,7 @@ TEST_F(LibraryDesign, EveryTabCanBeChosenPastTheFirstPage)
     auto design = with_fixture();
     // Ciel Ouvert's menu: Move to tab… comes before Also show in….
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 11; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     // Games, Homebrew, Media, the first eight tabs, then More….
@@ -547,7 +548,7 @@ TEST_F(LibraryDesign, ATitleIsMovedWithinItsTab)
     const auto arrange = [&]
     {
         send(*design, press(hui::Action::menu));
-        for (int i = 0; i < 12; ++i)
+        for (int i = 0; i < 13; ++i)
             send(*design, nav(Direction::down));
         send(*design, press(hui::Action::confirm));
     };
@@ -710,7 +711,7 @@ TEST_F(LibraryDesign, AHiddenTitleLeavesItsShelvesForTheHiddenTab)
     auto design = with_fixture();
     // Options on the first title: Launch, Details, Favourite, Hide.
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     const hui::orion::LibraryPrefs saved = hui::orion::load_prefs(dir);
@@ -732,7 +733,7 @@ TEST_F(LibraryDesign, AHiddenTitleLeavesItsShelvesForTheHiddenTab)
     EXPECT_TRUE(played(Cue::error));
     // Show this title: no title is hidden, and the Hidden tab is gone.
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     EXPECT_TRUE(hui::orion::load_prefs(dir).hidden_titles.empty());
@@ -775,7 +776,7 @@ TEST_F(LibraryDesign, DeletingAGameFileWantsCrossHeld)
     // Find other art, Find art by name, Choose music, Download box art again,
     // Move to a new tab, Select several, Move within this tab, Remove….
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 14; ++i)
+    for (int i = 0; i < 15; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm)); // Remove…
     send(*design, press(hui::Action::confirm)); // Delete the game file…

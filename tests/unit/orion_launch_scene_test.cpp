@@ -56,6 +56,46 @@ TEST(OrionLaunchScene, RunsItsLengthAndEnds)
     EXPECT_FLOAT_EQ(scene.age(), 0.0f);
 }
 
+// A case opened to look inside stays open until it is closed, then shuts
+// and ends; with nothing to move it is open and over at once.
+TEST(OrionLaunchScene, OpensToBeLookedAtAndCloses)
+{
+    orion::LaunchScene scene;
+    scene.close(); // nothing open
+    EXPECT_FALSE(scene.running());
+    scene.open({});
+    EXPECT_TRUE(scene.looking());
+    for (int i = 0; i < 600; ++i)
+        scene.update(1.0f / 60.0f);
+    EXPECT_TRUE(scene.running());
+    EXPECT_TRUE(scene.looking());
+    const float open_at = scene.age();
+    EXPECT_GT(open_at, 0.5f);
+    EXPECT_LT(open_at, 1.0f); // before anything lifts out of it
+    gfx::DrawList list;
+    scene.draw(list);
+    EXPECT_FALSE(list.empty());
+    scene.close();
+    EXPECT_FALSE(scene.looking());
+    EXPECT_TRUE(scene.running());
+    int frames = 0;
+    while (scene.running() && frames < 600)
+    {
+        scene.update(1.0f / 60.0f);
+        ++frames;
+    }
+    EXPECT_FALSE(scene.running());
+    EXPECT_LT(frames, 60);
+    // A launch after it is a launch: it runs to its end by itself.
+    scene.begin({});
+    EXPECT_FALSE(scene.looking());
+
+    scene.open({}, true);
+    EXPECT_FLOAT_EQ(scene.age(), open_at);
+    scene.close();
+    EXPECT_FALSE(scene.running());
+}
+
 TEST(OrionLaunchScene, DrawsEveryMomentOfEveryKind)
 {
     for (const orion::Machine machine :

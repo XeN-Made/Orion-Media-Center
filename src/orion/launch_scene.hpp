@@ -64,6 +64,11 @@ struct LaunchGame
 //   scene.update(dt);                       // every frame
 //   scene.draw(list);                       // over everything else
 //   if (!scene.running()) ...               // LaunchScene::kLength seconds later
+//
+// The same case opened only to look inside it, nothing started:
+//
+//   scene.open(game);                       // it opens and stays open
+//   if (scene.looking() && back) scene.close();   // it shuts, then ends
 class LaunchScene
 {
   public:
@@ -74,6 +79,16 @@ class LaunchScene
     using CartridgePainter = std::function<void(gfx::DrawList &, const gfx::Rect &)>;
 
     void begin(const LaunchGame &game);
+    // Opens the case and leaves it open, its disc or cartridge in it, until
+    // close(); no machine comes. With instant, nothing moves: it is open at
+    // once and close() ends it at once (reduced motion).
+    void open(const LaunchGame &game, bool instant = false);
+    void close();
+    // Open to be looked at (open()), and not yet shut again.
+    bool looking() const
+    {
+        return running_ && looking_ && !closing_;
+    }
     // The disc's own picture, which may arrive after the scene began (it
     // is read as the game starts); 0 goes back to the print.
     void set_disc_art(std::uint32_t texture)
@@ -99,6 +114,9 @@ class LaunchScene
 
     LaunchGame game_;
     bool running_ = false;
+    bool looking_ = false; // opened by open(): it stops once open
+    bool closing_ = false; // close() was asked: it plays backwards
+    bool instant_ = false;
     float age_ = 0.0f;
 };
 

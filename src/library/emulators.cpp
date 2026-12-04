@@ -2170,6 +2170,36 @@ std::string read_handheld_code(const std::string &file)
     return sound ? code : std::string();
 }
 
+std::string read_wiiu_id(const std::string &file)
+{
+    // <game>/code/<name>.rpx, and <game>/meta/meta.xml beside it.
+    const std::size_t slash = file.rfind('/');
+    const std::size_t before =
+        slash == std::string::npos || slash == 0 ? std::string::npos : file.rfind('/', slash - 1);
+    if (extension_of(file) != "rpx" || before == std::string::npos ||
+        lower(file.substr(before + 1, slash - before - 1)) != "code")
+        return "";
+    std::string xml;
+    if (!save::read_file(file.substr(0, before) + "/meta/meta.xml", &xml, 256u << 10))
+        return "";
+    // <product_code type="string" length="32">WUP-P-AQBE</product_code>
+    const auto value = [&xml](const char *tag)
+    {
+        const std::size_t at = xml.find(std::string("<") + tag);
+        const std::size_t open = at == std::string::npos ? at : xml.find('>', at);
+        const std::size_t close = open == std::string::npos ? open : xml.find('<', open);
+        return close == std::string::npos ? std::string() : xml.substr(open + 1, close - open - 1);
+    };
+    const std::string product = value("product_code");
+    const std::string company = value("company_code");
+    if (product.size() < 4 || company.size() < 2)
+        return "";
+    const std::string id = product.substr(product.size() - 4) + company.substr(company.size() - 2);
+    const bool sound = std::all_of(id.begin(), id.end(), [](char c)
+                                   { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); });
+    return sound ? id : std::string();
+}
+
 int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_dir,
                            const std::string &porpoise_dir, const std::string &cache_file)
 {
@@ -2220,13 +2250,16 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
                 rom.serial = serial->second;
         }
         // A game's own ID (a GameCube, Wii or PlayStation disc's, a DS or
-        // 3DS game's code) is what its case's back and its disc's picture
-        // are found by, whatever its box art: read from the file once, then
-        // kept (cache_file). A handheld's game whose emulator named its
-        // code is not read.
+        // 3DS game's code, a Wii U game's) is what its case's back and its
+        // disc's picture are found by, whatever its box art: read from the
+        // file once, then kept (cache_file). A game whose emulator named
+        // its ID (PS5-ECAM's list, PS5SX2's serials) is not read.
         const bool nintendo = rom.system == kGameCube || rom.system == kWii;
         const bool handheld = (rom.system == kDs || rom.system == k3ds) && rom.serial.empty();
-        if ((nintendo || handheld || rom.system == kPs1) && rom.is_rom() && rom.remote.empty() &&
+        const bool wiiu = rom.system == kWiiU && rom.serial.empty();
+        // A PS2 disc image names its program as a PlayStation's does.
+        const bool sony = rom.system == kPs1 || (rom.system == kPs2 && rom.serial.empty());
+        if ((nintendo || handheld || wiiu || sony) && rom.is_rom() && rom.remote.empty() &&
             !rom.path.empty())
         {
             auto known = disc_ids.find(rom.path);
@@ -2241,6 +2274,8 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
                 }
                 else if (handheld)
                     id = read_handheld_code(rom.path);
+                else if (wiiu)
+                    id = read_wiiu_id(rom.path);
                 else
                     id = read_ps1_serial(rom.path);
                 known = disc_ids.emplace(rom.path, std::move(id)).first;
