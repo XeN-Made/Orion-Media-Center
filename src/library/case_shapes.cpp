@@ -34,8 +34,8 @@ CaseShape jewel(std::uint32_t tray)
     shape.clear = true;
     shape.corner = 1.0f;
     shape.rim_spine = 20.0f;
-    shape.rim_open = 1.5f;
-    shape.rim_ends = 2.5f;
+    shape.rim_open = 2.5f;
+    shape.rim_ends = 3.0f;
     return shape;
 }
 
@@ -131,7 +131,15 @@ CaseShape case_shape(const Title &title)
     // The PS5's and PS4's Blu-ray cases are slimmer than a DVD case, and
     // moulded in the same blue (homebrew and media stand in one too).
     if (!title.is_rom())
-        return keep_case(135.0f, 170.0f, 13.0f, 0x1b62e6, false);
+    {
+        // More of the moulding shows round a Blu-ray case's sleeve.
+        CaseShape shape = keep_case(135.0f, 170.0f, 13.0f, 0x1b62e6, false);
+        shape.corner = 4.0f;
+        shape.rim_spine = 2.5f;
+        shape.rim_open = 3.5f;
+        shape.rim_ends = 4.0f;
+        return shape;
+    }
     return case_shape_of(title.system);
 }
 

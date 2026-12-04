@@ -9893,6 +9893,32 @@ class Library final : public app::Concept
         if (faces.front)
         {
             box.front(list, art, plastic, gfx::mix(plastic, dark, 0.12f), round);
+            // Moulded plastic is not one flat grey: a fine grain across it
+            // (lines too faint to count), light caught along its top and
+            // left edges, shade along its bottom and right.
+            for (int i = 1; i < 36; ++i)
+            {
+                const float y = y0 + art.h * static_cast<float>(i) / 36.0f;
+                const Color grain =
+                    (i % 2 == 0) ? Color::rgb(0xffffff, 0.035f) : Color::rgb(0x000000, 0.05f);
+                box.front(list, {x0 + px, y, art.w - 2.0f * px, std::max(1.0f, px * 0.35f)}, grain,
+                          grain);
+            }
+            const float bevel = std::max(2.0f, px * 0.9f);
+            box.front(list, {x0 + px * 2.0f, y0, art.w - px * 4.0f, bevel},
+                      Color::rgb(0xffffff, 0.32f), Color::rgb(0xffffff, 0.0f));
+            box.front(list, {x0, y0 + px * 2.0f, bevel, art.h - px * 4.0f},
+                      Color::rgb(0xffffff, 0.18f), Color::rgb(0xffffff, 0.06f));
+            box.front(list, {x1 - bevel, y0 + px * 2.0f, bevel, art.h - px * 4.0f},
+                      Color::rgb(0x000000, 0.2f), Color::rgb(0x000000, 0.34f));
+            box.front(list, {x0 + px * 2.0f, y1 - bevel, art.w - px * 4.0f, bevel},
+                      Color::rgb(0x000000, 0.0f), Color::rgb(0x000000, 0.4f));
+            // The shoulders: the top corners sit lower than the middle, which
+            // goes into the console first.
+            const Color shoulder = gfx::mix(plastic, dark, 0.3f);
+            for (const float at : {x0 + px, x1 - px * 7.0f})
+                box.front(list, {at, y0 + px * 0.6f, px * 6.0f, px * 1.0f}, shoulder,
+                          gfx::mix(plastic, dark, 0.1f));
             const Color step = gfx::mix(plastic, dark, 0.45f);
             box.front(list, {x0 + px, y0 + 1.6f * px, art.w - 2.0f * px, std::max(1.0f, 0.5f * px)},
                       step, step);
@@ -9925,6 +9951,32 @@ class Library final : public app::Concept
                              grip.h * 0.42f};
             box.front(list, panel, gfx::mix(plastic, dark, 0.18f), gfx::mix(plastic, white, 0.1f),
                       rounded(0.6f, panel.w / px, panel.h / px));
+            for (int i = 0; i < 5; ++i)
+            {
+                for (const float at : {grip.x + px * 1.5f, grip.x + grip.w - px * 6.5f})
+                {
+                    const Rect ridge{at + static_cast<float>(i) * px, grip.y + grip.h * 0.25f,
+                                     std::max(1.0f, px * 0.4f), grip.h * 0.5f};
+                    box.front(list, ridge, Color::rgb(0x000000, 0.35f), Color::rgb(0x000000, 0.2f));
+                    box.front(list, {ridge.x + ridge.w, ridge.y, ridge.w * 0.6f, ridge.h},
+                              Color::rgb(0xffffff, 0.14f), Color::rgb(0xffffff, 0.06f));
+                }
+            }
+            // Its system's name pressed into the panel: dark letters, their
+            // lower edge lit.
+            std::string name = title.system.substr(
+                title.system.rfind(" - ") == std::string::npos ? 0 : title.system.rfind(" - ") + 3);
+            for (char &c : name)
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            const float size = panel.h * 0.78f;
+            box.push_at(list, panel.cx(), panel.cy());
+            ui::text(list, canvas.fonts.semibold, name.c_str(), panel.cx(),
+                     panel.cy() + size * 0.36f + 1.0f, size, Color::rgb(0xffffff, 0.16f),
+                     gfx::Align::center, size * 0.18f);
+            ui::text(list, canvas.fonts.semibold, name.c_str(), panel.cx(),
+                     panel.cy() + size * 0.36f, size, gfx::mix(plastic, dark, 0.55f),
+                     gfx::Align::center, size * 0.18f);
+            list.pop_transform();
             const gfx::Point a = box.at(x0 + shape.corner * px, y0);
             const gfx::Point b = box.at(x1 - shape.corner * px, y0);
             list.line(a.x, a.y, b.x, b.y, 1.5f, Color::rgb(0xffffff, 0.25f));
@@ -9947,6 +9999,15 @@ class Library final : public app::Concept
             };
             const float wide = shape.width;
             const float tall = shape.height;
+            for (int i = 1; i < 36; ++i)
+                on_back(1.0f, tall * static_cast<float>(i) / 36.0f, wide - 2.0f, 0.35f,
+                        (i % 2 == 0) ? Color::rgb(0xffffff, 0.035f) : Color::rgb(0x000000, 0.05f),
+                        (i % 2 == 0) ? Color::rgb(0xffffff, 0.035f) : Color::rgb(0x000000, 0.05f),
+                        {});
+            on_back(2.0f, 0.0f, wide - 4.0f, 0.9f, Color::rgb(0xffffff, 0.3f),
+                    Color::rgb(0xffffff, 0.0f), {});
+            on_back(2.0f, tall - 0.9f, wide - 4.0f, 0.9f, Color::rgb(0x000000, 0.0f),
+                    Color::rgb(0x000000, 0.4f), {});
             on_back(1.0f, tall - kGrip, wide - 2.0f, kGrip - 1.0f, gfx::mix(plastic, white, 0.07f),
                     gfx::mix(plastic, dark, 0.06f), rounded(1.5f, wide - 2.0f, kGrip - 1.0f));
             on_back(6.0f, 7.5f, wide - 12.0f, tall - kGrip - 10.0f, gfx::mix(plastic, dark, 0.14f),
@@ -9956,6 +10017,16 @@ class Library final : public app::Concept
                     gfx::mix(plastic, dark, 0.35f), {0.5f, 0.5f});
             on_back(wide * 0.5f - 0.9f, 3.2f, 1.8f, 1.8f, gfx::mix(plastic, white, 0.25f),
                     gfx::mix(plastic, white, 0.1f), {0.5f, 0.5f});
+            // Ribs moulded across the panel, and a pale sticker in its corner.
+            for (int i = 0; i < 6; ++i)
+                on_back(9.0f, 10.5f + static_cast<float>(i) * 2.6f, wide - 18.0f, 0.5f,
+                        Color::rgb(0x000000, 0.3f), Color::rgb(0xffffff, 0.1f), {});
+            on_back(wide - 22.0f, tall - kGrip - 9.0f, 13.0f, 5.5f, Color::rgb(0xd9dbde),
+                    Color::rgb(0xc4c6ca), {0.06f, 0.14f});
+            for (int i = 0; i < 3; ++i)
+                on_back(wide - 20.5f, tall - kGrip - 7.8f + static_cast<float>(i) * 1.3f,
+                        i == 2 ? 6.0f : 10.0f, 0.4f, Color::rgb(0x30333a, 0.7f),
+                        Color::rgb(0x30333a, 0.7f), {});
             list.quad(0u, back, gfx::kFullUv, Color::rgb(0xffffff, 0.08f),
                       Color::rgb(0xffffff, 0.0f), round);
         }
@@ -9994,7 +10065,7 @@ class Library final : public app::Concept
         // A cartridge is shown as wide as a case: at the shelf's scale it is
         // a thumbnail beside one, its label too small to read.
         if (shape.kind == library::CaseKind::cartridge)
-            mm = cell.w * 1.3f / shape.width;
+            mm = cell.w * 0.98f / shape.width;
         CaseBox box;
         // The one in focus faces the player; the others turn their fronts
         // toward the middle, a neighbour (about 500 px off it) by more than
@@ -10172,13 +10243,35 @@ class Library final : public app::Concept
             if (front_shows)
             {
                 if (!boxed)
+                {
                     box.front(list, art, 0u, gfx::kFullUv, rims, gfx::mix(rims, dark, 0.12f),
                               round);
+                    // Moulded, not cut from card: lighter along its top and its
+                    // spine side where the light falls, darker along the bottom.
+                    const float lit = std::max(2.0f, px * 1.1f);
+                    const Color shine = Color::rgb(0xffffff, shape.clear ? 0.3f : 0.38f);
+                    const Color none = Color::rgb(0xffffff, 0.0f);
+                    box.front(list,
+                              {x0 + art.w * round.x, y0, art.w * (1.0f - 2.0f * round.x), lit},
+                              shine, none);
+                    box.front(
+                        list,
+                        {x0, y0 + art.h * round.y, lit * 0.7f, art.h * (1.0f - 2.0f * round.y)},
+                        Color::rgb(0xffffff, 0.22f), Color::rgb(0xffffff, 0.08f));
+                    box.front(
+                        list,
+                        {x0 + art.w * round.x, y1 - lit, art.w * (1.0f - 2.0f * round.x), lit},
+                        Color::rgb(0x000000, 0.0f), Color::rgb(0x000000, 0.3f));
+                }
                 if (shell != nullptr)
                 {
                     // A picture of the case, as the flat cases draw it: over the
                     // whole front, or (only a sleeve) inside the moulding's rims.
-                    const Rect on = shell->sleeve && keep ? sleeve : art;
+                    Rect on = shell->sleeve && keep ? sleeve : art;
+                    if (shell->sleeve && jewel)
+                        on = {x0 + shape.rim_open * px, y0 + shape.rim_ends * px,
+                              art.w - 2.0f * shape.rim_open * px,
+                              art.h - 2.0f * shape.rim_ends * px};
                     window = {on.x + shell->window_x * on.w, on.y + shell->window_y * on.h,
                               shell->window_w * on.w, shell->window_h * on.h};
                     if (shell->window_solid)
@@ -10261,6 +10354,27 @@ class Library final : public app::Concept
                     box.front(list,
                               {sleeve.x + sleeve.w - deep * 0.6f, sleeve.y, deep * 0.6f, sleeve.h},
                               Color::rgb(0x000000, 0.22f), Color::rgb(0x000000, 0.22f));
+                }
+                if (jewel)
+                {
+                    const Color lug = Color::rgb(0xffffff, 0.34f);
+                    const Color dip = Color::rgb(0x000000, 0.3f);
+                    for (const float at : {0.06f, 0.86f})
+                    {
+                        const Rect r{x0, y0 + art.h * at, std::max(4.0f, px * 4.0f), art.h * 0.08f};
+                        box.front(list, r, lug, Color::rgb(0xffffff, 0.14f));
+                        box.front(list, {r.x, r.y + r.h, r.w, std::max(1.5f, px * 0.5f)}, dip, dip);
+                    }
+                    for (const float at : {0.3f, 0.66f})
+                        box.front(list,
+                                  {x1 - px * 6.0f, y0 + art.h * at, px * 4.5f, art.h * 0.035f},
+                                  Color::rgb(0xffffff, 0.3f), Color::rgb(0xffffff, 0.12f));
+                    // The lid stands a little off the tray: a line of light down
+                    // its hinge.
+                    box.front(
+                        list,
+                        {x0 + px * 4.6f, y0 + px, std::max(1.5f, px * 0.6f), art.h - 2.0f * px},
+                        Color::rgb(0xffffff, 0.3f), Color::rgb(0xffffff, 0.1f));
                 }
                 // Its lit top edge.
                 list.line(outline[0].x + round.x * art.w, outline[0].y,
