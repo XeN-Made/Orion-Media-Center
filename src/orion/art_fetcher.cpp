@@ -62,6 +62,7 @@ bool is_picture(const std::string &bytes)
 constexpr const char *kXboxUnity = "https://xboxunity.net/Resources/Lib/";
 constexpr const char *kXbox360 = "Microsoft - Xbox 360";
 constexpr const char *kPs2 = "Sony - PlayStation 2";
+constexpr const char *kPs1 = "Sony - PlayStation";
 // How tall a full cover put together here is, in pixels.
 constexpr int kSleeveHeight = 560;
 
@@ -386,17 +387,19 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
                 offline = true;
             return false;
         };
-        const std::string back_url = library::opl_art_url(job.serial, "COV2");
+        // The database keeps the two PlayStations apart.
+        const char *folder = job.system == kPs1 ? "PS1" : "PS2";
+        const std::string back_url = library::opl_art_url(job.serial, "COV2", folder);
         library::Image back;
         if (fetch(back_url, &back))
         {
             library::Image spine;
             library::Image front;
-            fetch(library::opl_art_url(job.serial, "LAB"), &spine);
+            fetch(library::opl_art_url(job.serial, "LAB", folder), &spine);
             std::string file;
             if (job.front_file.empty() || !save::read_file(job.front_file, &file, kMaxPicture) ||
                 !library::decode_png(file, 1024, &front))
-                fetch(library::opl_art_url(job.serial, "COV"), &front);
+                fetch(library::opl_art_url(job.serial, "COV", folder), &front);
             const library::Image sleeve = library::compose_sleeve(
                 back, spine, front, library::case_shape_of(job.system), kSleeveHeight);
             // The decoder goes by the bytes (see is_picture).
@@ -412,8 +415,10 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
         }
         return false;
     };
-    const auto fetch_full = [&](const ArtJob &job)
-    { return job.system == kPs2 ? full_from_opl(job) : full_from_gametdb(job); };
+    const auto fetch_full = [&](const ArtJob &job) {
+        return job.system == kPs2 || job.system == kPs1 ? full_from_opl(job)
+                                                        : full_from_gametdb(job);
+    };
     // GameTDB's picture of the game's disc, by its ID, for the launch scene.
     // Nothing reports it: the scene looks for the file when the game starts.
     const auto fetch_disc = [&](const ArtJob &job)

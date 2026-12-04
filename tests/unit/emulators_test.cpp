@@ -866,6 +866,95 @@ TEST(Emulators, UsesTheCoversTheEmulatorsDownloaded)
     fs::remove_all(root);
 }
 
+// A disc image with one file in its root folder, SYSTEM.CNF, as a
+// PlayStation disc has it: `sector` bytes a sector, the data `data` bytes in.
+std::string ps1_image(std::size_t sector, std::size_t data, const std::string &boot)
+{
+    std::string image(sector * 24, '\0');
+    const auto at = [&](std::size_t lba) { return lba * sector + data; };
+    const auto le32 = [&](std::size_t where, std::uint32_t value)
+    {
+        for (std::size_t i = 0; i < 4; ++i)
+            image[where + i] = static_cast<char>(value >> (8 * i));
+    };
+    image.replace(at(16) + 1, 5, "CD001");
+    le32(at(16) + 158, 22);   // the root folder's sector
+    le32(at(16) + 166, 2048); // and its size
+    // The folder: itself, then SYSTEM.CNF in sector 23.
+    std::size_t record = at(22);
+    image[record] = 34;
+    image[record + 32] = 1;
+    record += 34;
+    const std::string name = "SYSTEM.CNF;1";
+    image[record] = static_cast<char>(33 + name.size());
+    le32(record + 2, 23);
+    image[record + 32] = static_cast<char>(name.size());
+    image.replace(record + 33, name.size(), name);
+    image.replace(at(23), boot.size(), boot);
+    return image;
+}
+
+// A PlayStation disc's serial comes from the disc: SYSTEM.CNF in a raw image
+// of either sector size, through a .cue, or a .pbp's header. What cannot be
+// read says none.
+TEST(Emulators, ReadsAPlayStationDiscsSerial)
+{
+    EXPECT_EQ(library::ps1_serial_in("BOOT = cdrom:\\SCUS_941.63;1\r\nTCB = 4"), "SCUS-94163");
+    EXPECT_EQ(library::ps1_serial_in("BOOT=cdrom:SLES_028.65;1"), "SLES-02865");
+    EXPECT_EQ(library::ps1_serial_in(std::string("DISC_ID\0SLUS00594\0", 18)), "SLUS-00594");
+    EXPECT_EQ(library::ps1_serial_in("BOOT = cdrom:\\MAIN.EXE;1"), "");
+    EXPECT_EQ(library::ps1_serial_in("SLUS_0059"), "");
+    EXPECT_EQ(library::ps1_serial_in(""), "");
+
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "hui-ps1-serial";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const std::string boot = "BOOT = cdrom:\\SLUS_005.94;1\r\n";
+    write_file(root / "raw.bin", ps1_image(2352, 24, boot));
+    write_file(root / "plain.iso", ps1_image(2048, 0, boot));
+    write_file(root / "Quiet Bay.cue",
+               "FILE \"C:\\dumps\\raw.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n");
+    write_file(root / "eboot.pbp", std::string("\0PBP", 4) + std::string(60, '\0') + "SLUS00594");
+    write_file(root / "noise.bin", std::string(2352 * 24, 'x'));
+    write_file(root / "packed.chd", ps1_image(2352, 24, boot));
+    EXPECT_EQ(library::read_ps1_serial((root / "raw.bin").string()), "SLUS-00594");
+    EXPECT_EQ(library::read_ps1_serial((root / "plain.iso").string()), "SLUS-00594");
+    EXPECT_EQ(library::read_ps1_serial((root / "Quiet Bay.cue").string()), "SLUS-00594");
+    EXPECT_EQ(library::read_ps1_serial((root / "eboot.pbp").string()), "SLUS-00594");
+    EXPECT_EQ(library::read_ps1_serial((root / "noise.bin").string()), "");
+    EXPECT_EQ(library::read_ps1_serial((root / "packed.chd").string()), "");
+    EXPECT_EQ(library::read_ps1_serial((root / "missing.bin").string()), "");
+
+    // The scan gives a PlayStation game its serial, and a GameCube disc its
+    // ID, whether or not it has box art; a game on a server is not read.
+    write_file(root / "cube.iso", disc_head(0, "GQBP01", "Quiet Bay", false));
+    std::vector<library::Title> roms(3);
+    roms[0].system = "Sony - PlayStation";
+    roms[0].rom = roms[0].path = (root / "Quiet Bay.cue").string();
+    roms[0].icon = "/kept.png";
+    roms[1].system = "Nintendo - GameCube";
+    roms[1].rom = roms[1].path = (root / "cube.iso").string();
+    roms[1].icon = "/kept.png";
+    roms[2].system = "Sony - PlayStation";
+    roms[2].rom = roms[2].path = (root / "raw.bin").string();
+    roms[2].remote = "https://games.example/raw.bin";
+    const std::string cache = (root / "disc-ids.tsv").string();
+    library::attach_emulator_covers(roms, (root / "PCSX2").string(), (root / "porpoise").string(),
+                                    cache);
+    EXPECT_EQ(roms[0].serial, "SLUS-00594");
+    EXPECT_EQ(roms[1].serial, "GQBP01");
+    EXPECT_EQ(roms[2].serial, "");
+    EXPECT_EQ(roms[0].icon, "/kept.png");
+    // Read once: the serial is still known when the disc is gone.
+    fs::remove(root / "raw.bin");
+    roms[0].serial.clear();
+    library::attach_emulator_covers(roms, (root / "PCSX2").string(), (root / "porpoise").string(),
+                                    cache);
+    EXPECT_EQ(roms[0].serial, "SLUS-00594");
+    fs::remove_all(root);
+}
+
 // A full ROM set's many files of one game show as one, the best: a verified
 // dump from the USA over bad dumps, hacks, trainers and translations; discs
 // stay apart, and another emulator's games are left alone.

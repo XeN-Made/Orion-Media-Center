@@ -686,6 +686,68 @@ std::string read_head(const std::string &file)
     return head;
 }
 
+// Bytes of a file from an offset; fewer (or none) when it ends first.
+std::string read_at(std::FILE *in, long long offset, std::size_t size)
+{
+    std::string bytes(size, '\0');
+    if (fseeko(in, static_cast<off_t>(offset), SEEK_SET) != 0)
+        return "";
+    bytes.resize(std::fread(bytes.data(), 1, size, in));
+    return bytes;
+}
+
+// SYSTEM.CNF's first sector, from a raw disc image: the volume descriptor
+// (sector 16) says where the root folder is, and that where the file is.
+// A sector is 2048 bytes of data, alone or inside 2352 raw ones, the data
+// 24 bytes in (mode 2, every PlayStation disc) or 16 (mode 1).
+std::string ps1_system_cnf(std::FILE *in)
+{
+    struct Layout
+    {
+        long long sector;
+        long long data;
+    };
+    for (const Layout layout : {Layout{2352, 24}, Layout{2048, 0}, Layout{2352, 16}})
+    {
+        const auto sector = [&](std::uint32_t lba)
+        { return read_at(in, static_cast<long long>(lba) * layout.sector + layout.data, 2048); };
+        const std::string volume = sector(16);
+        if (volume.size() < 190 || volume.compare(1, 5, "CD001") != 0)
+            continue;
+        const auto le32 = [](const std::string &bytes, std::size_t at)
+        {
+            std::uint32_t value = 0;
+            for (std::size_t i = 0; i < 4; ++i)
+                value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + i]))
+                         << (8 * i);
+            return value;
+        };
+        // The root folder's record is at 156: its place at +2, its size at +10.
+        const std::uint32_t root = le32(volume, 158);
+        const std::uint32_t sectors = std::min<std::uint32_t>((le32(volume, 166) + 2047) / 2048, 8);
+        for (std::uint32_t i = 0; i < sectors; ++i)
+        {
+            const std::string folder = sector(root + i);
+            std::size_t at = 0;
+            while (at + 34 <= folder.size())
+            {
+                const auto length = static_cast<unsigned char>(folder[at]);
+                if (length == 0)
+                    break; // the rest of this sector is empty
+                const auto name_length = static_cast<unsigned char>(folder[at + 32]);
+                if (length < 34 || at + length > folder.size() || 33u + name_length > length)
+                    break;
+                const std::string_view name(folder.data() + at + 33, name_length);
+                if (name == "SYSTEM.CNF;1" || name == "SYSTEM.CNF")
+                    return sector(le32(folder, at + 2));
+                at += length;
+            }
+        }
+        return "";
+    }
+    return "";
+}
+
 bool porpoise_takes(const std::string &ext)
 {
     // .wad: a WiiWare or Virtual Console download, which Porpoise installs
@@ -2009,6 +2071,65 @@ Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<Game
     return emulator;
 }
 
+std::string ps1_serial_in(std::string_view text)
+{
+    const auto letter = [](char c) { return c >= 'A' && c <= 'Z'; };
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    for (std::size_t at = 0; at + 9 <= text.size(); ++at)
+    {
+        // Sony's serials start with S (SLUS, SCES, SLPM...); a letter before
+        // it would make it the end of a longer word.
+        if (text[at] != 'S' || (at > 0 && letter(text[at - 1])) || !letter(text[at + 1]) ||
+            !letter(text[at + 2]) || !letter(text[at + 3]))
+            continue;
+        std::string digits;
+        std::size_t end = at + 4;
+        for (; end < text.size() && digits.size() < 5; ++end)
+        {
+            if (digit(text[end]))
+                digits += text[end];
+            else if (text[end] != '_' && text[end] != '-' && text[end] != '.')
+                break;
+        }
+        if (digits.size() == 5 && (end == text.size() || !digit(text[end])))
+            return std::string(text.substr(at, 4)) + "-" + digits;
+    }
+    return "";
+}
+
+std::string read_ps1_serial(const std::string &file)
+{
+    const std::string ext = extension_of(file);
+    std::string image = file;
+    if (ext == "cue")
+    {
+        // FILE "Quiet Bay (Track 1).bin" BINARY: the first is the data track.
+        std::string sheet;
+        if (!save::read_file(file, &sheet, 64u << 10))
+            return "";
+        const std::size_t at = sheet.find("FILE");
+        const std::size_t open = at == std::string::npos ? at : sheet.find('"', at);
+        const std::size_t close = open == std::string::npos ? open : sheet.find('"', open + 1);
+        if (close == std::string::npos)
+            return "";
+        std::string name = sheet.substr(open + 1, close - open - 1);
+        // A sheet made on a PC may name its file with that PC's folders.
+        if (const std::size_t slash = name.find_last_of("/\\"); slash != std::string::npos)
+            name.erase(0, slash + 1);
+        const std::size_t slash = file.rfind('/');
+        image = (slash == std::string::npos ? std::string() : file.substr(0, slash + 1)) + name;
+    }
+    else if (ext != "bin" && ext != "img" && ext != "iso" && ext != "pbp")
+        return "";
+    std::FILE *in = std::fopen(image.c_str(), "rb");
+    if (in == nullptr)
+        return "";
+    // A .pbp keeps it in the PARAM.SFO at its start (DISC_ID).
+    const std::string text = ext == "pbp" ? read_at(in, 0, 4096) : ps1_system_cnf(in);
+    std::fclose(in);
+    return ps1_serial_in(text);
+}
+
 int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_dir,
                            const std::string &porpoise_dir, const std::string &cache_file)
 {
@@ -2058,6 +2179,32 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
             if (serial != serials.end())
                 rom.serial = serial->second;
         }
+        // A disc's own ID (GameCube, Wii, PlayStation) is what its case's
+        // back and its disc's picture are found by, whatever its box art:
+        // read from the disc once, then kept (cache_file).
+        const bool nintendo = rom.system == kGameCube || rom.system == kWii;
+        if ((nintendo || rom.system == kPs1) && rom.is_rom() && rom.remote.empty() &&
+            !rom.path.empty())
+        {
+            auto known = disc_ids.find(rom.path);
+            if (known == disc_ids.end())
+            {
+                std::string id;
+                if (nintendo)
+                {
+                    Disc disc;
+                    read_nintendo_disc(read_head(rom.path), &disc);
+                    id = disc.id;
+                }
+                else
+                    id = read_ps1_serial(rom.path);
+                known = disc_ids.emplace(rom.path, std::move(id)).first;
+                disc_ids_changed = true;
+            }
+            disc_ids_kept += rom.path + "\t" + known->second + "\n";
+            if (rom.serial.empty())
+                rom.serial = known->second;
+        }
         if (!rom.is_rom() || !rom.icon.empty())
             continue;
         std::vector<std::string> candidates;
@@ -2072,18 +2219,8 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
         }
         else if (rom.system == kGameCube || rom.system == kWii)
         {
-            if (!porpoise_covers)
-                continue;
-            auto known = disc_ids.find(rom.path);
-            if (known == disc_ids.end())
-            {
-                Disc disc;
-                read_nintendo_disc(read_head(rom.path), &disc);
-                known = disc_ids.emplace(rom.path, disc.id).first;
-                disc_ids_changed = true;
-            }
-            disc_ids_kept += rom.path + "\t" + known->second + "\n";
-            if (!known->second.empty())
+            const auto known = disc_ids.find(rom.path);
+            if (porpoise_covers && known != disc_ids.end() && !known->second.empty())
                 candidates.push_back(porpoise_dir + "/covers/" + known->second + ".png");
         }
         for (const std::string &candidate : candidates)

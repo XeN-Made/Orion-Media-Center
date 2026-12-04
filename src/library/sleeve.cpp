@@ -16,7 +16,7 @@ namespace
 {
 
 constexpr const char *kOplArt =
-    "https://raw.githubusercontent.com/Luden02/psx-ps2-opl-art-database/main/PS2/";
+    "https://raw.githubusercontent.com/Luden02/psx-ps2-opl-art-database/main/";
 
 bool has_pixels(const Image &image)
 {
@@ -139,12 +139,13 @@ std::string opl_art_id(std::string_view serial)
     return letters + "_" + digits.substr(0, 3) + "." + digits.substr(3);
 }
 
-std::string opl_art_url(std::string_view serial, std::string_view kind)
+std::string opl_art_url(std::string_view serial, std::string_view kind, std::string_view folder)
 {
     const std::string id = opl_art_id(serial);
     if (id.empty())
         return {};
-    return std::string(kOplArt) + id + "/" + id + "_" + std::string(kind) + ".png";
+    return std::string(kOplArt) + std::string(folder) + "/" + id + "/" + id + "_" +
+           std::string(kind) + ".png";
 }
 
 } // namespace hui::library

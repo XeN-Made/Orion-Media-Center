@@ -27,6 +27,8 @@ Image compose_sleeve(const Image &back, const Image &spine, const Image &front,
 std::string opl_art_id(std::string_view serial);
 // Its picture of one kind for a PS2 game: "COV" the front, "COV2" the back,
 // "LAB" the spine. Empty when the serial is not one.
-std::string opl_art_url(std::string_view serial, std::string_view kind);
+// folder: the database's folder for the system, "PS2" or "PS1".
+std::string opl_art_url(std::string_view serial, std::string_view kind,
+                        std::string_view folder = "PS2");
 
 } // namespace hui::library

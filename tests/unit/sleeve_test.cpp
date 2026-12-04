@@ -79,6 +79,9 @@ TEST(Sleeve, NamesAGameAsTheOplDatabaseDoes)
               "https://raw.githubusercontent.com/Luden02/psx-ps2-opl-art-database/main/PS2/"
               "SLUS_216.78/SLUS_216.78_COV2.png");
     EXPECT_EQ(library::opl_art_url("nothing", "COV2"), "");
+    EXPECT_EQ(library::opl_art_url("SCUS-94163", "LAB", "PS1"),
+              "https://raw.githubusercontent.com/Luden02/psx-ps2-opl-art-database/main/PS1/"
+              "SCUS_941.63/SCUS_941.63_LAB.png");
 }
 
 } // namespace

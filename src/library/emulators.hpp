@@ -219,6 +219,17 @@ struct Disc
 };
 bool read_nintendo_disc(std::string_view head, Disc *disc);
 
+// A PlayStation disc's serial ("SCUS-94163"), read from the disc image: its
+// SYSTEM.CNF names the game's program by it. Takes a raw image (.bin, .img,
+// .iso, with 2048 or 2352 bytes a sector), a .cue (its first FILE) and a
+// .pbp (the serial is in its header). Empty for anything else (a .chd is
+// compressed) and for a disc that says none.
+std::string read_ps1_serial(const std::string &file);
+// The serial in a line of SYSTEM.CNF ("BOOT = cdrom:\\SCUS_941.63;1"), or
+// in a .pbp's header ("SCUS94163"): four letters, five digits, as
+// "SCUS-94163". Empty when the text has none.
+std::string ps1_serial_in(std::string_view text);
+
 // The command line Porpoise starts a disc with (one argument a line, the
 // launch helper's request format after the title ID). PS5-ECAM takes the
 // same.

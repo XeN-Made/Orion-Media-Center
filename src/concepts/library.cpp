@@ -7236,12 +7236,15 @@ class Library final : public app::Concept
     // XboxUnity's sleeves).
     bool wants_full_cover(const Title &title) const
     {
-        if (!prefs_.cases_3d || !prefs_.case_backs || !title.is_rom() ||
-            !title.full_cover.empty() ||
-            library::case_shape(title).kind != library::CaseKind::keep_case)
+        if (!prefs_.cases_3d || !prefs_.case_backs || !title.is_rom() || !title.full_cover.empty())
+            return false;
+        const bool has_id = !library::cover_id(title).empty();
+        // A jewel case: its back and spine, the booklet stays the box art.
+        if (title.system == "Sony - PlayStation")
+            return has_id;
+        if (library::case_shape(title).kind != library::CaseKind::keep_case)
             return false;
         const std::string platform = library::gametdb_full_platform(title.system);
-        const bool has_id = !library::cover_id(title).empty();
         return (!platform.empty() && (has_id || platform == "switch")) ||
                ((title.system == "Microsoft - Xbox 360" ||
                  title.system == "Sony - PlayStation 2") &&
@@ -10374,12 +10377,16 @@ class Library final : public app::Concept
         // Its full cover, when one is loaded: the sleeve's own front, spine
         // and back, all three from the one scan (library::sleeve_parts). A
         // real sleeve goes before a picture of the system's case.
-        const bool full = keep && title.full_texture != 0 && title.full_width > 0;
+        const bool jewel = shape.kind == library::CaseKind::jewel;
+        const bool has_full = title.full_texture != 0 && title.full_width > 0;
+        const bool full = keep && has_full;
+        // A jewel case's tray card: the full cover's back and spine. Its
+        // booklet, under the lid, stays the box art.
+        const bool tray_card = jewel && has_full;
         const library::CaseTemplate *shell = full ? nullptr : case_template(title);
         const CaseBand band = case_band(title);
         const Color white = Color::rgb(0xffffff);
         const Color plastic = Color::rgb(shape.plastic);
-        const bool jewel = shape.kind == library::CaseKind::jewel;
         const bool boxed = shape.kind == library::CaseKind::box;
 
         // Millimetres to pixels: the shelf's tallest case fills the cell's
@@ -10511,7 +10518,7 @@ class Library final : public app::Concept
                         box.side(list, x0, true, inset, d - inset, top, split, 0u, gfx::kFullUv,
                                  fill, fill);
                     }
-                    if (full)
+                    if (full || tray_card)
                         box.side(list, x0, true, inset, d - inset, split, bottom,
                                  title.full_texture, spine_uv, dim, dim);
                     else
@@ -10699,12 +10706,14 @@ class Library final : public app::Concept
                 // spine side now on the right), the film.
                 list.quad(0u, back, gfx::kFullUv, rims, gfx::mix(rims, dark, 0.12f), round);
                 const float left = x1 - shape.rim_open * px;
-                const float right = x0 + shape.rim_spine * px;
+                // A jewel case has no hinge at the back: the tray card runs
+                // from edge to edge.
+                const float right = x0 + (jewel ? shape.rim_open : shape.rim_spine) * px;
                 const float top = y0 + shape.rim_ends * px;
                 const float bottom = y1 - shape.rim_ends * px;
                 const gfx::Point inner[4] = {box.at(left, top, d), box.at(right, top, d),
                                              box.at(right, bottom, d), box.at(left, bottom, d)};
-                if (full)
+                if (full || tray_card)
                     list.quad(title.full_texture, inner, back_uv, white, white);
                 else
                     draw_printed_back(list, box, {left, top, right - left, bottom - top}, item,
