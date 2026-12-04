@@ -470,6 +470,11 @@ constexpr app::TourStep kTour[] = {
     {0.3f, 0, Direction::right},
     {0.3f, 0, Direction::right},
     {1.0f, 0, Direction::none, "cases-ps5"},
+    // The right stick turns the case in focus: half way, then all the way
+    // (to its back when it has one); let go, it swings back.
+    {.wait = 0.6f, .capture = "cases-turning", .stick2_x = 0.5f},
+    {.wait = 0.6f, .capture = "cases-turned", .stick2_x = 1.0f},
+    {.wait = 0.6f},
 };
 
 // iOS-like clear glass for the search keyboard: keys of frosted white at low
@@ -1725,12 +1730,22 @@ class Library final : public app::Concept
                 flip_tag_ = focused_tag;
             }
         }
-        // Half a turn: about a third of a second, slowing as it ends.
-        const float flip_to = flipped_ ? kHalfTurn : 0.0f;
+        // The right stick turns the case in focus on from where Down left
+        // it, as far as the stick is pushed: half a turn to its back for a
+        // case that has one, else far enough to see its spine. Let go, it
+        // swings back.
+        const float stick = stick_fresh_ && flip_tag_ == focused_tag ? stick_turn_ : 0.0f;
+        stick_fresh_ = false;
+        float reach = 0.0f;
+        if (prefs_.cases_3d && focused_tag >= 0)
+            reach = can_flip(focused()) ? kHalfTurn : kSpineTurn;
+        // Half a turn: about a third of a second, slowing as it ends; after
+        // the stick, quicker.
+        const float flip_to = (flipped_ ? kHalfTurn : 0.0f) + stick * reach;
         if (context_.settings.reduced_motion)
             flip_ = flip_to;
         else
-            flip_ += (flip_to - flip_) * std::min(1.0f, dt * 11.0f);
+            flip_ += (flip_to - flip_) * std::min(1.0f, dt * (stick != 0.0f ? 16.0f : 11.0f));
         if (std::fabs(flip_to - flip_) < 0.002f)
             flip_ = flip_to;
         // A 3D case darkens itself with distance (draw_case_3d): the shelf's
@@ -2239,6 +2254,12 @@ class Library final : public app::Concept
             // The shelf turns left and right; up leaves it. Down turns a 3D
             // case round to its back (and Back, or down again, turns it to
             // the front); a case with no back to show refuses.
+            stick_turn_ = input.stick2_x;
+            stick_fresh_ = true;
+            if (stick_turn_ != 0.0f &&
+                flip_tag_ != grid_.items()[static_cast<std::size_t>(grid_.focus())].tag &&
+                std::fabs(flip_) < 0.01f)
+                flip_tag_ = grid_.items()[static_cast<std::size_t>(grid_.focus())].tag;
             if (flipped_ && input.is_pressed(Action::back))
             {
                 flipped_ = false;
@@ -3434,6 +3455,17 @@ class Library final : public app::Concept
         nested_word_ = tr("Sub-tab");
         nested_hints_ = hints_;
         nested_hints_[0] = ui::Hint{ui::Button::l2, nested_word_.c_str(), ui::Button::r2};
+        // In Cases view the right stick turns the case in focus.
+        turn_word_ = tr("Turn");
+        const ui::Hint turn{ui::Button::right_stick, turn_word_.c_str()};
+        for (std::size_t i = 0, j = 0; i < cases_hints_.size(); ++i)
+        {
+            const bool here = i == 3;
+            cases_hints_[i] = here ? turn : hints_[j];
+            cases_nested_hints_[i] = here ? turn : nested_hints_[j];
+            if (!here)
+                ++j;
+        }
         // While selecting, and while arranging a tab: what the buttons do then.
         mode_words_ = {tr("Tick"),      tr("Actions"),  tr("Done"),    tr("Move"),
                        tr("Keep here"), tr("Put back"), tr("Tick all")};
@@ -9594,9 +9626,16 @@ class Library final : public app::Concept
     // The focused case turned round to show its back (Down): flip_ is its
     // turn now (0 to kHalfTurn), flip_tag_ the item it belongs to.
     static constexpr float kHalfTurn = 3.14159265f;
+    // How far the stick turns a case with no back: its spine shows, its
+    // back (nothing printed there) does not.
+    static constexpr float kSpineTurn = 0.9f;
     bool flipped_ = false;
     float flip_ = 0.0f;
     int flip_tag_ = -1;
+    // The right stick across, -1..1, as handle() last saw it; stale (not
+    // fresh) once update() has used it, so a menu over the shelf lets go.
+    float stick_turn_ = 0.0f;
+    bool stick_fresh_ = false;
 
     // A case shows its back when it is a 3D case with a full cover (a keep
     // case: jewel cases and boxes are scanned another way).
@@ -10462,8 +10501,11 @@ class Library final : public app::Concept
             return row;
         }
         const bool systems = has_subrow();
-        const ui::Hint *all = on_emulators_tab() ? hints_.data() : nested_hints_.data();
-        HintRow row{systems ? all : hints_.data() + 1, systems ? 7 : 6, {}, 0.0f};
+        const bool turn = view() == View::cases && prefs_.cases_3d;
+        const ui::Hint *plain = turn ? cases_hints_.data() : hints_.data();
+        const ui::Hint *nested = turn ? cases_nested_hints_.data() : nested_hints_.data();
+        const ui::Hint *all = on_emulators_tab() ? plain : nested;
+        HintRow row{systems ? all : plain + 1, (systems ? 7 : 6) + (turn ? 1 : 0), {}, 0.0f};
         row.layout.size = systems ? 36.0f : 38.0f;
         row.layout.text_size = systems ? 20.0f : 21.0f;
         row.layout.cy = 1010.0f;
@@ -10670,6 +10712,9 @@ class Library final : public app::Concept
     std::array<std::string, 7> mode_words_;
     std::string nested_word_;
     std::array<ui::Hint, 7> nested_hints_{};
+    std::string turn_word_;
+    std::array<ui::Hint, 8> cases_hints_{}; // with Turn, in Cases view
+    std::array<ui::Hint, 8> cases_nested_hints_{};
     std::array<ui::Hint, 4> select_hints_{};
     std::array<ui::Hint, 3> arrange_hints_{};
     orion::Look look_;  // the main look, as Settings edits it

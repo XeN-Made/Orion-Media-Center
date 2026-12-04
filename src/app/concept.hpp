@@ -177,6 +177,7 @@ struct TourStep
     std::uint32_t hold = 0; // action bits held during the wait
     float trigger_l = 0.0f; // analog triggers held during the wait
     float trigger_r = 0.0f;
+    float stick2_x = 0.0f; // right stick across, held during the wait
 };
 
 struct ConceptInfo

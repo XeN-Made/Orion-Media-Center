@@ -124,6 +124,7 @@ InputFrame Tour::step(float dt)
         input.held = now.hold;
         input.trigger_l = now.trigger_l;
         input.trigger_r = now.trigger_r;
+        input.stick2_x = now.stick2_x;
         if (clock_ < now.wait)
             return input;
         if (now.capture != nullptr && !pictured_)
