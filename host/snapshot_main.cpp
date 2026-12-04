@@ -33,6 +33,7 @@
 #include "library/library.hpp"
 #include "manifest.hpp"
 #include "orion/prefs.hpp"
+#include "orion/launch_scene.hpp"
 #include "orion/start_screen.hpp"
 #include "ui/fonts.hpp"
 #include "ui/theme.hpp"
@@ -504,6 +505,82 @@ int main(int argc, char **argv)
                 char name[64];
                 std::snprintf(name, sizeof(name), "/start-%s-%03d.png",
                               christmas ? "christmas" : "plain", frame);
+                const std::string path = dir + name;
+                ok =
+                    stbi_write_png(path.c_str(), width, height, 4, pixels.data(), width * 4) != 0 &&
+                    ok;
+                std::fprintf(stderr, "wrote %s: %zu shapes, GL error 0x%x\n", path.c_str(),
+                             renderer.last_instances(), glGetError());
+            }
+        }
+        glDeleteRenderbuffers(1, &storage);
+        glDeleteFramebuffers(1, &target);
+        return ok ? 0 : 1;
+    }
+
+    // HUI_LAUNCH_SCENE=<dir>: frames of the launch scene (orion/launch_scene.hpp)
+    // for a disc into a console, a cartridge into a console and a cartridge
+    // into a handheld, with no cover (the library's tour shows it with one).
+    // Then stop.
+    if (const char *scene_dir = std::getenv("HUI_LAUNCH_SCENE"))
+    {
+        GLuint target = 0;
+        GLuint storage = 0;
+        glGenFramebuffers(1, &target);
+        glGenRenderbuffers(1, &storage);
+        glBindRenderbuffer(GL_RENDERBUFFER, storage);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, storage);
+        const std::string dir = scene_dir;
+        hui::save::ensure_directory(dir);
+        std::vector<unsigned char> pixels(static_cast<std::size_t>(width) *
+                                          static_cast<std::size_t>(height) * 4);
+        stbi_flip_vertically_on_write(1);
+        bool ok = true;
+        struct Kind
+        {
+            const char *name;
+            const char *system;
+            float aspect;
+            std::uint32_t plastic;
+        };
+        const Kind kinds[] = {
+            {"disc", "", 135.0f / 170.0f, 0x1b62e6},
+            {"cartridge", "Nintendo - Nintendo 64", 178.0f / 127.0f, 0x4b4e55},
+            {"handheld", "Nintendo - Game Boy Color", 1.0f, 0x4b4e55},
+        };
+        // Frames at these ages (ticks of 1/60 s).
+        constexpr int kFrames[] = {14, 34, 50, 70, 88, 104, 116, 140};
+        for (const Kind &kind : kinds)
+        {
+            hui::orion::LaunchGame game;
+            game.aspect = kind.aspect;
+            game.plastic = hui::gfx::Color::rgb(kind.plastic);
+            game.medium = hui::orion::medium_of(kind.system);
+            game.machine = hui::orion::machine_of(kind.system);
+            game.machine_body = hui::gfx::Color::rgb(hui::orion::machine_colour(kind.system));
+            hui::orion::LaunchScene scene;
+            scene.begin(game);
+            int age = 0;
+            for (const int frame : kFrames)
+            {
+                for (; age < frame; ++age)
+                    scene.update(1.0f / 60.0f);
+                hui::gfx::DrawList list;
+                scene.draw(list);
+                renderer.begin();
+                renderer.draw(list);
+                glBindFramebuffer(GL_FRAMEBUFFER, target);
+                glClearColor(0, 0, 0, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+                renderer.present(target, width, height);
+                glBindFramebuffer(GL_FRAMEBUFFER, target);
+                glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                for (std::size_t i = 3; i < pixels.size(); i += 4)
+                    pixels[i] = 255;
+                char name[64];
+                std::snprintf(name, sizeof(name), "/launch-%s-%03d.png", kind.name, frame);
                 const std::string path = dir + name;
                 ok =
                     stbi_write_png(path.c_str(), width, height, 4, pixels.data(), width * 4) != 0 &&

@@ -26,6 +26,7 @@
 #include "core/i18n.hpp"
 #include "orion/backdrop_copies.hpp"
 #include "orion/languages.hpp"
+#include "orion/launch_scene.hpp"
 #include "orion/registered_titles.hpp"
 #include "orion/key_page.hpp"
 #include "orion/romm.hpp"
@@ -343,6 +344,12 @@ constexpr app::TourStep kTour[] = {
     // Cross launches: on a PC the card says it needs the console.
     {0.4f, action_bit(Action::confirm)},
     {0.7f, 0, Direction::none, "launch"},
+    // The launch scene (shown on a PC too): the game out of its case, then
+    // into its machine; then the library again.
+    {0.6f, 0, Direction::none, "launch-lifting"},
+    {0.55f, 0, Direction::none, "launch-loading"},
+    {0.35f, 0, Direction::none, "launch-lit"},
+    {1.0f, 0, Direction::none},
     // Settings: the sections, the list of tabs, the last tab's page (the PS2
     // tab with RetroArch installed), then Appearance; Circle twice closes it.
     {0.4f, action_bit(Action::r3)},
@@ -1285,6 +1292,7 @@ class Library final : public app::Concept
             if (launch_exit_ <= 0.0f)
                 context_.exit_requested = true;
         }
+        launch_scene_.update(dt);
         launch_shown_ = std::max(0.0f, launch_shown_ - dt);
         launch_pending_ = std::max(0.0f, launch_pending_ - dt);
         launch_card_.target = launch_shown_ > 0.0f ? 1.0f : 0.0f;
@@ -1389,6 +1397,11 @@ class Library final : public app::Concept
         dialog_.draw(canvas); // a question over everything
         sort_.draw_popover(canvas);
         view_pick_.draw_popover(canvas);
+        if (launch_scene_.running())
+        {
+            draw_launch_scene(canvas);
+            draw_launch_card(list, paint); // again: what is starting, over the scene
+        }
         list.pop_opacity();
     }
 
@@ -7049,6 +7062,50 @@ class Library final : public app::Concept
         }
         launch_shown_ = 6.0f;
         feedback.play(launch_ok_ ? audio::Cue::launch : audio::Cue::error);
+        // A game's case opens and its disc or cartridge goes into its
+        // machine while the console gets it ready (a PC shows it too, for
+        // the pictures; there nothing starts).
+        if ((launch_ok_ || !sys::on_console()) && !context_.settings.reduced_motion &&
+            (title->is_rom() || title->category == library::Category::game))
+        {
+            start_launch_scene(*title, static_cast<int>(title - titles().data()));
+            if (launch_ok_)
+                launch_exit_ = orion::LaunchScene::kLength;
+        }
+    }
+
+    void start_launch_scene(const Title &title, int index)
+    {
+        launch_scene_item_ = card_of(title, index);
+        const ui::CardItem &item = launch_scene_item_;
+        const library::CaseShape shape = library::case_shape(title);
+        orion::LaunchGame game;
+        game.aspect = shape.width / std::max(shape.height, 1.0f);
+        const auto [cover, cover_uv] = cover_crop(item, title, game.aspect);
+        game.cover = cover;
+        game.cover_uv = cover_uv;
+        if (item.top.a > 0.0f)
+        {
+            game.top = item.top;
+            game.bottom = item.bottom.a > 0.0f ? item.bottom : item.top;
+        }
+        // A box is card, not plastic: what holds the cartridge inside is grey.
+        game.plastic = Color::rgb(shape.kind == library::CaseKind::box ? 0x4b4e55 : shape.plastic);
+        game.medium = orion::medium_of(title.system);
+        game.machine = orion::machine_of(title.system);
+        game.machine_body = Color::rgb(orion::machine_colour(title.system));
+        const bool disc = game.medium == orion::Medium::disc;
+        const auto [print, print_uv] =
+            cover_crop(item, title, disc ? 1.0f : orion::LaunchScene::kLabelAspect, 0.3f);
+        game.print = print;
+        game.print_uv = print_uv;
+        const library::CaseShape cartridge = library::cartridge_of(title.system);
+        if (cartridge.kind == library::CaseKind::cartridge)
+        {
+            game.cartridge = Color::rgb(cartridge.plastic);
+            game.cartridge_aspect = cartridge.height / cartridge.width;
+        }
+        launch_scene_.begin(game);
     }
 
     // Hands a request to the launch helper: it goes into
@@ -9930,7 +9987,23 @@ class Library final : public app::Concept
             const auto [texture, uv] =
                 cover_crop(item, title, label.w / std::max(label.h, 1.0f), 0.3f);
             if (texture != 0)
-                box.front(list, label, texture, uv, white, white);
+            {
+                // The art fills the label dimmed, and over it stands the
+                // cover whole: nothing of it cut away or pulled wide.
+                const Color dim = Color::rgb(0x646464);
+                box.front(list, label, texture, uv, dim, dim);
+                const bool sharp = title.sharp_texture != 0 && title.sharp_height > 0;
+                const float picture = sharp ? static_cast<float>(title.sharp_width) /
+                                                  static_cast<float>(title.sharp_height)
+                                            : std::max(0.2f, item.image_aspect);
+                const auto [whole, whole_uv] = cover_crop(item, title, picture);
+                Rect fit{label.cx() - label.h * picture * 0.5f, label.y, label.h * picture,
+                         label.h};
+                if (fit.w > label.w)
+                    fit = {label.x, label.cy() - label.w / picture * 0.5f, label.w,
+                           label.w / picture};
+                box.front(list, fit, whole, whole_uv, white, white);
+            }
             else
                 box.front(list, label, item.top, item.bottom);
             if (item.texture == 0 && title.sharp_texture == 0)
@@ -10031,6 +10104,32 @@ class Library final : public app::Concept
                       Color::rgb(0xffffff, 0.0f), round);
         }
         return label;
+    }
+
+    // The launch scene over everything; a system whose cartridge ORION
+    // draws as it is made (library::cartridge_of) gets that one in it.
+    void draw_launch_scene(ui::Canvas &canvas) const
+    {
+        orion::LaunchScene::CartridgePainter painter;
+        const auto index = static_cast<std::size_t>(std::max(0, launch_scene_item_.tag));
+        if (index < titles().size())
+        {
+            const library::CaseShape shape = library::cartridge_of(titles()[index].system);
+            if (shape.kind == library::CaseKind::cartridge)
+            {
+                painter = [this, &canvas, shape, index](gfx::DrawList &, const Rect &r)
+                {
+                    CaseBox box;
+                    box.cx = r.cx();
+                    Faces faces;
+                    faces.front = true;
+                    const gfx::Point none[4] = {};
+                    draw_cartridge(canvas, box, r, shape, r.w / shape.width, launch_scene_item_,
+                                   titles()[index], faces, none, none, none);
+                };
+            }
+        }
+        launch_scene_.draw(canvas.list, painter);
     }
 
     // A game in Cases view as its case is made (library::case_shape): its
@@ -11191,6 +11290,8 @@ class Library final : public app::Concept
     bool hold_armed_ = false;     // Circle went down while browsing
     float hold_back_ = 0.0f;      // seconds it has been held since
     tween::Spring launch_card_;
+    orion::LaunchScene launch_scene_;
+    ui::CardItem launch_scene_item_; // the title in it, as its card
     float age_ = 0.0f;
     float clock_ = 0.0f;
     orion::Weather weather_;  // over the player's own picture (prefs_.picture_effect)
