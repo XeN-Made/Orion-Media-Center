@@ -80,6 +80,7 @@ TEST(Romm, ReadsSystemsGamesAndPairing)
 
     std::vector<orion::RommGame> games;
     long long total = 0;
+    int listed = 0;
     ASSERT_TRUE(orion::parse_romm_games(
         R"({"items": [
             {"id": 10, "platform_id": 1, "name": "Moon Garden", "fs_name": "Moon Garden (USA).gba",
@@ -90,8 +91,17 @@ TEST(Romm, ReadsSystemsGamesAndPairing)
             {"id": 12, "platform_id": 1, "name": "Escape", "fs_name": "../../etc"},
             {"id": 13, "platform_id": 9, "name": "No System", "fs_name": "x.bin"}
         ], "total": 3})",
-        platforms, &games, &total));
+        platforms, &games, &total, &listed));
     EXPECT_EQ(total, 3);
+    EXPECT_EQ(listed, 4); // what the page held, the two left out included
+    // The token goes to the server itself and nowhere else.
+    EXPECT_EQ(
+        orion::romm_headers_for("http://nas:8080", "t", "http://nas:8080/assets/a.png").size(), 1u);
+    EXPECT_TRUE(
+        orion::romm_headers_for("http://nas:8080", "t", "https://covers.example/a.png").empty());
+    EXPECT_TRUE(
+        orion::romm_headers_for("http://nas:8080", "t", "http://nas:8080.evil/a.png").empty());
+    EXPECT_TRUE(orion::romm_headers_for("", "t", "/a.png").empty());
     ASSERT_EQ(games.size(), 2u); // a file name with a slash, and a game of no known system, go
     EXPECT_EQ(games[0].fs_slug, "gba");
     EXPECT_EQ(games[0].size, 4194304u);

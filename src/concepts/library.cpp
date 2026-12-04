@@ -4516,6 +4516,12 @@ class Library final : public app::Concept
             return false;
         const std::string target = folder + "/" + orion::retroarch_stem(player.rom) + ".srm";
         struct stat info = {};
+        // ORION closed while an earlier save was on its way: the console's
+        // own was put aside and nothing came in its place. It comes back
+        // first, so a game never starts without the save it had.
+        if (::stat(target.c_str(), &info) != 0 &&
+            ::stat((target + ".orion-backup").c_str(), &info) == 0)
+            std::rename((target + ".orion-backup").c_str(), target.c_str());
         const bool here = ::stat(target.c_str(), &info) == 0;
         // The console's is as new (a minute either way): nothing to bring.
         if (here &&
@@ -7193,7 +7199,8 @@ class Library final : public app::Concept
         if (!title.remote_cover.empty())
         {
             job.first_url = title.remote_cover;
-            job.first_headers = orion::romm_headers(romm_token());
+            job.first_headers =
+                orion::romm_headers_for(romm_base(), romm_token(), title.remote_cover);
         }
         return job;
     }

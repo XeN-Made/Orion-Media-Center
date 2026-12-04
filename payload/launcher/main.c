@@ -1201,7 +1201,10 @@ int main(void)
     while (!restored || watching)
     {
         usleep(POLL_MS * 1000);
-        elapsed += POLL_MS;
+        // Counted only until the files are back: a game left open for weeks
+        // would run an int of milliseconds over.
+        if (!restored)
+            elapsed += POLL_MS;
         if (!restored && elapsed >= TITLE_READS_MS)
         {
             for (int i = 0; i < file_count; ++i)

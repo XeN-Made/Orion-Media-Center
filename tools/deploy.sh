@@ -161,22 +161,32 @@ fi
 # Replacing the files of a title that is running pulls them from under it.
 # A running title has its sandbox at /mnt/sandbox/<TITLE_ID>_000, and only
 # while it runs: that folder says whether it is closed.
-python3 - "$host" "$port" "$user" "$password" "$title_id" <<'PY'
+python3 - "$host" "$port" "$user" "$password" "$title_id" "${DEPLOY_UNCHECKED:-0}" <<'PY'
 from ftplib import FTP, all_errors
 import sys
 
-host, port, user, password, title_id = sys.argv[1:]
+host, port, user, password, title_id, unchecked = sys.argv[1:]
 with FTP() as ftp:
     ftp.connect(host, int(port), timeout=15)
     ftp.login(user, password)
     try:
         ftp.cwd("/mnt/sandbox")
         running = [name for name, _ in ftp.mlsd() if name.startswith(title_id + "_")]
-    except all_errors:
-        running = []  # nothing to read: the server shows no sandboxes
+    except all_errors as error:
+        # Not knowing is not "closed": a server that does not show the
+        # sandboxes cannot say, and the files are not pulled from under a
+        # title on a guess. DEPLOY_UNCHECKED=1 deploys all the same.
+        if unchecked != "1":
+            raise SystemExit(
+                f"cannot tell whether {title_id} is running ({error}): close it and set "
+                "DEPLOY_UNCHECKED=1 to deploy without the check"
+            )
+        print(f"==> [deploy] could not check whether {title_id} is running; deploying unchecked")
+        running = None
 if running:
     raise SystemExit(f"{title_id} is running on the console: close it, then deploy again")
-print(f"==> [deploy] {title_id} is closed on the console")
+if running is not None:
+    print(f"==> [deploy] {title_id} is closed on the console")
 PY
 
 python3 - "$host" "$port" "$user" "$password" "$title_id" "$artifact" <<'PY'

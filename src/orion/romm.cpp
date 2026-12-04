@@ -71,6 +71,12 @@ bool is_file(const std::string &path)
     return ::stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0;
 }
 
+// A name that is one entry of a folder: not empty, no slash, not "." or "..".
+bool folder_name(std::string_view name)
+{
+    return !name.empty() && name.find('/') == std::string_view::npos && name != "." && name != "..";
+}
+
 std::string picture_extension(std::string_view url)
 {
     const std::size_t query = url.find('?');
@@ -249,6 +255,15 @@ std::vector<std::string> romm_headers(const std::string &token)
     return {"Authorization: Bearer " + token};
 }
 
+std::vector<std::string> romm_headers_for(const std::string &base, const std::string &token,
+                                          std::string_view url)
+{
+    const std::string own = base + "/";
+    if (base.empty() || url.substr(0, own.size()) != own)
+        return {};
+    return romm_headers(token);
+}
+
 bool parse_romm_platforms(std::string_view text, std::vector<RommPlatform> *platforms)
 {
     json::Value root;
@@ -273,10 +288,12 @@ bool parse_romm_platforms(std::string_view text, std::vector<RommPlatform> *plat
 }
 
 bool parse_romm_games(std::string_view text, const std::vector<RommPlatform> &platforms,
-                      std::vector<RommGame> *games, long long *total)
+                      std::vector<RommGame> *games, long long *total, int *listed)
 {
     json::Value root;
     *total = -1;
+    if (listed != nullptr)
+        *listed = 0;
     if (!json::parse(text, &root))
         return false;
     const json::Value &list = root.is_object() ? root["items"] : root;
@@ -287,6 +304,8 @@ bool parse_romm_games(std::string_view text, const std::vector<RommPlatform> &pl
     }
     for (const json::Value &item : list.elements())
     {
+        if (listed != nullptr)
+            ++*listed;
         RommGame game;
         game.id = as_id(item["id"]);
         game.platform_id = as_id(item["platform_id"]);
@@ -304,9 +323,8 @@ bool parse_romm_games(std::string_view text, const std::vector<RommPlatform> &pl
         game.size = size > 0.0 ? static_cast<std::uint64_t>(size) : 0;
         game.cover = item["path_cover_large"].string_or(item["path_cover_small"].string_or(""));
         game.multi = item["has_multiple_files"].bool_or(item["multi"].bool_or(false));
-        if (game.id > 0 && !game.fs_name.empty() && !game.fs_slug.empty() &&
-            game.fs_name.find('/') == std::string::npos && game.fs_name != "." &&
-            game.fs_name != "..")
+        // Both name a place under ORION's RomM folder: neither may be a path.
+        if (game.id > 0 && folder_name(game.fs_name) && folder_name(game.fs_slug))
             games->push_back(std::move(game));
     }
     return true;
@@ -368,10 +386,7 @@ std::vector<RommGame> read_romm_catalogue(std::string_view text)
         game.name = parts[5];
         game.fs_name = parts[6];
         game.cover = parts[7];
-        if (game.id > 0 && !game.fs_slug.empty() && !game.fs_name.empty() &&
-            game.fs_name.find('/') == std::string::npos &&
-            game.fs_slug.find('/') == std::string::npos && game.fs_slug != "." &&
-            game.fs_slug != "..")
+        if (game.id > 0 && folder_name(game.fs_slug) && folder_name(game.fs_name))
             games.push_back(std::move(game));
     }
     return games;
@@ -637,13 +652,16 @@ void RommSync::run(std::string base, std::string token, std::string state_dir, b
                 continue;
             const std::size_t first = games.size();
             bool read = true;
-            for (int offset = 0; !cancel_.load(); offset += kPage)
+            // A server that answers every offset with a full page would go on
+            // for ever: no system has this many games.
+            constexpr int kMostGames = 200000;
+            for (int offset = 0; !cancel_.load() && offset < kMostGames; offset += kPage)
             {
                 long long total = -1;
-                const std::size_t before = games.size();
+                int listed = 0;
                 const bool got_page = get_(romm_games_url(base, platform.id, offset, kPage),
                                            headers, kMaxAnswer, &body, &error);
-                if (!got_page || !parse_romm_games(body, platforms, &games, &total))
+                if (!got_page || !parse_romm_games(body, platforms, &games, &total, &listed))
                 {
                     fail(platform.name + ": " +
                          (got_page ? std::string("the answer is not a list of games") : error));
@@ -660,9 +678,10 @@ void RommSync::run(std::string base, std::string token, std::string state_dir, b
                     std::lock_guard<std::mutex> lock(mutex_);
                     progress_.games = static_cast<int>(games.size());
                 }
-                // A short page, or as many as the server counts: the last.
-                const long long got = static_cast<long long>(games.size() - before);
-                if (got < kPage || (total >= 0 && offset + got >= total))
+                // A short page, or as many as the server counts: the last. By
+                // what the page held, not what was kept of it: a full page
+                // with a game left out is not the end of the system.
+                if (listed < kPage || (total >= 0 && offset + listed >= total))
                     break;
             }
             if (read && !cancel_.load())

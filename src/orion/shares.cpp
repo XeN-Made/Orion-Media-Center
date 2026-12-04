@@ -425,6 +425,7 @@ bool ShareScan::start(std::vector<Share> shares, std::string state_dir)
         {
             Result result;
             std::vector<ShareFile> files;
+            std::vector<std::string> unread; // the shares that did not answer
             for (const Share &share : shares)
             {
                 std::vector<sys::SmbEntry> entries;
@@ -434,6 +435,7 @@ bool ShareScan::start(std::vector<Share> shares, std::string state_dir)
                 {
                     if (result.error.empty())
                         result.error = share_address(share) + ": " + error;
+                    unread.push_back(share.id);
                     continue;
                 }
                 ++result.shares;
@@ -446,18 +448,17 @@ bool ShareScan::start(std::vector<Share> shares, std::string state_dir)
             result.files = static_cast<int>(files.size());
             // A share that could not be read keeps what an earlier scan found
             // of it: a NAS asleep does not empty the library.
-            if (result.shares < static_cast<int>(shares.size()))
+            // Every file of it: by the shares that did not answer, not by
+            // what the list holds so far (which, once the first old file was
+            // back in it, kept the rest out).
+            if (!unread.empty())
             {
                 std::string text;
                 save::read_file(state_dir + "/share-games.tsv", &text, 32u << 20);
                 for (ShareFile &old : read_share_files(text))
                 {
-                    const bool listed =
-                        std::any_of(files.begin(), files.end(),
-                                    [&](const ShareFile &f) { return f.share_id == old.share_id; });
-                    const bool still = std::any_of(shares.begin(), shares.end(), [&](const Share &s)
-                                                   { return s.id == old.share_id; });
-                    if (!listed && still && files.size() < kMaxFiles)
+                    if (files.size() < kMaxFiles &&
+                        std::find(unread.begin(), unread.end(), old.share_id) != unread.end())
                         files.push_back(std::move(old));
                 }
             }

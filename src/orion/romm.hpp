@@ -67,12 +67,19 @@ std::string escaped_url(std::string_view url);
 // The cover's address: a path on the server, or an address of its own.
 std::string romm_cover_url(const std::string &base, const RommGame &game);
 std::vector<std::string> romm_headers(const std::string &token);
+// The same, for a request to `url`: the token only when the address is on
+// the RomM server itself. A cover RomM lists at another site's address is
+// fetched without it: the token is the player's sign-in.
+std::vector<std::string> romm_headers_for(const std::string &base, const std::string &token,
+                                          std::string_view url);
 
 bool parse_romm_platforms(std::string_view json, std::vector<RommPlatform> *platforms);
 // One page of games; *total is the server's count of all of them (-1 when it
-// does not say).
+// does not say) and *listed how many the page held, the ones left out (no
+// file name, no known system, a name that is a path) included: what tells a
+// short page, the last, from a full one with a game left out.
 bool parse_romm_games(std::string_view json, const std::vector<RommPlatform> &platforms,
-                      std::vector<RommGame> *games, long long *total);
+                      std::vector<RommGame> *games, long long *total, int *listed = nullptr);
 // The token from an exchanged pairing code's answer, or empty.
 std::string parse_romm_pairing(std::string_view json);
 

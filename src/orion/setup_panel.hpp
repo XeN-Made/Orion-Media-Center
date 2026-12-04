@@ -87,8 +87,7 @@ class SetupPanel
         labels,
         tabs,
         games,
-        art,
-        library,
+        library, // with the box art's two choices
         autostart,
         done,
     };

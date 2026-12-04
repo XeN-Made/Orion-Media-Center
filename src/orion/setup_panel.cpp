@@ -93,11 +93,10 @@ constexpr const char *kShelfNames[] = {i18n::marked("Games"), i18n::marked("Home
                                        i18n::marked("Media")};
 constexpr int kShelfCount = 3;
 
-constexpr const char *kStepNames[] = {i18n::marked("Welcome"),   i18n::marked("Look"),
-                                      i18n::marked("Emulators"), i18n::marked("Labels"),
-                                      i18n::marked("Tabs"),      i18n::marked("Your games"),
-                                      i18n::marked("Box art"),   i18n::marked("Library"),
-                                      i18n::marked("Autoboot"),  i18n::marked("Done")};
+constexpr const char *kStepNames[] = {
+    i18n::marked("Welcome"), i18n::marked("Look"),     i18n::marked("Emulators"),
+    i18n::marked("Labels"),  i18n::marked("Tabs"),     i18n::marked("Your games"),
+    i18n::marked("Library"), i18n::marked("Autoboot"), i18n::marked("Done")};
 constexpr int kStepCount = static_cast<int>(std::size(kStepNames));
 
 int sort_index(const std::string &key)
@@ -490,21 +489,6 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
         next(tr("Continue"), tr("Later: Options on a title, Move to tab…"));
         break;
     }
-    case Step::art:
-    {
-        form_.add_header(tr("Box art"));
-        form_.add_toggle(kArtAuto, tr("Find box art by itself"), prefs.auto_art).description =
-            tr("Games without a cover get one from the internet while ORION runs");
-        const int place = art_place(prefs.art_dir);
-        std::vector<std::string> places =
-            i18n::tr_range(kArtPlaceNames, kArtPlaceNames + kArtPlaceCount);
-        if (place >= kArtPlaceCount)
-            places.push_back(tr("Your own folder"));
-        form_.add_choice(kArtFolder, tr("Box art folder"), std::move(places), place).description =
-            trf("Where covers go: {0}", {art_folder(prefs, state_dir_)});
-        next(tr("Continue"), tr("Find box art now and more: Settings, Box art"));
-        break;
-    }
     case Step::library:
     {
         form_.add_header(tr("Library"));
@@ -516,7 +500,17 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
             .add_choice(kSort, tr("Sort by"), i18n::tr_range(kSortNames, kSortNames + kSortCount),
                         sort_index(prefs.sort))
             .description = tr("Every tab can have its own: Up from the first row of covers");
-        next(tr("Continue"), tr("Tabs of your own, themes per tab: Settings, Tabs"));
+        form_.add_header(tr("Box art"));
+        form_.add_toggle(kArtAuto, tr("Find box art by itself"), prefs.auto_art).description =
+            tr("Games without a cover get one from the internet while ORION runs");
+        const int place = art_place(prefs.art_dir);
+        std::vector<std::string> places =
+            i18n::tr_range(kArtPlaceNames, kArtPlaceNames + kArtPlaceCount);
+        if (place >= kArtPlaceCount)
+            places.push_back(tr("Your own folder"));
+        form_.add_choice(kArtFolder, tr("Box art folder"), std::move(places), place).description =
+            trf("Where covers go: {0}", {art_folder(prefs, state_dir_)});
+        next(tr("Continue"), tr("Find box art now and more: Settings, Box art"));
         break;
     }
     case Step::autostart:

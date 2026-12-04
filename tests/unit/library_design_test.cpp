@@ -180,7 +180,7 @@ TEST_F(LibraryDesign, TheSetupMakesLabelsHidesTabsAndPlacesGames)
     send(*design, press(hui::Action::west));
     EXPECT_TRUE(hui::orion::load_prefs(dir).title_labels.empty());
     // R1 to the end finishes the setup.
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 3; ++i)
         next_step();
     EXPECT_FALSE(hui::orion::load_prefs(dir).setup_done);
     next_step();

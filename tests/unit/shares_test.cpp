@@ -117,7 +117,9 @@ TEST(Shares, AScanListsEveryShareAndKeepsOneAsleep)
     shares[1].share = "games";
     // What s2 had last time.
     ASSERT_TRUE(save::write_atomic(dir + "/share-games.tsv",
-                                   orion::share_files_text({{"s2", "gba/Old.gba", 7}}))
+                                   orion::share_files_text({{"s2", "gba/Old.gba", 7},
+                                                            {"s2", "gba/Older.gba", 8},
+                                                            {"s9", "gba/Removed.gba", 9}}))
                     .empty());
     int asked = 0;
     orion::ShareScan scan(
@@ -147,9 +149,11 @@ TEST(Shares, AScanListsEveryShareAndKeepsOneAsleep)
     std::string text;
     ASSERT_TRUE(save::read_file(dir + "/share-games.tsv", &text));
     const std::vector<orion::ShareFile> files = orion::read_share_files(text);
-    ASSERT_EQ(files.size(), 2u);
+    // Every file the sleeping share had, and none of a share that is gone.
+    ASSERT_EQ(files.size(), 3u);
     EXPECT_EQ(files[0].path, "gba/Moon Garden.gba");
-    EXPECT_EQ(files[1].share_id, "s2"); // kept from before
+    EXPECT_EQ(files[1].path, "gba/Old.gba");
+    EXPECT_EQ(files[2].path, "gba/Older.gba");
     EXPECT_FALSE(scan.take_finished(&result));
 }
 
