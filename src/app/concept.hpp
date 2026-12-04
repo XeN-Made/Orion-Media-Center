@@ -83,9 +83,18 @@ struct Context
     // Titles a tab of wide covers shows now: their wide copies
     // (library::load_wide_icons), and only theirs.
     std::vector<std::string> wide_icons = {};
+    // Titles whose case's full cover a design shows now (3D cases): the app
+    // keeps their textures, and only theirs (library::load_full_covers).
+    std::vector<std::string> full_covers = {};
+    // Full covers a design downloaded (title id, path): the app attaches
+    // them to their titles (Title::full_cover).
+    std::vector<std::pair<std::string, std::string>> new_full_covers = {};
     // This app's version (param.json's contentVersion, "01.000.010"); empty
     // when unknown (a PC).
     std::string version = {};
+    // Christmas (orion::christmas_season), as the app decides it: by the
+    // clock on a console, only when asked on a PC, so pictures stay the same.
+    bool christmas = false;
     // A design that wants the emulators and their games found again (Settings,
     // Scan for emulators) sets this; the app scans between frames and bumps
     // library.generation.

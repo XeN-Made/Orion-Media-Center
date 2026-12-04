@@ -33,6 +33,7 @@
 #include "library/library.hpp"
 #include "manifest.hpp"
 #include "orion/prefs.hpp"
+#include "orion/start_screen.hpp"
 #include "ui/fonts.hpp"
 #include "ui/theme.hpp"
 
@@ -449,6 +450,73 @@ int main(int argc, char **argv)
         return ok ? 0 : 1;
     }
 
+    // HUI_START_SCREEN=<dir>: frames of the start screen (orion/start_screen.hpp)
+    // as it draws itself, plain and in the Christmas look. Then stop.
+    if (const char *start_dir = std::getenv("HUI_START_SCREEN"))
+    {
+        const hui::ui::Theme *orion = nullptr;
+        for (const hui::ui::Theme &theme : hui::ui::themes())
+        {
+            if (std::string(theme.id) == "orion")
+                orion = &theme;
+        }
+        if (orion == nullptr)
+            return 1;
+        GLuint target = 0;
+        GLuint storage = 0;
+        glGenFramebuffers(1, &target);
+        glGenRenderbuffers(1, &storage);
+        glBindRenderbuffer(GL_RENDERBUFFER, storage);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, storage);
+        const std::string dir = start_dir;
+        hui::save::ensure_directory(dir);
+        std::vector<unsigned char> pixels(static_cast<std::size_t>(width) *
+                                          static_cast<std::size_t>(height) * 4);
+        stbi_flip_vertically_on_write(1);
+        bool ok = true;
+        // Frames at these ages (ticks of 1/60 s), the last long after it settled.
+        constexpr int kFrames[] = {12, 30, 48, 66, 84, 180};
+        for (const bool christmas : {false, true})
+        {
+            hui::orion::StartScreen start(christmas, false);
+            int age = 0;
+            for (const int frame : kFrames)
+            {
+                for (; age < frame; ++age)
+                    start.update(1.0f / 60.0f);
+                hui::gfx::DrawList list;
+                start.draw(list, fonts);
+                hui::gfx::BackdropSpec sky = orion->backdrop;
+                sky.time = start.age();
+                renderer.begin();
+                renderer.backdrop(sky);
+                renderer.draw(list);
+                glBindFramebuffer(GL_FRAMEBUFFER, target);
+                glClearColor(0, 0, 0, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+                renderer.present(target, width, height);
+                glBindFramebuffer(GL_FRAMEBUFFER, target);
+                glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                for (std::size_t i = 3; i < pixels.size(); i += 4)
+                    pixels[i] = 255;
+                char name[64];
+                std::snprintf(name, sizeof(name), "/start-%s-%03d.png",
+                              christmas ? "christmas" : "plain", frame);
+                const std::string path = dir + name;
+                ok =
+                    stbi_write_png(path.c_str(), width, height, 4, pixels.data(), width * 4) != 0 &&
+                    ok;
+                std::fprintf(stderr, "wrote %s: %zu shapes, GL error 0x%x\n", path.c_str(),
+                             renderer.last_instances(), glGetError());
+            }
+        }
+        glDeleteRenderbuffers(1, &storage);
+        glDeleteFramebuffers(1, &target);
+        return ok ? 0 : 1;
+    }
+
     GLuint framebuffer = 0;
     GLuint color = 0;
     glGenFramebuffers(1, &framebuffer);
@@ -534,6 +602,8 @@ int main(int argc, char **argv)
     }
     hui::app::Shell shell(fonts, catalog, titles, data_root, renderer.glass_texture());
     shell.set_version("host");
+    // HUI_CHRISTMAS=1: ORION's Christmas look (snow over the sky).
+    shell.set_christmas(std::getenv("HUI_CHRISTMAS") != nullptr);
 
     constexpr float kDt = 1.0f / 60.0f;
     // HUI_MANIFEST=<file.json>: describe every design and theme (host/manifest.cpp).
@@ -656,6 +726,7 @@ int main(int argc, char **argv)
         return 2;
     }
     long frames = 0;
+    int full_generation = -1; // the generation full covers were matched for
     while (!tour.finished() && frames < 60 * 60 * 60)
     {
         const hui::InputFrame input = tour.step(kDt);
@@ -685,6 +756,14 @@ int main(int argc, char **argv)
         hui::library::load_sharp_icons(titles, shell.sharp_icons(), renderer.batch(), 1);
         hui::library::load_wide_icons(titles, shell.wide_icons(), titles.state_dir + "/wide",
                                       renderer.batch(), 2);
+        // Full covers for 3D cases, as main.cpp matches them.
+        if (titles.generation != full_generation)
+        {
+            full_generation = titles.generation;
+            hui::library::attach_full_covers(titles, titles.state_dir + "/case-scans",
+                                             titles.state_dir + "/art");
+        }
+        hui::library::load_full_covers(titles, shell.full_covers(), renderer.batch(), 8);
         ++frames;
         if (!tour.capture().empty())
         {

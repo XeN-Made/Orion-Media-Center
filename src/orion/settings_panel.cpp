@@ -80,6 +80,7 @@ enum : int
     kOwnBackground,
     kClearBackground,
     kPictureEffect,
+    kChristmas,
     kNewTab,
     kArtAuto,
     kReturn,
@@ -734,7 +735,8 @@ void SettingsPanel::build_library(const LibraryPrefs &prefs)
     form_.add_toggle(kCasePictures, tr("Case pictures"), prefs.case_pictures).description =
         tr("Cases view puts each cover in a picture of its console's case; off draws a plain one");
     form_.add_toggle(kCases3d, tr("3D cases"), prefs.cases_3d).description =
-        tr("Cases view shows each case with its depth and spine, turned toward the middle");
+        tr("Cases view shows each case with its depth and spine; Down turns one round to its "
+           "back");
     form_.add_toggle(kReopen, tr("Reopen on last tab"), prefs.reopen_last_tab).description =
         tr("ORION starts on the tab you left it on");
     form_.add_toggle(kContinueRow, tr("Continue playing"), prefs.continue_row).description =
@@ -1563,6 +1565,8 @@ void SettingsPanel::build_appearance(const Look &look, const LibraryPrefs &prefs
     form_.add_slider(kClouds, tr("Clouds"), look.clouds * 100.0f, 0.0f, 200.0f, 10.0f).unit = " %";
     form_.add_toggle(kMotion, tr("Motion"), look.motion).description =
         tr("The sky drifts slowly; off holds it still");
+    form_.add_toggle(kChristmas, tr("Christmas look"), prefs.christmas).description =
+        tr("From December 1 to January 6: snow over the sky and a wreath on the start screen");
     add_swatches(form_, kGlass, i18n::marked("Glass tint"), glasses(), look.glass, look.glass,
                  false, i18n::marked("The colour frosted panels are tinted with"));
     form_.add_slider(kOpacity, tr("Glass opacity"), look.glass.a * 100.0f, 0.0f, 100.0f, 5.0f)
@@ -2073,6 +2077,9 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
         return Change::prefs;
     case kBackgroundStrength:
         prefs->background_strength = form_.slider_value(kBackgroundStrength) / 100.0f;
+        return Change::prefs;
+    case kChristmas:
+        prefs->christmas = form_.toggle_value(kChristmas);
         return Change::prefs;
     case kPictureEffect:
         prefs->picture_effect = kPictureEffects[std::clamp(form_.choice_index(kPictureEffect), 0,

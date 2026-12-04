@@ -27,6 +27,7 @@
 #include "orion/romm.hpp"
 #include "orion/key_page.hpp"
 #include "orion/self_test.hpp"
+#include "orion/start_screen.hpp"
 #include "orion/shares.hpp"
 #include "orion/updates.hpp"
 #include "platform/ps5/audio_out.hpp"
@@ -38,6 +39,7 @@
 
 #include <csignal>
 #include "ui/fonts.hpp"
+#include "ui/theme.hpp"
 
 #include <cstring>
 #include <GL/glcorearb.h>
@@ -48,6 +50,9 @@
 #include <unistd.h>
 
 #include <cstddef>
+#include <atomic>
+#include <ctime>
+#include <thread>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -389,60 +394,143 @@ int main()
         }
         return games;
     };
-    {
-        library::ScanOptions scan = library::console_defaults();
+    // The library is read on a thread of its own while the start screen
+    // (orion/start_screen.hpp) moves in place of the console's still picture;
+    // what needs OpenGL (the icons' textures) waits for the thread.
+    std::int64_t scan_start = 0;
+    std::vector<std::string> report;
+    std::string sandbox; // how this sandbox sees /data, for scan.txt
+    std::atomic<bool> library_read{false};
+    std::thread reader(
+        [&]()
         {
-            // Where the player told ShadowMountPlus to look, so that what it
-            // mounts from there is listed too.
-            std::string config;
-            std::string manual;
-            save::read_file("/data/shadowmount/config.ini", &config, 256u << 10);
-            save::read_file("/data/shadowmount/manual.lst", &manual, 256u << 10);
-            library::follow_shadowmount(&scan, config, manual);
-        }
-        std::string param;
-        library::Title self;
-        const bool known = save::read_file("/app0/sce_sys/param.json", &param) &&
-                           library::read_param_json(param, &self);
-        std::vector<std::string> report;
-        scan.report = &report;
-        const std::int64_t scan_start = sys::monotonic_us();
-        titles.titles = library::scan(scan);
-        boot_step("titles scanned");
-        // ORION is found like any title, so its folder is known, then left
-        // out of what it lists.
-        if (known)
-        {
-            const auto own = std::find_if(titles.titles.begin(), titles.titles.end(),
-                                          [&](const library::Title &t) { return t.id == self.id; });
-            if (own != titles.titles.end())
+            library::ScanOptions scan = library::console_defaults();
             {
-                titles.self_path = own->path;
-                titles.titles.erase(own);
+                // Where the player told ShadowMountPlus to look, so that what it
+                // mounts from there is listed too.
+                std::string config;
+                std::string manual;
+                save::read_file("/data/shadowmount/config.ini", &config, 256u << 10);
+                save::read_file("/data/shadowmount/manual.lst", &manual, 256u << 10);
+                library::follow_shadowmount(&scan, config, manual);
+            }
+            std::string param;
+            library::Title self;
+            const bool known = save::read_file("/app0/sce_sys/param.json", &param) &&
+                               library::read_param_json(param, &self);
+            scan.report = &report;
+            scan_start = sys::monotonic_us();
+            titles.titles = library::scan(scan);
+            boot_step("titles scanned");
+            // ORION is found like any title, so its folder is known, then left
+            // out of what it lists.
+            if (known)
+            {
+                const auto own =
+                    std::find_if(titles.titles.begin(), titles.titles.end(),
+                                 [&](const library::Title &t) { return t.id == self.id; });
+                if (own != titles.titles.end())
+                {
+                    titles.self_path = own->path;
+                    titles.titles.erase(own);
+                }
+            }
+            titles.scanned = true;
+            titles.state_dir = "/data/orion";
+            titles.self_id = known ? self.id : std::string();
+            // What the system has registered beyond the homebrew folders, as the
+            // last run found it (orion/registered_titles.hpp refreshes it).
+            {
+                std::string cache;
+                if (save::read_file(titles.state_dir + "/registered.tsv", &cache, 4u << 20))
+                    library::merge_registered(titles, cache, titles.state_dir + "/icons",
+                                              titles.self_id);
+            }
+            // ELF programs the player keeps for the loader (library::scan_payloads).
+            for (library::Title &program :
+                 library::scan_payloads({titles.state_dir + "/payloads", "/data/payloads"}))
+                titles.titles.push_back(std::move(program));
+            titles.themes_dir = std::string(kAssets) + "/themes";
+            titles.offer_setup = true;
+            library::prefer_saved_icons(titles, titles.state_dir + "/icons");
+            scan_emulators(true);
+            library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names);
+            library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels);
+            library::apply_custom_art(titles, titles.state_dir + "/custom-art");
+            // How this sandbox sees /data: a separate device for /data/homebrew
+            // means a mount on top of /data that this view does not show.
+            {
+                save::ListingStats stats;
+                const std::vector<save::DirectoryEntry> top = save::list_directory("/data", &stats);
+                std::string names;
+                for (const save::DirectoryEntry &entry : top)
+                    names += " " + entry.name + (entry.directory ? "/" : "");
+                struct stat data_info = {};
+                struct stat homebrew_info = {};
+                const int data_rc = ::stat("/data", &data_info);
+                const int homebrew_rc = ::stat("/data/homebrew", &homebrew_info);
+                char line[192];
+                std::snprintf(line, sizeof(line),
+                              "/data: %zu entries (open errno %d); stat /data rc=%d dev=%llu; "
+                              "/data/homebrew rc=%d dev=%llu mode=%o",
+                              top.size(), stats.open_error, data_rc,
+                              static_cast<unsigned long long>(data_info.st_dev), homebrew_rc,
+                              static_cast<unsigned long long>(homebrew_info.st_dev),
+                              static_cast<unsigned>(homebrew_info.st_mode));
+                sandbox = std::string(line) + "\n/data names:" + names + "\n";
+                sys::log("[HUI] library %s", line);
+            }
+            library_read = true;
+        });
+    {
+        const bool christmas =
+            orion::load_prefs("/data/orion").christmas &&
+            orion::christmas_season(static_cast<std::int64_t>(std::time(nullptr)));
+        orion::StartScreen start(christmas, saved.reduced_motion);
+        const ui::Theme *orion_look = nullptr;
+        for (const ui::Theme &theme : ui::themes())
+        {
+            if (std::string(theme.id) == "orion")
+                orion_look = &theme;
+        }
+        std::int64_t last = sys::monotonic_us();
+        bool first = true;
+        // Until the library is read and the mark is whole (a half-drawn ring
+        // cut short looks like a fault).
+        while (!(library_read.load() && start.settled()))
+        {
+            const std::int64_t now = sys::monotonic_us();
+            start.update(static_cast<float>(now - last) / 1e6f);
+            last = now;
+            gfx::DrawList list;
+            start.draw(list, fonts);
+            renderer.begin();
+            if (orion_look != nullptr)
+            {
+                gfx::BackdropSpec sky = orion_look->backdrop;
+                sky.time = start.age();
+                renderer.backdrop(sky);
+            }
+            renderer.draw(list);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+            renderer.present(0, display.width(), display.height());
+            if (!display.swap())
+            {
+                sys::log("[HUI] start screen: swap failed");
+                break;
+            }
+            if (std::exchange(first, false))
+            {
+                boot_step("start screen shown");
+                sys::log("[HUI] start screen christmas=%d splash_hidden=%d", christmas ? 1 : 0,
+                         sys::hide_splash_screen() ? 1 : 0);
             }
         }
-        titles.scanned = true;
-        titles.state_dir = "/data/orion";
-        titles.self_id = known ? self.id : std::string();
-        // What the system has registered beyond the homebrew folders, as the
-        // last run found it (orion/registered_titles.hpp refreshes it).
-        {
-            std::string cache;
-            if (save::read_file(titles.state_dir + "/registered.tsv", &cache, 4u << 20))
-                library::merge_registered(titles, cache, titles.state_dir + "/icons",
-                                          titles.self_id);
-        }
-        // ELF programs the player keeps for the loader (library::scan_payloads).
-        for (library::Title &program :
-             library::scan_payloads({titles.state_dir + "/payloads", "/data/payloads"}))
-            titles.titles.push_back(std::move(program));
-        titles.themes_dir = std::string(kAssets) + "/themes";
-        titles.offer_setup = true;
-        library::prefer_saved_icons(titles, titles.state_dir + "/icons");
-        scan_emulators(true);
-        library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names);
-        library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels);
-        library::apply_custom_art(titles, titles.state_dir + "/custom-art");
+    }
+    reader.join();
+    {
         const int icons = library::load_icons(titles, renderer.batch());
         // ORION's own case pictures, then the player's, which replace them by name.
         library::load_case_templates(titles,
@@ -461,29 +549,7 @@ int main()
             sys::log("[HUI] library %s", line.c_str());
             text += line + "\n";
         }
-        // How this sandbox sees /data: a separate device for /data/homebrew
-        // means a mount on top of /data that this view does not show.
-        {
-            save::ListingStats stats;
-            const std::vector<save::DirectoryEntry> top = save::list_directory("/data", &stats);
-            std::string names;
-            for (const save::DirectoryEntry &entry : top)
-                names += " " + entry.name + (entry.directory ? "/" : "");
-            struct stat data_info = {};
-            struct stat homebrew_info = {};
-            const int data_rc = ::stat("/data", &data_info);
-            const int homebrew_rc = ::stat("/data/homebrew", &homebrew_info);
-            char line[192];
-            std::snprintf(line, sizeof(line),
-                          "/data: %zu entries (open errno %d); stat /data rc=%d dev=%llu; "
-                          "/data/homebrew rc=%d dev=%llu mode=%o",
-                          top.size(), stats.open_error, data_rc,
-                          static_cast<unsigned long long>(data_info.st_dev), homebrew_rc,
-                          static_cast<unsigned long long>(homebrew_info.st_dev),
-                          static_cast<unsigned>(homebrew_info.st_mode));
-            text += std::string(line) + "\n/data names:" + names + "\n";
-            sys::log("[HUI] library %s", line);
-        }
+        text += sandbox;
         if (save::ensure_directory("/data/orion"))
             save::write_atomic("/data/orion/scan.txt", text);
     }
@@ -501,8 +567,9 @@ int main()
     // And the folders a player fills over FTP: pictures and music per title.
     save::ensure_directory("/data/orion/custom-art");
     save::ensure_directory("/data/orion/hover-music");
-    save::ensure_directory("/data/orion/cases");    // the player's case pictures
-    save::ensure_directory("/data/orion/payloads"); // the player's ELF programs
+    save::ensure_directory("/data/orion/cases");      // the player's case pictures
+    save::ensure_directory("/data/orion/case-scans"); // the player's full covers
+    save::ensure_directory("/data/orion/payloads");   // the player's ELF programs
     const int tracks = music.init(
         mixer, std::vector<std::string>{std::string(kAssets) + "/audio/music", "/data/orion/music"},
         static_cast<std::uint64_t>(sys::monotonic_us()));
@@ -528,6 +595,7 @@ int main()
     boot_step("screen built");
     const std::string version = read_content_version("/app0/sce_sys/param.json");
     shell.set_version(version);
+    shell.set_christmas(orion::christmas_season(static_cast<std::int64_t>(std::time(nullptr))));
     sys::log("[HUI] version %s designs=%zu", version.empty() ? "unknown" : version.c_str(),
              shell.concept_count());
 
@@ -620,6 +688,20 @@ int main()
     std::int64_t last_frame_start = sys::monotonic_us();
     std::vector<std::string> icon_queue; // box art wanted on screen, not loaded yet
     bool emulators_joined = false;       // an emulator joined with the registered titles
+    int full_generation = -1;            // the library's generation full covers were matched for
+    // A title's full cover changed: its texture is stale.
+    const auto drop_full_texture = [&](const std::string &id)
+    {
+        for (library::Title &title : titles.titles)
+        {
+            if (title.id != id)
+                continue;
+            if (title.full_texture != 0)
+                renderer.batch().delete_texture(title.full_texture);
+            title.full_texture = 0;
+            title.full_width = title.full_height = 0;
+        }
+    };
     for (;;)
     {
         const std::int64_t now = sys::monotonic_us();
@@ -770,6 +852,30 @@ int main()
         library::load_sharp_icons(titles, shell.sharp_icons(), renderer.batch(), 1);
         library::load_wide_icons(titles, shell.wide_icons(), titles.state_dir + "/wide",
                                  renderer.batch(), 2);
+        // Full covers (back, spine, front) for the 3D cases: the player's
+        // scans and the downloaded ones, matched again whenever the library
+        // changes; one decoded a frame.
+        if (titles.generation != full_generation)
+        {
+            full_generation = titles.generation;
+            const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
+            for (const std::string &id :
+                 library::attach_full_covers(titles, titles.state_dir + "/case-scans",
+                                             orion::art_folder(prefs, titles.state_dir)))
+                drop_full_texture(id);
+        }
+        for (auto &[id, path] : shell.take_new_full_covers())
+        {
+            for (library::Title &title : titles.titles)
+            {
+                if (title.id == id && title.full_cover.empty())
+                {
+                    title.full_cover = path;
+                    drop_full_texture(id);
+                }
+            }
+        }
+        library::load_full_covers(titles, shell.full_covers(), renderer.batch(), 1);
         // Box art ORION downloaded: loaded as the scan's icons were (a
         // game's picture waits until it is wanted).
         if (auto icons = shell.take_new_icons(); !icons.empty())

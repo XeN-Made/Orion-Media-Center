@@ -73,6 +73,9 @@ most played.
   `.gif`). A GIF or WebP that moves plays over and over (up to 1920 x 1080
   and 32 MB; long ones are shown smaller), and **Effect over your picture**
   lets snow, rain or fireflies drift over it.
+- A **Christmas look** from December 1 to January 6: snow over the sky, and
+  a wreath on the start screen ORION draws while its library loads.
+  Settings, Appearance, **Christmas look** off keeps the usual sky.
 - Background music (add your own `.ogg` files) and sound effects.
 - Opens by itself after the jailbreak if you like (autoboot, off until you turn
   it on), returns to ORION when a game closes, and updates itself when a newer
@@ -450,6 +453,15 @@ Settings says so.
   in focus faces you; the others turn toward the middle, showing their
   spines, and turn back as the shelf slides. Settings, Library, **3D cases**
   off shows them flat.
+- **Backs and spines**: a game with a full cover (back, spine and front in
+  one picture) wears it all round its case. GameCube, Wii, Wii U, Switch and
+  DS games get theirs from GameTDB with their box art, Xbox 360 games their
+  whole sleeve. In Cases view, **Down** turns the case in focus round to its
+  back; Circle (or Down again) turns it to the front.
+- **Your own case scans**: a picture of a whole cover, back, spine and front
+  side by side as printed, in `/data/orion/case-scans`, named like your own
+  pictures (the game's name or its title ID). It wraps round the game's case
+  in place of the downloaded one.
 - **SteamGridDB**: with a key of your own (free: steamgriddb.com, your
   profile, Preferences, API), games no other source has a cover for get one
   from SteamGridDB, and Options on any title, **Find other art…**, shows up to

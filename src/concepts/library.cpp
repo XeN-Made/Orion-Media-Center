@@ -1078,11 +1078,13 @@ class Library final : public app::Concept
         }
         age_ += dt;
         clock_ += dt;
-        // The weather falls only over the player's own picture, never the sky.
+        // The weather falls over the player's own picture, as they chose;
+        // over the sky only at Christmas (Settings, Christmas look).
         weather_.set_kind(context_.wallpaper_texture != 0 && !context_.wallpaper_path.empty()
                               ? static_cast<orion::Weather::Kind>(
                                     orion::picture_effect_index(prefs_.picture_effect))
-                              : orion::Weather::Kind::none);
+                          : prefs_.christmas && context_.christmas ? orion::Weather::Kind::snow
+                                                                   : orion::Weather::Kind::none);
         weather_.update(dt, context_.settings.reduced_motion || !shown_.motion);
         // A message waiting (the new title ID), once nothing else is up.
         if (!info_title_.empty() && clock_ > 1.5f && !dialog_.is_open() && !setup_.is_open() &&
@@ -1312,6 +1314,8 @@ class Library final : public app::Concept
             weather_.draw(frame.scene);
         }
         draw_backdrop(frame.scene);
+        if (!own)
+            weather_.draw(frame.scene); // Christmas snow over the sky
 
         gfx::DrawList &list = frame.overlay;
         const std::uint32_t glass = frame.glass ? frame.glass_texture : 0;
@@ -1693,8 +1697,42 @@ class Library final : public app::Concept
                                              grid_.items()[static_cast<std::size_t>(i)].tag)]
                                     .id);
         }
+        // The same cases' full covers, for their spines and backs.
+        std::vector<std::string> full;
+        if (prefs_.cases_3d)
+        {
+            for (const std::string &id : sharp)
+            {
+                if (const Title *title = find_title(id);
+                    title != nullptr && !title->full_cover.empty())
+                    full.push_back(id);
+            }
+        }
         if (sharp != context_.sharp_icons)
             context_.sharp_icons = std::move(sharp);
+        if (full != context_.full_covers)
+            context_.full_covers = std::move(full);
+        // A case turned round faces front again once the focus leaves it.
+        const int focused_tag = view() == View::cases && grid_.count() > 0
+                                    ? grid_.items()[static_cast<std::size_t>(grid_.focus())].tag
+                                    : -1;
+        if (focused_tag != flip_tag_)
+        {
+            flipped_ = false;
+            if (std::fabs(flip_) < 0.01f || focused_tag < 0)
+            {
+                flip_ = 0.0f;
+                flip_tag_ = focused_tag;
+            }
+        }
+        // Half a turn: about a third of a second, slowing as it ends.
+        const float flip_to = flipped_ ? kHalfTurn : 0.0f;
+        if (context_.settings.reduced_motion)
+            flip_ = flip_to;
+        else
+            flip_ += (flip_to - flip_) * std::min(1.0f, dt * 11.0f);
+        if (std::fabs(flip_to - flip_) < 0.002f)
+            flip_ = flip_to;
         // A 3D case darkens itself with distance (draw_case_3d): the shelf's
         // fade would show its layers through each other.
         cases_.style.neighbour_fade = prefs_.cases_3d ? 0.0f : 0.3f;
@@ -2198,12 +2236,28 @@ class Library final : public app::Concept
             return; // the row's other input is above
         if (view() == View::cases)
         {
-            // The shelf turns left and right; up leaves it, down has nowhere to go.
-            if (input.nav == Direction::up)
+            // The shelf turns left and right; up leaves it. Down turns a 3D
+            // case round to its back (and Back, or down again, turns it to
+            // the front); a case with no back to show refuses.
+            if (flipped_ && input.is_pressed(Action::back))
+            {
+                flipped_ = false;
+                feedback.play(audio::Cue::back);
+            }
+            else if (input.nav == Direction::up)
                 focus_above_grid(feedback);
             else if (input.nav == Direction::down)
-                ui::refuse(feedback, cases_.style, input, header_refusal_,
-                           cases_.item_rect(cases_.focus()).cx());
+            {
+                if (input.nav_repeat || !can_flip(focused()))
+                    ui::refuse(feedback, cases_.style, input, header_refusal_,
+                               cases_.item_rect(cases_.focus()).cx());
+                else
+                {
+                    flipped_ = !flipped_;
+                    flip_tag_ = grid_.items()[static_cast<std::size_t>(grid_.focus())].tag;
+                    feedback.play(audio::Cue::toggle);
+                }
+            }
             else
             {
                 cases_.handle(input, feedback);
@@ -7003,8 +7057,11 @@ class Library final : public app::Concept
         job.rom_file = file;
         job.name = title.name;
         job.serial = library::cover_id(title);
-        job.target = orion::art_folder(prefs_, context_.library.state_dir) + "/" + title.system +
-                     "/" + library::art_stem(title.rom) + ".png";
+        const std::string folder = orion::art_folder(prefs_, context_.library.state_dir);
+        job.target = folder + "/" + title.system + "/" + library::art_stem(title.rom) + ".png";
+        if (wants_full_cover(title))
+            job.full_target =
+                folder + "/full/" + title.system + "/" + library::art_stem(title.rom) + ".png";
         if (!title.remote_cover.empty())
         {
             job.first_url = title.remote_cover;
@@ -7013,8 +7070,24 @@ class Library final : public app::Concept
         return job;
     }
 
+    // A game whose case could have its full cover downloaded: shown as a 3D
+    // case, none yet, and a source that keeps them by an ID it has (GameTDB,
+    // XboxUnity's sleeves).
+    bool wants_full_cover(const Title &title) const
+    {
+        if (!prefs_.cases_3d || !title.is_rom() || !title.full_cover.empty() ||
+            library::case_shape(title).kind != library::CaseKind::keep_case)
+            return false;
+        const std::string platform = library::gametdb_full_platform(title.system);
+        const bool has_id = !library::cover_id(title).empty();
+        return (!platform.empty() && (has_id || platform == "switch")) ||
+               (title.system == "Microsoft - Xbox 360" && has_id);
+    }
+
     // Games for an emulator that have no box art yet. Without retry, games a
-    // run already found nothing for are left alone (art/tried.txt).
+    // run already found nothing for are left alone (art/tried.txt). Then
+    // the full covers wanted for games that have their box art (3D cases),
+    // each once (art/tried-full.txt).
     std::vector<orion::ArtJob> art_jobs(bool retry) const
     {
         const std::string &state = context_.library.state_dir;
@@ -7048,6 +7121,23 @@ class Library final : public app::Concept
             if (!retry && jobs.size() >= kArtPerRun)
                 break;
         }
+        if (jobs.size() >= kArtPerRun || !prefs_.cases_3d)
+            return jobs;
+        std::string tried_full;
+        save::read_file(state + "/art/tried-full.txt", &tried_full, 1u << 20);
+        for (const int index : order)
+        {
+            const Title &title = titles()[static_cast<std::size_t>(index)];
+            if (title.icon.empty() || !title.remote.empty() || !wants_full_cover(title) ||
+                tried_full.find(title.id + "\n") != std::string::npos ||
+                full_asked_.count(title.id) != 0)
+                continue;
+            orion::ArtJob job = art_job(title);
+            job.full_only = true;
+            jobs.push_back(std::move(job));
+            if (jobs.size() >= kArtPerRun)
+                break;
+        }
         return jobs;
     }
 
@@ -7067,9 +7157,11 @@ class Library final : public app::Concept
         // A run by itself takes a few hundred, then the next few hundred
         // (art_more_), each game once while ORION runs.
         art_more_ = !manual && count >= kArtPerRun;
-        if (!manual)
+        for (const orion::ArtJob &job : jobs)
         {
-            for (const orion::ArtJob &job : jobs)
+            if (job.full_only)
+                full_asked_.insert(job.id);
+            else if (!manual)
                 art_asked_.insert(job.id);
         }
         sys::art_trace(("starting the art thread for " + std::to_string(count) + " games").c_str());
@@ -7134,7 +7226,13 @@ class Library final : public app::Concept
     {
         std::vector<orion::ArtFound> found = art_.take_found();
         for (orion::ArtFound &picture : found)
-            context_.new_icons.emplace_back(std::move(picture.id), std::move(picture.path));
+        {
+            if (picture.full)
+                context_.new_full_covers.emplace_back(std::move(picture.id),
+                                                      std::move(picture.path));
+            else
+                context_.new_icons.emplace_back(std::move(picture.id), std::move(picture.path));
+        }
         if (!found.empty())
             art_sweep_ = 2;
         if (art_sweep_ > 0 && --art_sweep_ == 0)
@@ -7149,6 +7247,7 @@ class Library final : public app::Concept
         {
             if (const std::vector<std::string> missing = art_.take_missing(); !missing.empty())
                 remember_tried(missing);
+            remember_tried(art_.take_missing_full(), "tried-full.txt");
             const orion::ArtFetcher::Progress now = art_.progress();
             settings_.set_art_status(trf("Found {0} of {1} so far…",
                                          {std::to_string(now.found), std::to_string(now.total)}));
@@ -7157,6 +7256,7 @@ class Library final : public app::Concept
             return;
         const orion::ArtFetcher::Progress done = art_.progress();
         remember_tried(art_.take_missing());
+        remember_tried(art_.take_missing_full(), "tried-full.txt");
         // More games without art: the next run goes on from them.
         if (std::exchange(art_more_, false) && prefs_.auto_art)
         {
@@ -7182,19 +7282,20 @@ class Library final : public app::Concept
         feedback.play(done.found > 0 ? audio::Cue::saved : audio::Cue::error);
     }
 
-    void remember_tried(const std::vector<std::string> &ids) const
+    void remember_tried(const std::vector<std::string> &ids, const char *list = "tried.txt") const
     {
         const std::string &state = context_.library.state_dir;
         if (ids.empty() || state.empty() || !orion::make_directories(state + "/art"))
             return;
+        const std::string path = state + "/art/" + list;
         std::string tried;
-        save::read_file(state + "/art/tried.txt", &tried, 1u << 20);
+        save::read_file(path, &tried, 1u << 20);
         for (const std::string &id : ids)
         {
             if (tried.find(id + "\n") == std::string::npos)
                 tried += id + "\n";
         }
-        save::write_atomic(state + "/art/tried.txt", tried);
+        save::write_atomic(path, tried);
     }
 
     // A new box art folder: saved, and searched now for the games that have
@@ -9490,6 +9591,21 @@ class Library final : public app::Concept
 
     // ---- 3D cases ----
 
+    // The focused case turned round to show its back (Down): flip_ is its
+    // turn now (0 to kHalfTurn), flip_tag_ the item it belongs to.
+    static constexpr float kHalfTurn = 3.14159265f;
+    bool flipped_ = false;
+    float flip_ = 0.0f;
+    int flip_tag_ = -1;
+
+    // A case shows its back when it is a 3D case with a full cover (a keep
+    // case: jewel cases and boxes are scanned another way).
+    bool can_flip(const Title &title) const
+    {
+        return prefs_.cases_3d && !title.full_cover.empty() &&
+               library::case_shape(title).kind == library::CaseKind::keep_case;
+    }
+
     // The height of the shelf's tallest case, in millimetres, and what it
     // was found for (update_cases).
     float shelf_mm_ = 190.0f;
@@ -9586,12 +9702,16 @@ class Library final : public app::Concept
     {
         gfx::DrawList &list = canvas.list;
         const Title &title = titles()[static_cast<std::size_t>(item.tag)];
-        const library::CaseTemplate *shell = case_template(title);
         const library::CaseShape shape = library::case_shape(title);
+        const bool keep = shape.kind == library::CaseKind::keep_case;
+        // Its full cover, when one is loaded: the sleeve's own front, spine
+        // and back, all three from the one scan (library::sleeve_parts). A
+        // real sleeve goes before a picture of the system's case.
+        const bool full = keep && title.full_texture != 0 && title.full_width > 0;
+        const library::CaseTemplate *shell = full ? nullptr : case_template(title);
         const CaseBand band = case_band(title);
         const Color white = Color::rgb(0xffffff);
         const Color plastic = Color::rgb(shape.plastic);
-        const bool keep = shape.kind == library::CaseKind::keep_case;
         const bool jewel = shape.kind == library::CaseKind::jewel;
         const bool boxed = shape.kind == library::CaseKind::box;
 
@@ -9607,7 +9727,9 @@ class Library final : public app::Concept
         // when turned that far. Following the case's place, the turn eases
         // as the shelf slides.
         const float from_middle = cell.cx() - gfx::kVirtualWidth * 0.5f;
-        const float yaw = -std::clamp(from_middle / 520.0f, -1.0f, 1.0f) * 0.95f;
+        // Turned round (Down), the spine sweeps past to the back.
+        const float flip = item.tag == flip_tag_ ? flip_ : 0.0f;
+        const float yaw = -std::clamp(from_middle / 520.0f, -1.0f, 1.0f) * 0.95f + flip;
         const float width = shape.width * mm;
         // Turned, its near edge comes closer and grows: the case is made
         // smaller by as much, so that edge keeps to the cell and clears the
@@ -9636,7 +9758,9 @@ class Library final : public app::Concept
         list.shadow({std::min(foot_l.x, foot_r.x) + 6.0f, foot_l.y - 12.0f,
                      std::fabs(foot_r.x - foot_l.x) - 12.0f, 24.0f},
                     12.0f, 20.0f, Color::rgb(0x000000, 0.55f));
-        const bool aurora = shown_.chrome.focus == orion::FocusRing::aurora && focus > 0.01f;
+        // Its glow is the size of its front: none while it turns round.
+        const bool aurora = shown_.chrome.focus == orion::FocusRing::aurora && focus > 0.01f &&
+                            std::fabs(std::sin(flip)) < 0.05f;
         if (aurora)
         {
             const float time = context_.settings.reduced_motion ? 0.0f : clock_;
@@ -9644,12 +9768,16 @@ class Library final : public app::Concept
             list.glow(art, 7.0f, 30.0f * focus, light.with_alpha(0.5f * focus));
         }
 
+        const library::SleeveParts parts = library::sleeve_parts(shape);
+        const Rect front_uv{parts.spine_to, 0.0f, 1.0f - parts.spine_to, 1.0f};
+        const Rect spine_uv{parts.spine_from, 0.0f, parts.spine_to - parts.spine_from, 1.0f};
+        const Rect back_uv{0.0f, 0.0f, parts.spine_from, 1.0f};
         // The sleeve's own header: what a console's sleeve prints across its
         // top (the PS5's white band), and the player's label. A game's scan
-        // has its system's band printed on it already.
+        // has its system's band printed on it already; so has a full cover.
         const bool labelled = band.label != case_band_own(title).label;
-        const bool header =
-            shown_.chrome.badges && shell == nullptr && keep && (!title.is_rom() || labelled);
+        const bool header = shown_.chrome.badges && shell == nullptr && keep && !full &&
+                            (!title.is_rom() || labelled);
         const float band_frac = header ? (band.console ? 0.125f : 0.115f) : 0.0f;
         const Color dark = Color::rgb(0x000000);
         // Clear plastic: the sides a pale film (the sleeve's spine shows
@@ -9666,6 +9794,13 @@ class Library final : public app::Concept
                                     box.at(x1, y1)};
         const bool spine_shows = facing(spine);
         const bool edge_shows = !spine_shows && facing(edge);
+        const gfx::Point outline[4] = {box.at(x0, y0), box.at(x1, y0), box.at(x1, y1),
+                                       box.at(x0, y1)};
+        // Its back, seen from behind: the opening edge on the left.
+        const gfx::Point back[4] = {box.at(x1, y0, d), box.at(x0, y0, d), box.at(x0, y1, d),
+                                    box.at(x1, y1, d)};
+        const bool front_shows = facing(outline);
+        const bool back_shows = !front_shows && facing(back);
         const auto [cover_texture, cover_uv] = cover_crop(item, title, 0.75f);
         const Color dim = Color::rgb(0xa8a8a8);
         if (spine_shows)
@@ -9697,7 +9832,10 @@ class Library final : public app::Concept
                     box.side(list, x0, true, inset, d - inset, top, split, 0u, gfx::kFullUv, fill,
                              fill);
                 }
-                if (cover_texture != 0)
+                if (full)
+                    box.side(list, x0, true, inset, d - inset, split, bottom, title.full_texture,
+                             spine_uv, dim, dim);
+                else if (cover_texture != 0)
                     box.side(list, x0, true, inset, d - inset, split, bottom, cover_texture,
                              {cover_uv.x, cover_uv.y, cover_uv.w * 0.06f, cover_uv.h}, dim, dim);
                 else
@@ -9738,79 +9876,102 @@ class Library final : public app::Concept
                     art.w - (shape.rim_spine + shape.rim_open) * px,
                     art.h - 2.0f * shape.rim_ends * px};
         Rect window = sleeve;
-        if (!boxed)
-            box.front(list, art, 0u, gfx::kFullUv, rims, gfx::mix(rims, dark, 0.12f), round);
-        if (shell != nullptr)
+        if (front_shows)
         {
-            // The player's picture of the case, as the flat cases draw it.
-            window = {art.x + shell->window_x * art.w, art.y + shell->window_y * art.h,
-                      shell->window_w * art.w, shell->window_h * art.h};
-            if (shell->window_solid)
-                box.front(list, art, shell->texture, gfx::kFullUv, white, white);
-            const auto [texture, uv] =
-                cover_in_window(item, title, *shell, window.w / std::max(window.h, 1.0f));
-            if (texture != 0)
-                box.front(list, window, texture, uv, white, white);
-            else
-                box.front(list, window, item.top, item.bottom);
-            if (!shell->window_solid)
-                box.front(list, art, shell->texture, gfx::kFullUv, white, white);
-        }
-        else
-        {
-            if (jewel)
+            if (!boxed)
+                box.front(list, art, 0u, gfx::kFullUv, rims, gfx::mix(rims, dark, 0.12f), round);
+            if (shell != nullptr)
             {
-                // The booklet is square, at the lid's right; the hinge's two
-                // ridges run down its left.
-                const float side = std::min(sleeve.w, sleeve.h);
-                sleeve = {x1 - shape.rim_open * px - side, sleeve.y + (sleeve.h - side) * 0.5f,
-                          side, side};
-                for (const float at : {0.25f, 0.55f})
+                // The player's picture of the case, as the flat cases draw it.
+                window = {art.x + shell->window_x * art.w, art.y + shell->window_y * art.h,
+                          shell->window_w * art.w, shell->window_h * art.h};
+                if (shell->window_solid)
+                    box.front(list, art, shell->texture, gfx::kFullUv, white, white);
+                const auto [texture, uv] =
+                    cover_in_window(item, title, *shell, window.w / std::max(window.h, 1.0f));
+                if (texture != 0)
+                    box.front(list, window, texture, uv, white, white);
+                else
+                    box.front(list, window, item.top, item.bottom);
+                if (!shell->window_solid)
+                    box.front(list, art, shell->texture, gfx::kFullUv, white, white);
+            }
+            else
+            {
+                if (jewel)
                 {
-                    const float x = x0 + shape.rim_spine * px * at;
-                    box.front(list, {x, y0 + 2.0f, std::max(1.5f, px * 1.2f), art.h - 4.0f},
-                              Color::rgb(0xffffff, 0.22f), Color::rgb(0xffffff, 0.1f));
+                    // The booklet is square, at the lid's right; the hinge's two
+                    // ridges run down its left.
+                    const float side = std::min(sleeve.w, sleeve.h);
+                    sleeve = {x1 - shape.rim_open * px - side, sleeve.y + (sleeve.h - side) * 0.5f,
+                              side, side};
+                    for (const float at : {0.25f, 0.55f})
+                    {
+                        const float x = x0 + shape.rim_spine * px * at;
+                        box.front(list, {x, y0 + 2.0f, std::max(1.5f, px * 1.2f), art.h - 4.0f},
+                                  Color::rgb(0xffffff, 0.22f), Color::rgb(0xffffff, 0.1f));
+                    }
+                }
+                const float band_h = std::round(sleeve.h * band_frac);
+                if (header)
+                {
+                    box.front(list, sleeve, band.fill, band.fill);
+                    if (band.orion)
+                        box.front(list, sleeve, Color::rgb(0x1b1450), Color::rgb(0x0b0e20));
+                }
+                window = {sleeve.x, sleeve.y + band_h, sleeve.w, sleeve.h - band_h};
+                const auto [cropped, cropped_uv] =
+                    cover_crop(item, title, window.w / std::max(window.h, 1.0f));
+                const std::uint32_t texture = full ? title.full_texture : cropped;
+                const Rect uv = full ? front_uv : cropped_uv;
+                const gfx::Point window_round = boxed ? round : gfx::Point{};
+                if (texture != 0)
+                    box.front(list, window, texture, uv, white, white, window_round);
+                else
+                    box.front(list, window, item.top, item.bottom, window_round);
+                if (header)
+                {
+                    if (band.rule.a > 0.0f)
+                        box.front(list, {sleeve.x, window.y - 2.0f, sleeve.w, 3.0f}, band.rule,
+                                  band.rule);
+                    box.push_at(list, sleeve.x, sleeve.y + band_h * 0.5f);
+                    draw_case_label(canvas, sleeve, band, band_h);
+                    list.pop_transform();
                 }
             }
-            const float band_h = std::round(sleeve.h * band_frac);
-            if (header)
+            if (item.texture == 0 && title.sharp_texture == 0 && !full)
             {
-                box.front(list, sleeve, band.fill, band.fill);
-                if (band.orion)
-                    box.front(list, sleeve, Color::rgb(0x1b1450), Color::rgb(0x0b0e20));
-            }
-            window = {sleeve.x, sleeve.y + band_h, sleeve.w, sleeve.h - band_h};
-            const auto [texture, uv] = cover_crop(item, title, window.w / std::max(window.h, 1.0f));
-            const gfx::Point window_round = boxed ? round : gfx::Point{};
-            if (texture != 0)
-                box.front(list, window, texture, uv, white, white, window_round);
-            else
-                box.front(list, window, item.top, item.bottom, window_round);
-            if (header)
-            {
-                if (band.rule.a > 0.0f)
-                    box.front(list, {sleeve.x, window.y - 2.0f, sleeve.w, 3.0f}, band.rule,
-                              band.rule);
-                box.push_at(list, sleeve.x, sleeve.y + band_h * 0.5f);
-                draw_case_label(canvas, sleeve, band, band_h);
+                box.push_at(list, window.cx(), window.cy());
+                draw_monogram(canvas, window, item);
                 list.pop_transform();
             }
+            // The film over it all: a sheen brighter at the top; a box's
+            // printed card has a faint one of its own.
+            box.front(list, art, 0u, gfx::kFullUv, Color::rgb(0xffffff, boxed ? 0.05f : 0.12f),
+                      Color::rgb(0xffffff, 0.0f), round);
+            // Its lit top edge.
+            list.line(outline[0].x + round.x * art.w, outline[0].y, outline[1].x - round.x * art.w,
+                      outline[1].y, 1.5f, Color::rgb(0xffffff, boxed ? 0.18f : 0.3f));
         }
-        if (item.texture == 0 && title.sharp_texture == 0)
+        else if (back_shows)
         {
-            box.push_at(list, window.cx(), window.cy());
-            draw_monogram(canvas, window, item);
-            list.pop_transform();
+            // The back: the moulding, the sleeve's back inside its rims (its
+            // spine side now on the right), the film.
+            list.quad(0u, back, gfx::kFullUv, rims, gfx::mix(rims, dark, 0.12f), round);
+            const float left = x1 - shape.rim_open * px;
+            const float right = x0 + shape.rim_spine * px;
+            const float top = y0 + shape.rim_ends * px;
+            const float bottom = y1 - shape.rim_ends * px;
+            const gfx::Point inner[4] = {box.at(left, top, d), box.at(right, top, d),
+                                         box.at(right, bottom, d), box.at(left, bottom, d)};
+            if (full)
+                list.quad(title.full_texture, inner, back_uv, white, white);
+            else
+                list.quad(0u, inner, gfx::kFullUv, gfx::mix(item.top, dark, 0.4f),
+                          gfx::mix(item.bottom, dark, 0.4f));
+            list.quad(0u, back, gfx::kFullUv, Color::rgb(0xffffff, 0.1f),
+                      Color::rgb(0xffffff, 0.0f), round);
         }
-        // The film over it all: a sheen brighter at the top; a box's
-        // printed card has a faint one of its own.
-        box.front(list, art, 0u, gfx::kFullUv, Color::rgb(0xffffff, boxed ? 0.05f : 0.12f),
-                  Color::rgb(0xffffff, 0.0f), round);
-        const gfx::Point outline[4] = {box.at(x0, y0), box.at(x1, y0), box.at(x1, y1),
-                                       box.at(x0, y1)};
-        // Its lit top edge.
-        list.line(outline[0].x + round.x * art.w, outline[0].y, outline[1].x - round.x * art.w,
-                  outline[1].y, 1.5f, Color::rgb(0xffffff, boxed ? 0.18f : 0.3f));
         // Further from the focus, darker: a veil of the night over the case,
         // not a fade (which would show each layer through the one above).
         const float away = std::fabs(from_middle) / (art.w + 70.0f);
@@ -9818,13 +9979,13 @@ class Library final : public app::Concept
         if (veil > 0.01f)
         {
             const Color night = Color::rgb(0x05060f, veil);
-            list.quad(0u, outline, gfx::kFullUv, night, night, round);
+            list.quad(0u, front_shows ? outline : back, gfx::kFullUv, night, night, round);
             if (spine_shows)
                 list.quad(0u, spine, gfx::kFullUv, night, night, side_round);
             else if (edge_shows)
                 list.quad(0u, edge, gfx::kFullUv, night, night, side_round);
         }
-        if (favourite_of(title.id))
+        if (favourite_of(title.id) && front_shows)
         {
             const float r = std::max(16.0f, art.w * 0.06f);
             const float cx = window.x + window.w - r - 12.0f;
@@ -9836,10 +9997,19 @@ class Library final : public app::Concept
         }
         if (aurora)
         {
-            const float left = std::min(outline[0].x, outline[3].x);
-            const float right = std::max(outline[1].x, outline[2].x);
-            const float top = std::min(outline[0].y, outline[1].y);
-            const float bottom = std::max(outline[2].y, outline[3].y);
+            // Round the face that shows (its back, turned round).
+            const gfx::Point(&face)[4] = front_shows ? outline : back;
+            float left = face[0].x;
+            float right = face[0].x;
+            float top = face[0].y;
+            float bottom = face[0].y;
+            for (const gfx::Point &corner : face)
+            {
+                left = std::min(left, corner.x);
+                right = std::max(right, corner.x);
+                top = std::min(top, corner.y);
+                bottom = std::max(bottom, corner.y);
+            }
             draw_aurora_ring(list, {left, top, right - left, bottom - top}, 7.0f, focus);
         }
     }
@@ -10677,12 +10847,13 @@ class Library final : public app::Concept
     bool romm_auto_synced_ = false;
     std::unordered_set<std::string> romm_art_asked_; // RomM games whose cover was asked for
     orion::RommBrowser romm_browser_;
-    std::deque<orion::RommEntry> romm_queue_;   // picked games waiting their turn
-    bool romm_continue_after_ = false;          // that launch is a Continue
-    bool romm_launch_after_ = false;            // the download is a launch's: start it after
-    std::unordered_set<std::string> art_asked_; // games a run by itself took
-    bool art_more_ = false;                     // that run was full: another follows
-    bool art_paused_for_romm_ = false;          // a box art run stopped for a RomM game
+    std::deque<orion::RommEntry> romm_queue_;    // picked games waiting their turn
+    bool romm_continue_after_ = false;           // that launch is a Continue
+    bool romm_launch_after_ = false;             // the download is a launch's: start it after
+    std::unordered_set<std::string> art_asked_;  // games a run by itself took
+    std::unordered_set<std::string> full_asked_; // games a run took for a full cover
+    bool art_more_ = false;                      // that run was full: another follows
+    bool art_paused_for_romm_ = false;           // a box art run stopped for a RomM game
     std::unordered_set<std::string> romm_save_checked_;   // games whose RomM save was looked at
     std::unordered_map<std::string, long long> romm_ids_; // RomM's ids by file name
     std::string romm_save_target_; // a save being brought from RomM: where it goes

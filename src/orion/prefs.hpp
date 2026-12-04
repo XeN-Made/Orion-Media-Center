@@ -275,6 +275,9 @@ struct LibraryPrefs
     float background_strength = 1.0f;
     // Weather over the player's own background picture: a kPictureEffects key.
     std::string picture_effect = "none";
+    // From December 1 to January 6 (orion/start_screen.hpp): snow over the
+    // sky and the wreath on the start screen.
+    bool christmas = true;
     // Where box art is looked for first and downloaded to; empty: ORION's
     // own <state_dir>/art. Always a folder under /data or /mnt.
     std::string art_dir;

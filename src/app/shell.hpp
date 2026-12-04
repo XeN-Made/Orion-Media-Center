@@ -64,6 +64,16 @@ class Shell
     {
         return context_.wide_icons;
     }
+    // Titles whose full covers the designs show now (Context::full_covers).
+    const std::vector<std::string> &full_covers() const
+    {
+        return context_.full_covers;
+    }
+    // Full covers downloaded since the last call (title id, path).
+    std::vector<std::pair<std::string, std::string>> take_new_full_covers()
+    {
+        return std::exchange(context_.new_full_covers, {});
+    }
     // Titles the designs show large now (Context::sharp_icons).
     const std::vector<std::string> &sharp_icons() const
     {
@@ -136,6 +146,10 @@ class Shell
     Telemetry &telemetry()
     {
         return telemetry_;
+    }
+    void set_christmas(bool christmas)
+    {
+        context_.christmas = christmas;
     }
     void set_version(std::string version)
     {

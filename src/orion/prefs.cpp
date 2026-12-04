@@ -844,6 +844,7 @@ LibraryPrefs load_prefs(const std::string &state_dir)
         std::find(std::begin(kPictureEffects), std::end(kPictureEffects), effect) !=
         std::end(kPictureEffects))
         prefs.picture_effect = effect;
+    prefs.christmas = root["christmas"].bool_or(prefs.christmas);
     for (const json::Value &value : root["rom_folders"].elements())
     {
         RomFolder folder;
@@ -902,6 +903,7 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
             std::to_string(static_cast<int>(prefs.background_strength * 100.0f + 0.5f) / 100.0) +
             ",\n";
     text += "  \"picture_effect\": " + json::quote(prefs.picture_effect) + ",\n";
+    text += std::string("  \"christmas\": ") + (prefs.christmas ? "true" : "false") + ",\n";
     text += "  \"art_dir\": " + json::quote(prefs.art_dir) + ",\n";
     text += "  \"rom_folders\": [";
     for (std::size_t i = 0; i < prefs.rom_folders.size(); ++i)
