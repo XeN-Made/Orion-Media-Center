@@ -1,0 +1,195 @@
+# ORION Media Center - Tests: the art server keeps what ScreenScraper answers and asks once.
+# Copyright (C) 2026 BlackBearReloaded
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# ScreenScraper is played by a function: no network. The games are invented.
+
+import importlib.util
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    "art_server", ROOT / "tools" / "art-server" / "art_server.py"
+)
+art_server = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(art_server)
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"picture"
+LOGIN = {"devid": "dev", "devpassword": "secret"}
+
+
+class Upstream:
+    """ScreenScraper, for the tests: one PSP game with a US back and a
+    European side, and whatever status it is told to answer with."""
+
+    def __init__(self):
+        self.calls = []
+        self.status = 200
+
+    def __call__(self, url, limit):
+        parts = urllib.parse.urlsplit(url)
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
+        page = parts.path.rsplit("/", 1)[-1]
+        self.calls.append((page, query))
+        if self.status != 200:
+            return self.status, b""
+        if page == "systemesListe.php":
+            systems = [{"id": 61, "noms": {"nom_eu": "PSP", "noms_commun": "PSP,Playstation Portable"}}]
+            return 200, json.dumps({"response": {"systemes": systems}}).encode()
+        if page == "jeuRecherche.php":
+            if "quiet" not in query["recherche"].lower():
+                return 404, b"Erreur : Jeu non trouvee !"
+            games = [
+                {
+                    "id": "7001",
+                    "noms": [{"region": "us", "text": "Quiet Bay 2"}],
+                    "medias": [{"type": "box-2D-back", "region": "us"}],
+                },
+                {
+                    "id": "7000",
+                    "noms": [{"region": "wor", "text": "Quiet Bay"}],
+                    "medias": [
+                        {"type": "box-2D-back", "region": "us"},
+                        {"type": "box-2D-back", "region": "eu"},
+                        {"type": "box-2D-side", "region": "eu"},
+                        {"type": "fanart", "region": "wor"},
+                    ],
+                },
+            ]
+            return 200, json.dumps({"response": {"jeux": games}}).encode()
+        if page == "mediaJeu.php":
+            return 200, PNG + query["media"].encode()
+        return 404, b""
+
+
+class ArtServerTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.upstream = Upstream()
+        self.now = [1000.0]
+        self.art = art_server.ArtServer(
+            Path(self.folder.name), dict(LOGIN), self.upstream, lambda: self.now[0]
+        )
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def pages(self):
+        return [page for page, _ in self.upstream.calls]
+
+    def test_names_are_compared_without_tags_and_accents(self):
+        self.assertEqual(art_server.plain("Quiet Bay (USA) (En,Fr).iso"), "quiet bay")
+        self.assertEqual(art_server.plain("Pokémon: Café & Bar [!]"), "pokemon cafe and bar")
+        self.assertEqual(art_server.search_words("Quiet Bay (USA) [b].cso"), "Quiet Bay")
+        self.assertEqual(art_server.regions_for("Quiet Bay (Europe)")[0], "eu")
+        self.assertEqual(art_server.regions_for("Quiet Bay")[0], "wor")
+
+    def test_a_picture_is_fetched_once_then_served_from_the_folder(self):
+        system = "Sony - PlayStation Portable"
+        first = self.art.picture(system, "Quiet Bay (Europe).iso", "back")
+        # The game of that very name, not the sequel listed first; its
+        # European back, as the file name says.
+        self.assertEqual(first, PNG + b"box-2D-back(eu)")
+        self.assertEqual(self.pages(), ["systemesListe.php", "jeuRecherche.php", "mediaJeu.php"])
+        search = self.upstream.calls[1][1]
+        self.assertEqual(search["systemeid"], "61")
+        self.assertEqual(search["recherche"], "Quiet Bay")
+        self.assertEqual(search["devid"], "dev")
+        media = self.upstream.calls[2][1]
+        self.assertEqual((media["jeuid"], media["maxheight"]), ("7000", "1024"))
+        # Again, and by another server started on the same folder: nothing asked.
+        self.assertEqual(self.art.picture(system, "Quiet Bay (Europe).iso", "back"), first)
+        again = art_server.ArtServer(Path(self.folder.name), dict(LOGIN), self.upstream)
+        self.assertEqual(again.picture(system, "quiet bay (Europe)", "back"), first)
+        self.assertEqual(len(self.upstream.calls), 3)
+        # Its side: the game is known, only the picture is asked for. No US
+        # side exists, so a US game takes the European one.
+        self.assertEqual(self.art.picture(system, "Quiet Bay (USA)", "side"), PNG + b"box-2D-side(eu)")
+        self.assertEqual(self.pages()[3:], ["mediaJeu.php"])
+
+    def test_what_it_has_not_is_remembered_for_a_month(self):
+        system = "Sony - PlayStation Portable"
+        self.assertIsNone(self.art.picture(system, "Moon Garden (USA)", "back"))
+        self.assertIsNone(self.art.picture(system, "Moon Garden (USA)", "back"))
+        self.assertEqual(self.pages().count("jeuRecherche.php"), 1)
+        # A kind of picture the game has none of asks nothing either.
+        self.assertIsNone(self.art.picture(system, "Quiet Bay", "texture"))
+        self.assertEqual(self.pages().count("mediaJeu.php"), 0)
+        self.now[0] += art_server.NOT_FOUND_FOR + 1
+        self.assertIsNone(self.art.picture(system, "Moon Garden (USA)", "back"))
+        self.assertEqual(self.pages().count("jeuRecherche.php"), 3)  # Moon Garden again
+        # A system ORION has no number for, and a kind it does not know.
+        self.assertIsNone(self.art.picture("Vectrex", "Quiet Bay", "back"))
+        self.assertIsNone(self.art.picture(system, "Quiet Bay", "poster"))
+
+    def test_a_closed_screenscraper_is_not_remembered(self):
+        system = "Sony - PlayStation Portable"
+        for status in (401, 403, 423, 429, 430, 500):
+            self.upstream.status = status
+            with self.assertRaises(art_server.TryLater):
+                self.art.picture(system, "Quiet Bay", "back")
+        self.upstream.status = 200
+        self.assertEqual(self.art.picture(system, "Quiet Bay", "back"), PNG + b"box-2D-back(us)")
+        # Without a login nothing is asked at all.
+        bare = art_server.ArtServer(Path(self.folder.name) / "bare", {}, self.upstream)
+        calls = len(self.upstream.calls)
+        with self.assertRaises(art_server.TryLater):
+            bare.picture(system, "Moon Garden", "back")
+        self.assertEqual(len(self.upstream.calls), calls)
+
+    def test_the_numbers_written_here_stand_in_for_its_list(self):
+        # The list cannot be read (it answers 404 to it): PS4 is still 60.
+        self.assertEqual(self.art.system_id("ps4"), 60)
+        self.assertEqual(self.art.system_id("Sony - PlayStation Portable"), 61)
+        self.assertIsNone(self.art.system_id("Vectrex"))
+
+    def test_an_address_is_limited_by_the_hour(self):
+        limiter = art_server.Limiter(2)
+        self.assertTrue(limiter.allow("a", 0.0))
+        self.assertTrue(limiter.allow("a", 1.0))
+        self.assertFalse(limiter.allow("a", 2.0))
+        self.assertTrue(limiter.allow("b", 2.0))
+        self.assertTrue(limiter.allow("a", 3601.5))
+
+    def test_the_pages_it_serves(self):
+        handler = art_server.make_handler(self.art, art_server.Limiter(3), False)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        base = "http://127.0.0.1:%d" % httpd.server_address[1]
+
+        def get(path):
+            try:
+                with urllib.request.urlopen(base + path, timeout=10) as answer:
+                    return answer.status, answer.read(), answer.headers.get("Content-Type")
+            except urllib.error.HTTPError as error:
+                with error:
+                    return error.code, error.read(), None
+
+        try:
+            psp = urllib.parse.quote("Sony - PlayStation Portable")
+            self.assertEqual(get("/v1/health")[0], 200)
+            self.assertEqual(get("/v1/cover?system=Vectrex&name=Quiet+Bay")[0], 400)
+            status, body, kind = get("/v1/cover?system=%s&name=Quiet+Bay&kind=back" % psp)
+            self.assertEqual((status, body, kind), (200, PNG + b"box-2D-back(us)", "image/png"))
+            self.assertEqual(get("/v1/cover?system=%s&name=Moon+Garden" % psp)[0], 404)
+            self.upstream.status = 430
+            self.assertEqual(get("/v1/cover?system=%s&name=Comet+Post" % psp)[0], 503)
+            self.assertEqual(get("/v1/cover?system=%s&name=Quiet+Bay" % psp)[0], 429)
+            # The login never leaves the server.
+            self.assertNotIn(b"secret", body)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

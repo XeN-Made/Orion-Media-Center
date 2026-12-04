@@ -44,6 +44,9 @@ struct CaseShape
 // titles, else its system's (by the libretro database name), else a DVD
 // case. Homebrew and media take a PS5-sized case.
 CaseShape case_shape(const Title &title);
+// The Blu-ray case a console title of the PS5's own stands in (what
+// case_shape gives for one).
+CaseShape console_case_shape();
 
 // The case of a libretro system (its database name, "Sony - PlayStation 2").
 CaseShape case_shape_of(std::string_view system);

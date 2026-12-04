@@ -7241,6 +7241,18 @@ class Library final : public app::Concept
         job.name = title.name;
         job.serial = library::cover_id(title);
         const std::string folder = orion::art_folder(prefs_, context_.library.state_dir);
+        // A console title has no file: the art server finds it by its name,
+        // and its full cover is kept by its title ID.
+        if (!title.is_rom())
+        {
+            job.console = true;
+            job.system = title.platform == library::Platform::ps4 ? "ps4" : "ps5";
+            if (wants_full_cover(title))
+                job.full_target =
+                    folder + "/full/" + library::kConsoleFullCovers + "/" + title.id + ".png";
+            job.front_file = title.icon;
+            return job;
+        }
         job.target = folder + "/" + title.system + "/" + library::art_stem(title.rom) + ".png";
         if (wants_full_cover(title))
             job.full_target =
@@ -7277,8 +7289,15 @@ class Library final : public app::Concept
     // XboxUnity's sleeves).
     bool wants_full_cover(const Title &title) const
     {
-        if (!prefs_.cases_3d || !prefs_.case_backs || !title.is_rom() || !title.full_cover.empty())
+        if (!prefs_.cases_3d || !prefs_.case_backs || !title.full_cover.empty())
             return false;
+        // With an art server (orion::art_server_address) every keep case
+        // can be asked for, by the game's name: a PS4 or PS5 game's, and
+        // those of the systems no free source keeps (the PSP's).
+        const bool server = !art_server_.empty();
+        if (!title.is_rom())
+            return server && title.category == library::Category::game &&
+                   title.platform != library::Platform::unknown;
         const bool has_id = !library::cover_id(title).empty();
         // A jewel case: its back and spine, the booklet stays the box art.
         if (title.system == "Sony - PlayStation")
@@ -7286,7 +7305,7 @@ class Library final : public app::Concept
         if (library::case_shape(title).kind != library::CaseKind::keep_case)
             return false;
         const std::string platform = library::gametdb_full_platform(title.system);
-        return (!platform.empty() && (has_id || platform == "switch")) ||
+        return server || (!platform.empty() && (has_id || platform == "switch")) ||
                ((title.system == "Microsoft - Xbox 360" ||
                  title.system == "Sony - PlayStation 2") &&
                 has_id);
@@ -7382,6 +7401,7 @@ class Library final : public app::Concept
         }
         sys::art_trace(("starting the art thread for " + std::to_string(count) + " games").c_str());
         arm_grid();
+        art_.set_art_server(art_server_);
         if (!art_.start(std::move(jobs), state + "/art.txt"))
             return;
         sys::art_trace("art thread started");
@@ -11696,6 +11716,8 @@ class Library final : public app::Concept
     bool romm_launch_after_ = false;             // the download is a launch's: start it after
     std::unordered_set<std::string> art_asked_;  // games a run by itself took
     std::unordered_set<std::string> full_asked_; // games a run took for a full cover
+    // The art server's address (orion::art_server_address), read once.
+    std::string art_server_ = orion::art_server_address(context_.library.state_dir);
 
     bool art_paused_for_romm_ = false;                    // a box art run stopped for a RomM game
     std::unordered_set<std::string> romm_save_checked_;   // games whose RomM save was looked at

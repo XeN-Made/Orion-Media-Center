@@ -295,6 +295,9 @@ std::vector<std::string> apply_custom_art(Library &library, const std::string &f
 // than tall with back, spine and front), else, for a game, the one
 // downloaded for it to <art_dir>/full/<system>/<art_stem>.png. Returns the
 // IDs whose full cover changed (their full textures are stale).
+// The folder, under <art>/full, of the full covers downloaded for the
+// console's own titles: "<title ID>.png" each.
+inline constexpr const char *kConsoleFullCovers = "Console";
 std::vector<std::string> attach_full_covers(Library &library, const std::string &scans,
                                             const std::string &art_dir);
 // The titles the system has registered that ORION's own scan does not find:

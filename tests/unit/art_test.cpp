@@ -419,6 +419,112 @@ TEST(ArtFetcher, DownloadsFullCoversWithTheBoxArtAndAlone)
     EXPECT_TRUE(art.take_missing().empty());
 }
 
+// The art server: asked for the back, the spine and (for a console title)
+// the front when no free source has a full cover; what it has not is
+// remembered, and a server that cannot say is left alone for the run.
+TEST(ArtFetcher, AsksTheArtServerForTheSleevesNoFreeSourceHas)
+{
+    const std::string dir = ::testing::TempDir() + "hui-art-server";
+    ASSERT_TRUE(orion::make_directories(dir));
+    // Its address: the file's first line, no slash at its end; else none.
+    EXPECT_EQ(orion::art_server_address(dir), "");
+    ASSERT_TRUE(
+        save::write_atomic(dir + "/art-server.txt", "https://art.example.org/ \nmore\n").empty());
+    EXPECT_EQ(orion::art_server_address(dir), "https://art.example.org");
+    ASSERT_TRUE(save::write_atomic(dir + "/art-server.txt", "art.example.org\n").empty());
+    EXPECT_EQ(orion::art_server_address(dir), "");
+    std::remove((dir + "/art-server.txt").c_str());
+
+    // A 4 x 4 PNG: what the server sends, and the box art a game has.
+    const unsigned char pixels[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x26,
+        0x93, 0x09, 0x29, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x38,
+        0xa1, 0xa1, 0x01, 0x47, 0x0c, 0xc4, 0x71, 0x00, 0xd1, 0x43, 0x11, 0x81, 0xa0, 0xd3, 0x6e,
+        0x64, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+    const std::string png(reinterpret_cast<const char *>(pixels), sizeof(pixels));
+    const std::string full = dir + "/art/full";
+    for (const char *name : {"/Sony - PlayStation Portable/Quiet Bay (USA).png",
+                             "/Console/PPSA90108.png", "/Console/PPSA90109.png"})
+        std::remove((full + name).c_str());
+    ASSERT_TRUE(save::write_atomic(dir + "/front.png", png).empty());
+
+    const std::string host = "https://art.example.org";
+    const auto page = [&](const std::string &system, const std::string &name, const char *kind)
+    {
+        return host + "/v1/cover?system=" + library::url_encode(system) +
+               "&name=" + library::url_encode(name) + "&kind=" + kind;
+    };
+    const std::string psp = "Sony - PlayStation Portable";
+    FakeServer server;
+    server.pages[page(psp, "Quiet Bay (USA).iso", "back")] = png;
+    server.pages[page(psp, "Quiet Bay (USA).iso", "side")] = png;
+    server.pages[page("ps5", "Moon Garden", "back")] = png; // no spine: the back's colour
+    server.pages[page("ps5", "Moon Garden", "front")] = png;
+    server.pages[page("ps5", "Comet Post", "back")] = png; // no front: no sleeve
+    orion::ArtFetcher art(server.get());
+    art.set_art_server(host);
+    orion::ArtJob bay;
+    bay.id = "rom-00000000002a";
+    bay.system = psp;
+    bay.rom_file = "Quiet Bay (USA).iso";
+    bay.name = "Quiet Bay";
+    bay.full_target = full + "/" + psp + "/Quiet Bay (USA).png";
+    bay.full_only = true;
+    bay.front_file = dir + "/front.png";
+    orion::ArtJob moon;
+    moon.id = "PPSA90108";
+    moon.system = "ps5";
+    moon.name = "Moon Garden";
+    moon.console = true;
+    moon.full_only = true;
+    moon.full_target = full + "/Console/PPSA90108.png";
+    moon.front_file = dir + "/front.png"; // its icon: not a cover, not used
+    orion::ArtJob comet = moon;
+    comet.id = "PPSA90109";
+    comet.name = "Comet Post";
+    comet.full_target = full + "/Console/PPSA90109.png";
+    ASSERT_TRUE(art.start({bay, moon, comet}, dir + "/art.txt"));
+    art.wait();
+    EXPECT_EQ(art.progress().full, 2);
+    EXPECT_EQ(art.progress().total, 0);
+    std::string bytes;
+    EXPECT_TRUE(save::read_file(bay.full_target, &bytes));
+    EXPECT_FALSE(bytes.empty());
+    EXPECT_TRUE(save::read_file(moon.full_target, &bytes));
+    EXPECT_FALSE(save::read_file(comet.full_target, &bytes));
+    EXPECT_EQ(art.take_missing_full(), std::vector<std::string>{"PPSA90109"});
+    // The game's own box art was its front: the server's was not asked.
+    EXPECT_EQ(std::count(server.asked.begin(), server.asked.end(),
+                         page(psp, "Quiet Bay (USA).iso", "front")),
+              0);
+    EXPECT_EQ(
+        std::count(server.asked.begin(), server.asked.end(), page("ps5", "Moon Garden", "front")),
+        1);
+
+    // A server that does not answer: nothing is remembered as missing, and
+    // after the first game it is not asked again in the run.
+    server.asked.clear();
+    server.offline = true;
+    orion::ArtJob other = bay;
+    other.id = "rom-00000000002b";
+    other.rom_file = "Starfall (USA).iso";
+    other.full_target = full + "/" + psp + "/Starfall (USA).png";
+    ASSERT_TRUE(art.start({other, comet}, dir + "/art.txt"));
+    art.wait();
+    EXPECT_TRUE(art.take_missing_full().empty());
+    EXPECT_EQ(server.asked.size(), 1u);
+
+    // With no server nothing is asked of one, and the games are given up.
+    server.asked.clear();
+    server.offline = false;
+    art.set_art_server("");
+    ASSERT_TRUE(art.start({other}, dir + "/art.txt"));
+    art.wait();
+    EXPECT_TRUE(server.asked.empty());
+    EXPECT_EQ(art.take_missing_full(), std::vector<std::string>{"rom-00000000002b"});
+}
+
 // A disc's own picture, for the launch scene: GameTDB's by the game's ID,
 // the larger size where its folder has one, with the box art or alone, and
 // remembered when it has none.

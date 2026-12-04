@@ -78,7 +78,26 @@ bool not_there(const std::string &error)
     return error.rfind("HTTP 4", 0) == 0;
 }
 
+// The art server built in: none yet. A player's own goes in
+// <state_dir>/art-server.txt.
+constexpr const char *kArtServer = "";
+
 } // namespace
+
+std::string art_server_address(const std::string &state_dir)
+{
+    std::string address;
+    if (!state_dir.empty() && save::read_file(state_dir + "/art-server.txt", &address, 512))
+    {
+        // Its first line, nothing round it, no slash at its end.
+        address = address.substr(0, address.find_first_of("\r\n"));
+        while (!address.empty() && (address.back() == ' ' || address.back() == '/'))
+            address.pop_back();
+        if (address.rfind("https://", 0) == 0 || address.rfind("http://", 0) == 0)
+            return address;
+    }
+    return kArtServer;
+}
 
 std::string pick_xboxunity_cover(std::string_view json)
 {
@@ -337,8 +356,80 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
         append_line(log_path, job.system + "/" + job.rom_file + ": full cover: " + note);
         return true;
     };
-    // GameTDB's full cover, by the game's ID. A source with none is
-    // remembered (missing_full_); the network failing is not.
+    // The art server's sleeve: the back and the spine it has for the
+    // game (ScreenScraper's, by the system and the game's name), put
+    // together with the front. 1 when kept, 0 when it has none, -1 when it
+    // could not say (busy, asked too often, no network): after that it is
+    // left alone for the rest of the run.
+    bool server_off = art_server_.empty();
+    const auto full_from_server = [&](const ArtJob &job)
+    {
+        if (server_off)
+            return art_server_.empty() ? 0 : -1;
+        const std::string base =
+            art_server_ + "/v1/cover?system=" + library::url_encode(job.system) + "&name=" +
+            library::url_encode(job.console || job.rom_file.empty() ? job.name : job.rom_file) +
+            "&kind=";
+        // 1 with the picture decoded, 0 for none there (404, or a system
+        // the server does not know: 400), -1 otherwise.
+        const auto fetch = [&](const char *kind, library::Image *out)
+        {
+            std::string bytes;
+            std::string error;
+            if (get_(base + kind, kMaxPicture, &bytes, &error) && is_picture(bytes))
+                return library::decode_png(bytes, 1024, out) ? 1 : 0;
+            if (error.rfind("HTTP 404", 0) == 0 || error.rfind("HTTP 400", 0) == 0)
+                return 0;
+            append_line(log_path, job.system + "/" + job.name + ": art server: " +
+                                      (error.empty() ? std::string("not a picture") : error));
+            server_off = true;
+            return -1;
+        };
+        library::Image back;
+        if (const int got = fetch("back", &back); got <= 0)
+            return got;
+        library::Image spine;
+        if (fetch("side", &spine) < 0)
+            return -1;
+        // The front: the box art the game has; a console title's picture
+        // is its home-screen icon, not a cover, so the server's is asked.
+        library::Image front;
+        std::string file;
+        if (job.console || job.front_file.empty() ||
+            !save::read_file(job.front_file, &file, kMaxPicture) ||
+            !library::decode_png(file, 1024, &front))
+        {
+            if (const int got = fetch("front", &front); got <= 0)
+                return got;
+        }
+        const library::Image sleeve = library::compose_sleeve(
+            back, spine, front,
+            job.console ? library::console_case_shape() : library::case_shape_of(job.system),
+            kSleeveHeight);
+        return sleeve.width > 0 && keep_full(job, encode_tga(sleeve), "art server") ? 1 : 0;
+    };
+    // No full cover from a free source: the art server is asked before the
+    // game is given up. A source with none is remembered (missing_full_);
+    // the network failing, or the server not saying, is not.
+    const auto no_full = [&](const ArtJob &job, bool offline)
+    {
+        if (!offline)
+        {
+            const int got = full_from_server(job);
+            if (got > 0)
+                return true;
+            offline = got < 0;
+        }
+        append_line(log_path, job.system + "/" + (job.console ? job.name : job.rom_file) +
+                                  (offline ? ": full cover: no network" : ": no full cover"));
+        if (!offline)
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            missing_full_.push_back(job.id);
+        }
+        return false;
+    };
+    // GameTDB's full cover, by the game's ID.
     const auto full_from_gametdb = [&](const ArtJob &job)
     {
         const std::string platform = library::gametdb_full_platform(job.system);
@@ -361,14 +452,7 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
                 }
             }
         }
-        append_line(log_path, job.system + "/" + job.rom_file +
-                                  (offline ? ": full cover: no network" : ": no full cover"));
-        if (!offline)
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            missing_full_.push_back(job.id);
-        }
-        return false;
+        return no_full(job, offline);
     };
     // A PS2 game's full cover: its back and spine from the OPL Manager art
     // database, by its serial, put together with the front the player sees
@@ -407,14 +491,7 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             if (sleeve.width > 0)
                 return keep_full(job, encode_tga(sleeve), "OPL art: " + back_url);
         }
-        append_line(log_path, job.system + "/" + job.rom_file +
-                                  (offline ? ": full cover: no network" : ": no full cover"));
-        if (!offline)
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            missing_full_.push_back(job.id);
-        }
-        return false;
+        return no_full(job, offline);
     };
     const auto fetch_full = [&](const ArtJob &job) {
         return job.system == kPs2 || job.system == kPs1 ? full_from_opl(job)

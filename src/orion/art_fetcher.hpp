@@ -44,7 +44,17 @@ struct ArtJob
     // one is wanted; empty for none. With full_only and no full_target, only
     // the disc is asked.
     std::string disc_target;
+    // A console title of the PS5's own, not a game for an emulator: system
+    // is "ps4" or "ps5", it has no file, and only the art server knows it.
+    bool console = false;
 };
+
+// The art server ORION asks for the case backs no free source has (PSP,
+// PS4 and PS5 games; tools/art-server): the address in
+// <state_dir>/art-server.txt when there is one (a server of the player's
+// own, or one being tried), else the one built in. Empty for none: nothing
+// is asked. "https://art.example.org", no slash at its end.
+std::string art_server_address(const std::string &state_dir);
 
 struct ArtFound
 {
@@ -101,6 +111,12 @@ class ArtFetcher
         grid_get_ = std::move(get);
         grid_square_ = square;
     }
+    // The art server (art_server_address); empty leaves it out. Takes
+    // effect at the next start.
+    void set_art_server(std::string address)
+    {
+        art_server_ = std::move(address);
+    }
     // False while a run is going (the jobs are not taken). log_path, when
     // not empty, gets a line per game.
     bool start(std::vector<ArtJob> jobs, std::string log_path);
@@ -143,6 +159,7 @@ class ArtFetcher
     bool switch_loaded_ = false;
 
     HttpGet get_;
+    std::string art_server_;
     std::string grid_key_; // SteamGridDB: the player's key, and how to ask it
     HttpGetWith grid_get_;
     bool grid_square_ = false;

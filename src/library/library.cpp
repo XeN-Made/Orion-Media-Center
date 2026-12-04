@@ -554,6 +554,13 @@ std::vector<std::string> attach_full_covers(Library &library, const std::string 
             if (system != downloaded.end() && system->second.count(file) != 0)
                 picture = full + "/" + title.system + "/" + file;
         }
+        // A console title's, from the art server: by its title ID.
+        else if (picture.empty() && !art_dir.empty())
+        {
+            const auto console = downloaded.find(kConsoleFullCovers);
+            if (console != downloaded.end() && console->second.count(title.id + ".png") != 0)
+                picture = full + "/" + kConsoleFullCovers + "/" + title.id + ".png";
+        }
         if (picture != title.full_cover)
         {
             title.full_cover = std::move(picture);

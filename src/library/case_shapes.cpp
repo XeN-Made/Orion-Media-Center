@@ -135,21 +135,22 @@ CaseShape cartridge_of(std::string_view system)
     return {};
 }
 
-CaseShape case_shape(const Title &title)
+CaseShape console_case_shape()
 {
     // The PS5's and PS4's Blu-ray cases are slimmer than a DVD case, and
     // moulded in the same blue (homebrew and media stand in one too).
-    if (!title.is_rom())
-    {
-        // More of the moulding shows round a Blu-ray case's sleeve.
-        CaseShape shape = keep_case(135.0f, 170.0f, 13.0f, 0x1b62e6, false);
-        shape.corner = 4.0f;
-        shape.rim_spine = 2.5f;
-        shape.rim_open = 3.5f;
-        shape.rim_ends = 4.0f;
-        return shape;
-    }
-    return case_shape_of(title.system);
+    // More of the moulding shows round a Blu-ray case's sleeve.
+    CaseShape shape = keep_case(135.0f, 170.0f, 13.0f, 0x1b62e6, false);
+    shape.corner = 4.0f;
+    shape.rim_spine = 2.5f;
+    shape.rim_open = 3.5f;
+    shape.rim_ends = 4.0f;
+    return shape;
+}
+
+CaseShape case_shape(const Title &title)
+{
+    return title.is_rom() ? case_shape_of(title.system) : console_case_shape();
 }
 
 } // namespace hui::library
