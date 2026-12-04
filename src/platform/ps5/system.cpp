@@ -9,6 +9,10 @@
 #include "platform/ps5/ca_bundle.hpp"
 
 #include <arpa/inet.h>
+#include <pthread.h>
+#include <pthread_np.h>
+#include <sys/param.h>
+#include <sys/cpuset.h>
 #include <curl/curl.h>
 #include <fcntl.h>
 #include <condition_variable>
@@ -93,6 +97,35 @@ bool hide_splash_screen()
 void sleep_us(std::uint32_t microseconds)
 {
     sceKernelUsleep(microseconds);
+}
+
+std::uint64_t thread_cores()
+{
+    cpuset_t set;
+    CPU_ZERO(&set);
+    if (pthread_getaffinity_np(pthread_self(), sizeof(set), &set) != 0)
+        return 0;
+    std::uint64_t cores = 0;
+    for (int core = 0; core < 64 && core < CPU_SETSIZE; ++core)
+    {
+        if (CPU_ISSET(core, &set))
+            cores |= std::uint64_t{1} << core;
+    }
+    return cores;
+}
+
+bool set_thread_cores(std::uint64_t cores)
+{
+    if (cores == 0)
+        return false;
+    cpuset_t set;
+    CPU_ZERO(&set);
+    for (int core = 0; core < 64 && core < CPU_SETSIZE; ++core)
+    {
+        if ((cores >> core) & 1u)
+            CPU_SET(core, &set);
+    }
+    return pthread_setaffinity_np(pthread_self(), sizeof(set), &set) == 0;
 }
 
 void park()

@@ -42,6 +42,16 @@ void sleep_us(std::uint32_t microseconds)
     usleep(microseconds);
 }
 
+std::uint64_t thread_cores()
+{
+    return 0;
+}
+
+bool set_thread_cores(std::uint64_t)
+{
+    return false;
+}
+
 void park()
 {
     std::exit(1);

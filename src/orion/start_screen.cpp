@@ -75,7 +75,10 @@ StartScreen::StartScreen(bool christmas, bool reduced_motion)
 
 void StartScreen::update(float dt)
 {
-    age_ += std::clamp(dt, 0.0f, 0.1f);
+    // Real time: a frame that came late moves the mark on by as long as it
+    // took, so the sweep keeps its pace (a crawl reads as a fault). Only a
+    // stall past a quarter second is cut short.
+    age_ += std::clamp(dt, 0.0f, 0.25f);
     snow_.update(dt, reduced_motion_);
 }
 

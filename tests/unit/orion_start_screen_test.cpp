@@ -61,11 +61,14 @@ TEST_F(OrionStartScreen, DrawsItselfThenSettles)
 
 TEST_F(OrionStartScreen, ALongStallDoesNotSkipTheSweep)
 {
-    // A frame that took a second (the scan holding a lock) moves the
-    // animation on by a tenth of one at most.
+    // A late frame moves the animation on by as long as it took; a stall of
+    // a second by a quarter at most, so the sweep is still seen.
     orion::StartScreen start(false, false);
+    start.update(0.05f);
+    EXPECT_FLOAT_EQ(start.age(), 0.05f);
     start.update(1.0f);
-    EXPECT_LE(start.age(), 0.1f + 1e-6f);
+    EXPECT_LE(start.age(), 0.3f + 1e-6f);
+    EXPECT_FALSE(start.settled());
 }
 
 TEST_F(OrionStartScreen, ReducedMotionStartsWhole)

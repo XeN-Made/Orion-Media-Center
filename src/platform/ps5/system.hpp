@@ -24,6 +24,14 @@ bool hide_splash_screen();
 
 void sleep_us(std::uint32_t microseconds);
 
+// The CPU cores the calling thread may run on, one bit each (bit 0 is core
+// 0); 0 when unknown. A console thread starts where its parent may run, and
+// two busy threads of the same fixed priority on one core take turns whole
+// slices at a time: a frame waits for the other's slice.
+std::uint64_t thread_cores();
+// Keeps the calling thread to these cores; false if refused (or on a PC).
+bool set_thread_cores(std::uint64_t cores);
+
 // Never returns: keeps the title alive until the shell closes it. Returning
 // from main or calling exit() is not safe for a native title.
 [[noreturn]] void park();
