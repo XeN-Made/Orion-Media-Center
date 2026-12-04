@@ -271,7 +271,7 @@ void DrawList::image(std::uint32_t texture, const Rect &r, const Rect &uv, Color
 }
 
 void DrawList::quad(std::uint32_t texture, const Point (&corners)[4], const Rect &uv, Color top,
-                    Color bottom)
+                    Color bottom, Point round)
 {
     Instance &i = append(texture);
     // The corners ride in the rectangle and border slots, which a quad has
@@ -282,7 +282,8 @@ void DrawList::quad(std::uint32_t texture, const Point (&corners)[4], const Rect
          apply_y(corners[3].y));
     set_color(i.color_top, top);
     set_color(i.color_bottom, bottom);
-    set4(i.params, texture != 0 ? 1.0f : 0.0f, 0.0f, 0.0f, static_cast<float>(Shape::quad));
+    set4(i.params, texture != 0 ? 1.0f : 0.0f, std::clamp(round.x, 0.0f, 0.5f),
+         std::clamp(round.y, 0.0f, 0.5f), static_cast<float>(Shape::quad));
     set4(i.extra, uv.x, uv.y, uv.x + uv.w, uv.y + uv.h);
 }
 

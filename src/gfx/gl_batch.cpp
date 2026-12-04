@@ -241,8 +241,18 @@ void main()
         vec4 tint = mix(v_top, v_bottom, clamp(st.y, 0.0, 1.0));
         color = v_params.x > 0.5 ? texture(u_texture, mix(v_extra.xy, v_extra.zw, st)) * tint
                                  : tint;
-        vec2 inside = min(st, 1.0 - st) / max(fwidth(st), vec2(1e-6));
+        vec2 step = max(fwidth(st), vec2(1e-6));
+        vec2 inside = min(st, 1.0 - st) / step;
         color.a *= clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
+        // Round corners: an ellipse on the plane in each, its radii the
+        // parts of the width and height given; outside it, faded over a pixel.
+        vec2 r = v_params.yz;
+        if (r.x > 0.0 && r.y > 0.0)
+        {
+            vec2 c = max(abs(st - 0.5) - (0.5 - r), 0.0) / r;
+            float out_px = (length(c) - 1.0) * min(r.x / step.x, r.y / step.y);
+            color.a *= clamp(0.5 - out_px, 0.0, 1.0);
+        }
     }
     else if (shape == 8)
     {

@@ -181,9 +181,11 @@ class DrawList
     // alone) is spread over it as over that plane, not as over two flat
     // triangles, so a cover on a turned case keeps its straight lines; the
     // tint blends from its top edge to its bottom one. Edges are smoothed.
-    // The corners must make a convex shape.
+    // The corners must make a convex shape. round rounds its corners, as a
+    // part of its width (x) and of its height (y): a moulded case's corners
+    // stay round as it turns.
     void quad(std::uint32_t texture, const Point (&corners)[4], const Rect &uv, Color top,
-              Color bottom);
+              Color bottom, Point round = {});
     // Filled simple polygon (convex or concave) from interleaved x, y pairs.
     // Edges are not anti-aliased by the shader: keep polygons small or thin.
     void polygon(const float *xy, int count, Color fill);

@@ -81,7 +81,7 @@ TEST(DrawList, QuadCarriesItsFourCornersAndPicture)
     const hui::gfx::Point corners[4] = {{10, 10}, {40, 12}, {38, 60}, {12, 58}};
     list.quad(7, corners, {0.0f, 0.0f, 1.0f, 0.5f}, Color{1, 1, 1, 1}, Color{0, 0, 0, 0.5f});
     list.pop_transform();
-    list.quad(0, corners, hui::gfx::kFullUv, Color{}, Color{});
+    list.quad(0, corners, hui::gfx::kFullUv, Color{}, Color{}, {0.1f, 0.9f});
     ASSERT_EQ(list.runs().size(), 1u); // the flat one joins the picture's run
     EXPECT_EQ(list.runs()[0].texture, 7u);
     const auto &i = list.instances();
@@ -96,6 +96,10 @@ TEST(DrawList, QuadCarriesItsFourCornersAndPicture)
     EXPECT_FLOAT_EQ(i[0].extra[3], 0.5f);
     EXPECT_FLOAT_EQ(i[0].color_bottom[3], 0.5f);
     EXPECT_FLOAT_EQ(i[1].rect[0], 10.0f);
+    // Square corners unless asked; a rounding is at most half the side.
+    EXPECT_FLOAT_EQ(i[0].params[1], 0.0f);
+    EXPECT_FLOAT_EQ(i[1].params[1], 0.1f);
+    EXPECT_FLOAT_EQ(i[1].params[2], 0.5f);
 }
 
 TEST(DrawList, OpacityMultipliesAlpha)

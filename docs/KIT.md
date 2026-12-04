@@ -53,7 +53,7 @@ A `DrawList` records one frame of 2D drawing. Later calls draw on top.
 | `image(texture, r, uv, tint, radius)` | Texture, tinted, optional rounded corners |
 | `image_gradient(texture, r, uv, top, bottom, radius)` | The same with a tint that blends top to bottom: fades and reflections |
 | `glass(texture, r, radius, tint)` | The blurred copy of what is behind `r` (frosted panels) |
-| `quad(texture, corners, uv, top, bottom)` | A flat rectangle seen in perspective: four convex corners clockwise from the top left, the picture (or, with texture 0, the tint alone) mapped as on that plane. Faces of a turned box, a cover on a 3D case |
+| `quad(texture, corners, uv, top, bottom, round)` | A flat rectangle seen in perspective: four convex corners clockwise from the top left, the picture (or, with texture 0, the tint alone) mapped as on that plane; `round` rounds its corners (parts of its width and height). Faces of a turned box, a cover on a 3D case |
 | `polygon(xy, count, fill)` | Filled polygon; edges are not anti-aliased, keep it small |
 | `text(...)` | One line of text; prefer `ui::text` below |
 
