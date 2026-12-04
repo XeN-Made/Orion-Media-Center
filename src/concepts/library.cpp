@@ -1731,14 +1731,11 @@ class Library final : public app::Concept
             }
         }
         // The right stick turns the case in focus on from where Down left
-        // it, as far as the stick is pushed: half a turn to its back for a
-        // case that has one, else far enough to see its spine. Let go, it
-        // swings back.
+        // it, as far as the stick is pushed: half a turn to its back. Let
+        // go, it swings back.
         const float stick = stick_fresh_ && flip_tag_ == focused_tag ? stick_turn_ : 0.0f;
         stick_fresh_ = false;
-        float reach = 0.0f;
-        if (prefs_.cases_3d && focused_tag >= 0)
-            reach = can_flip(focused()) ? kHalfTurn : kSpineTurn;
+        const float reach = prefs_.cases_3d && focused_tag >= 0 ? kHalfTurn : 0.0f;
         // Half a turn: about a third of a second, slowing as it ends; after
         // the stick, quicker.
         const float flip_to = (flipped_ ? kHalfTurn : 0.0f) + stick * reach;
@@ -9626,9 +9623,7 @@ class Library final : public app::Concept
     // The focused case turned round to show its back (Down): flip_ is its
     // turn now (0 to kHalfTurn), flip_tag_ the item it belongs to.
     static constexpr float kHalfTurn = 3.14159265f;
-    // How far the stick turns a case with no back: its spine shows, its
-    // back (nothing printed there) does not.
-    static constexpr float kSpineTurn = 0.9f;
+
     bool flipped_ = false;
     float flip_ = 0.0f;
     int flip_tag_ = -1;
@@ -9637,15 +9632,11 @@ class Library final : public app::Concept
     float stick_turn_ = 0.0f;
     bool stick_fresh_ = false;
 
-    // A case shows its back when it is a 3D case with a full cover (a keep
-    // case: jewel cases and boxes are scanned another way), and a cartridge,
-    // which is plastic behind.
-    bool can_flip(const Title &title) const
+    // Every 3D case turns round to its back: its full cover's when it has
+    // one, else one laid out from its front (draw_printed_back).
+    bool can_flip(const Title &) const
     {
-        const library::CaseKind kind = library::case_shape(title).kind;
-        return prefs_.cases_3d &&
-               (kind == library::CaseKind::cartridge ||
-                (!title.full_cover.empty() && kind == library::CaseKind::keep_case));
+        return prefs_.cases_3d;
     }
 
     // The height of the shelf's tallest case, in millimetres, and what it
@@ -9719,6 +9710,120 @@ class Library final : public app::Concept
         }
     };
 
+    // A side of a moulded case is rounded where it meets the front and the
+    // back: darker toward both, a line of light along the curve nearer the
+    // front. Strips of one shade each, a side being a few pixels wide.
+    static void round_side(gfx::DrawList &list, const CaseBox &box, float x, bool left, float y0,
+                           float y1)
+    {
+        struct Strip
+        {
+            float from;
+            float to;
+            std::uint32_t colour;
+            float alpha;
+        };
+        constexpr Strip kStrips[] = {
+            {0.0f, 0.08f, 0x000000, 0.42f},  {0.08f, 0.18f, 0x000000, 0.2f},
+            {0.24f, 0.34f, 0xffffff, 0.16f}, {0.34f, 0.42f, 0xffffff, 0.07f},
+            {0.8f, 0.9f, 0x000000, 0.2f},    {0.9f, 1.0f, 0x000000, 0.45f},
+        };
+        const float d = box.depth;
+        for (const Strip &strip : kStrips)
+        {
+            const Color shade = Color::rgb(strip.colour, strip.alpha);
+            box.side(list, x, left, d * strip.from, d * strip.to, y0, y1, 0u, gfx::kFullUv, shade,
+                     Color::rgb(strip.colour, strip.alpha * 0.6f));
+        }
+    }
+
+    // The back of a sleeve nobody scanned, laid out as backs are from what
+    // the front gives: the cover again, dark, behind three pictures cut from
+    // it, lines where the words go, and a pale band along the bottom with a
+    // rating box and a barcode. `inner` is the sleeve on the unturned front
+    // (its x runs from the opening side, which the back shows on the left).
+    void draw_printed_back(gfx::DrawList &list, const CaseBox &box, const Rect &inner,
+                           const ui::CardItem &item, const Title &title, float shape) const
+    {
+        const float d = box.depth;
+        // A rectangle of the back, in fractions of the sleeve from its top
+        // left as the back shows it.
+        const auto place = [&](float u, float v, float w, float h, std::uint32_t texture,
+                               const Rect &uv, Color top, Color bottom)
+        {
+            const float xa = inner.x + inner.w * u;
+            const float xb = inner.x + inner.w * (u + w);
+            const float ya = inner.y + inner.h * v;
+            const float yb = inner.y + inner.h * (v + h);
+            const gfx::Point q[4] = {box.at(xa, ya, d), box.at(xb, ya, d), box.at(xb, yb, d),
+                                     box.at(xa, yb, d)};
+            list.quad(texture, q, uv, top, bottom);
+        };
+        const auto fill = [&](float u, float v, float w, float h, Color colour)
+        { place(u, v, w, h, 0u, gfx::kFullUv, colour, colour); };
+        const Color dark = Color::rgb(0x000000);
+        const Color white = Color::rgb(0xffffff);
+        const auto [texture, uv] = cover_crop(item, title, shape);
+        // The cover, turned over and in shadow.
+        if (texture != 0)
+            place(0.0f, 0.0f, 1.0f, 1.0f, texture, {uv.x + uv.w, uv.y, -uv.w, uv.h},
+                  Color::rgb(0x4a4a4a), Color::rgb(0x262626));
+        else
+            fill(0.0f, 0.0f, 1.0f, 1.0f, gfx::mix(item.bottom, dark, 0.55f));
+        fill(0.0f, 0.0f, 1.0f, 1.0f, Color::rgb(0x06070d, 0.35f));
+        // The name's place, then three pictures: parts of the cover.
+        fill(0.08f, 0.06f, 0.5f, 0.028f, Color::rgb(0xffffff, 0.85f));
+        fill(0.08f, 0.1f, 0.3f, 0.012f, Color::rgb(0xffffff, 0.45f));
+        for (int i = 0; i < 3; ++i)
+        {
+            const float u = 0.08f + static_cast<float>(i) * 0.29f;
+            fill(u - 0.006f, 0.155f, 0.262f, 0.17f, Color::rgb(0xffffff, 0.9f));
+            if (texture != 0)
+                place(u, 0.16f, 0.25f, 0.16f, texture,
+                      {uv.x + uv.w * (0.1f + 0.27f * static_cast<float>(i)),
+                       uv.y + uv.h * (0.22f + 0.14f * static_cast<float>(i)), uv.w * 0.34f,
+                       uv.h * 0.2f},
+                      white, white);
+            else
+                place(u, 0.16f, 0.25f, 0.16f, 0u, gfx::kFullUv, item.top, item.bottom);
+        }
+        // The words: lines of uneven length, in two paragraphs.
+        constexpr float kLines[] = {0.84f, 0.8f,  0.83f, 0.62f, 0.0f,
+                                    0.82f, 0.78f, 0.84f, 0.7f,  0.4f};
+        float v = 0.39f;
+        for (const float length : kLines)
+        {
+            if (length > 0.0f)
+                fill(0.08f, v, length, 0.011f, Color::rgb(0xffffff, 0.5f));
+            v += 0.028f;
+        }
+        // Small print in three columns, then the pale band.
+        for (int column = 0; column < 3; ++column)
+        {
+            for (int row = 0; row < 3; ++row)
+                fill(0.08f + static_cast<float>(column) * 0.29f,
+                     0.7f + static_cast<float>(row) * 0.02f, row == 2 ? 0.14f : 0.24f, 0.007f,
+                     Color::rgb(0xffffff, 0.3f));
+        }
+        fill(0.0f, 0.8f, 1.0f, 0.2f, Color::rgb(0xe9ebef));
+        // A rating box, the small print beside it, and the barcode.
+        fill(0.06f, 0.83f, 0.1f, 0.14f, Color::rgb(0x15171c));
+        fill(0.068f, 0.838f, 0.084f, 0.09f, Color::rgb(0xe9ebef));
+        fill(0.085f, 0.855f, 0.05f, 0.056f, Color::rgb(0x15171c));
+        for (int row = 0; row < 5; ++row)
+            fill(0.2f, 0.84f + static_cast<float>(row) * 0.024f, row == 4 ? 0.2f : 0.36f, 0.008f,
+                 Color::rgb(0x15171c, 0.45f));
+        fill(0.66f, 0.83f, 0.28f, 0.14f, white);
+        constexpr float kBars[] = {0.006f, 0.012f, 0.005f, 0.009f, 0.005f, 0.014f, 0.006f,
+                                   0.005f, 0.011f, 0.006f, 0.013f, 0.005f, 0.008f, 0.006f};
+        float u = 0.68f;
+        for (const float bar : kBars)
+        {
+            fill(u, 0.845f, bar, 0.1f, Color::rgb(0x0b0c10));
+            u += bar + 0.006f;
+        }
+    }
+
     // Whether four corners on screen go round clockwise: a face turned
     // toward the eye (y grows downward).
     static bool facing(const gfx::Point (&c)[4])
@@ -9753,7 +9858,7 @@ class Library final : public app::Concept
                         const Title &title, Faces faces, const gfx::Point (&spine)[4],
                         const gfx::Point (&edge)[4], const gfx::Point (&back)[4]) const
     {
-        constexpr float kGrip = 6.5f; // the grip's height, in millimetres
+        constexpr float kGrip = 5.5f; // the grip's height, in millimetres
         gfx::DrawList &list = canvas.list;
         const Color white = Color::rgb(0xffffff);
         const Color dark = Color::rgb(0x000000);
@@ -9797,7 +9902,7 @@ class Library final : public app::Concept
             // The label: the box art, its top kept (where the name is printed),
             // as a cartridge's label is laid out.
             const auto [texture, uv] =
-                cover_crop(item, title, label.w / std::max(label.h, 1.0f), 0.25f);
+                cover_crop(item, title, label.w / std::max(label.h, 1.0f), 0.3f);
             if (texture != 0)
                 box.front(list, label, texture, uv, white, white);
             else
@@ -9886,6 +9991,10 @@ class Library final : public app::Concept
         float mm = cell.h / std::max(shelf_mm_, 1.0f);
         if (shape.width * mm > cell.w * 1.25f)
             mm = cell.w * 1.25f / shape.width;
+        // A cartridge is shown as wide as a case: at the shelf's scale it is
+        // a thumbnail beside one, its label too small to read.
+        if (shape.kind == library::CaseKind::cartridge)
+            mm = cell.w * 1.3f / shape.width;
         CaseBox box;
         // The one in focus faces the player; the others turn their fronts
         // toward the middle, a neighbour (about 500 px off it) by more than
@@ -10022,9 +10131,7 @@ class Library final : public app::Concept
                     else
                         box.side(list, x0, true, inset, d - inset, split, bottom, 0u, gfx::kFullUv,
                                  gfx::mix(item.top, dark, 0.3f), gfx::mix(item.bottom, dark, 0.3f));
-                    // The film's sheen down the spine's curve.
-                    box.side(list, x0, true, d * 0.3f, d * 0.45f, top, bottom, 0u, gfx::kFullUv,
-                             Color::rgb(0xffffff, 0.14f), Color::rgb(0xffffff, 0.05f));
+                    round_side(list, box, x0, true, y0, y1);
                 }
             }
             else if (edge_shows)
@@ -10045,10 +10152,15 @@ class Library final : public app::Concept
                     list.quad(0u, edge, gfx::kFullUv, gfx::mix(moulding, dark, 0.3f),
                               gfx::mix(moulding, dark, 0.5f), side_round);
                     // A keep case's clip, or a jewel case's lid over its tray.
-                    const float a = jewel ? 0.5f : 0.42f;
-                    box.side(list, x1, false, d * a, d * (a + 0.14f), y0 + art.h * 0.02f,
-                             y1 - art.h * 0.02f, 0u, gfx::kFullUv, Color::rgb(0xffffff, 0.16f),
-                             Color::rgb(0xffffff, 0.08f));
+                    const float a = jewel ? 0.5f : 0.46f;
+                    const Color seam = Color::rgb(0x000000, 0.4f);
+                    box.side(list, x1, false, d * a, d * (a + 0.07f), y0 + art.h * 0.02f,
+                             y1 - art.h * 0.02f, 0u, gfx::kFullUv, seam, seam);
+                    // Where a thumb opens it: a notch across the seam.
+                    box.side(list, x1, false, d * 0.2f, d * 0.8f, y0 + art.h * 0.44f,
+                             y0 + art.h * 0.56f, 0u, gfx::kFullUv, Color::rgb(0x000000, 0.28f),
+                             Color::rgb(0x000000, 0.14f));
+                    round_side(list, box, x1, false, y0, y1);
                 }
             }
 
@@ -10133,6 +10245,23 @@ class Library final : public app::Concept
                 // printed card has a faint one of its own.
                 box.front(list, art, 0u, gfx::kFullUv, Color::rgb(0xffffff, boxed ? 0.05f : 0.12f),
                           Color::rgb(0xffffff, 0.0f), round);
+                if (!boxed)
+                {
+                    const gfx::Point gloss[4] = {
+                        box.at(x0 + art.w * 0.1f, y0), box.at(x0 + art.w * 0.42f, y0),
+                        box.at(x0 + art.w * 0.2f, y1), box.at(x0 - art.w * 0.12f, y1)};
+                    list.quad(0u, gloss, gfx::kFullUv, Color::rgb(0xffffff, 0.1f),
+                              Color::rgb(0xffffff, 0.0f));
+                    // The sleeve lies under the rims: their shadow along its
+                    // top and its opening side.
+                    const Color lip = Color::rgb(0x000000, 0.3f);
+                    const Color none = Color::rgb(0x000000, 0.0f);
+                    const float deep = std::max(2.0f, px * 1.2f);
+                    box.front(list, {sleeve.x, sleeve.y, sleeve.w, deep}, lip, none);
+                    box.front(list,
+                              {sleeve.x + sleeve.w - deep * 0.6f, sleeve.y, deep * 0.6f, sleeve.h},
+                              Color::rgb(0x000000, 0.22f), Color::rgb(0x000000, 0.22f));
+                }
                 // Its lit top edge.
                 list.line(outline[0].x + round.x * art.w, outline[0].y,
                           outline[1].x - round.x * art.w, outline[1].y, 1.5f,
@@ -10152,10 +10281,16 @@ class Library final : public app::Concept
                 if (full)
                     list.quad(title.full_texture, inner, back_uv, white, white);
                 else
-                    list.quad(0u, inner, gfx::kFullUv, gfx::mix(item.top, dark, 0.4f),
-                              gfx::mix(item.bottom, dark, 0.4f));
+                    draw_printed_back(list, box, {left, top, right - left, bottom - top}, item,
+                                      title, shape.width / std::max(shape.height, 1.0f));
                 list.quad(0u, back, gfx::kFullUv, Color::rgb(0xffffff, 0.1f),
                           Color::rgb(0xffffff, 0.0f), round);
+                const gfx::Point gloss[4] = {
+                    box.at(x1 - art.w * 0.1f, y0, d), box.at(x1 - art.w * 0.42f, y0, d),
+                    box.at(x1 - art.w * 0.2f, y1, d), box.at(x1 + art.w * 0.12f, y1, d)};
+                if (!boxed)
+                    list.quad(0u, gloss, gfx::kFullUv, Color::rgb(0xffffff, 0.09f),
+                              Color::rgb(0xffffff, 0.0f));
             }
         }
         // Further from the focus, darker: a veil of the night over the case,

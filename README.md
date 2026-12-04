@@ -460,8 +460,9 @@ Settings says so.
   whole sleeve. In Cases view the **right stick** turns the case in focus as
   far as you push it, past its spine to its back, and lets it swing back;
   **Down** turns it round and leaves it there (Circle, or Down again, turns
-  it to the front). A case with nothing printed behind turns as far as its
-  spine.
+it to the front). A game with no full cover gets a back laid out from its
+front: pictures cut from the cover, lines of text, a rating box and a
+barcode.
 - **Your own case scans**: a picture of a whole cover, back, spine and front
   side by side as printed, in `/data/orion/case-scans`, named like your own
   pictures (the game's name or its title ID). It wraps round the game's case
