@@ -30,6 +30,7 @@ src/gfx/font.cpp
 src/gfx/triangulate.cpp
 src/library/animation.cpp
 src/library/art_match.cpp
+src/library/case_shapes.cpp
 src/library/case_templates.cpp
 src/library/emulators.cpp
 src/library/favourites.cpp

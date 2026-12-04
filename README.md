@@ -441,10 +441,13 @@ Settings says so.
   opens; a kind with no picture keeps ORION's own drawn case.
   Settings, Library, **Case pictures** off draws ORION's own case for every
   title.
-- **3D cases**: in Cases view each case is a box with depth. The one in focus
-  faces you; the others turn toward the middle, showing their spines, and
-  turn back as the shelf slides. Settings, Library, **3D cases** off shows
-  them flat.
+- **3D cases**: in Cases view each game stands in its system's own case, at
+  its real size: the PS5's and PS4's Blu-ray cases, the red Switch case, the
+  short DS case, DVD cases for PS2, Wii and GameCube, jewel cases for PS1 and
+  Dreamcast, cardboard boxes for NES, SNES, N64 and Game Boy games. The one
+  in focus faces you; the others turn toward the middle, showing their
+  spines, and turn back as the shelf slides. Settings, Library, **3D cases**
+  off shows them flat.
 - **SteamGridDB**: with a key of your own (free: steamgriddb.com, your
   profile, Preferences, API), games no other source has a cover for get one
   from SteamGridDB, and Options on any title, **Find other art…**, shows up to
