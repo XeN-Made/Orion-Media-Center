@@ -502,18 +502,20 @@ int main()
         library::decode_pictures(
             titles, {std::string(kAssets) + "/cases", titles.state_dir + "/cases"}, &decoded);
         boot_step("pictures decoded");
-        built = std::make_unique<app::Shell>(fonts, catalog, titles, kDataRoot, glass_texture,
-                                             app::orion_registry());
-        boot_step("screen built");
         // What the first frames would stall on, done here instead: full
         // covers matched against every title, and the screen's first
-        // updates, which lay the whole library out.
+        // updates, which lay the whole library out. The covers first: the
+        // library plans its box art run as it is built, and a game whose
+        // full cover is not matched yet would be asked for it again.
         {
             const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
             library::attach_full_covers(titles, titles.state_dir + "/case-scans",
                                         orion::art_folder(prefs, titles.state_dir));
             warmed_generation = titles.generation;
         }
+        built = std::make_unique<app::Shell>(fonts, catalog, titles, kDataRoot, glass_texture,
+                                             app::orion_registry());
+        boot_step("screen built");
         for (int i = 0; i < 3; ++i)
             built->update(InputFrame{}, 1.0f / 60.0f);
         boot_step("screen warmed");

@@ -7304,8 +7304,13 @@ class Library final : public app::Concept
                 continue;
             orion::ArtJob job = art_job(title);
             job.full_only = true;
-            if (!full)
+            // A full cover downloaded before but not matched to its game yet
+            // (games just found, the library not gone over again): the file
+            // decides, or every launch would fetch it again.
+            if (!full || game_file_here(job.full_target))
                 job.full_target.clear();
+            if (job.full_target.empty() && !disc)
+                continue;
             if (!disc)
                 job.disc_target.clear();
             jobs.push_back(std::move(job));
