@@ -154,6 +154,34 @@ std::string read_all(int fd)
     return text;
 }
 
+// A form is taken from the page itself, not from another website open in
+// the same browser, nor from a name made to point at the console.
+TEST(KeyPage, TakesFormsOnlyFromItself)
+{
+    const auto post = [](const std::string &headers)
+    { return "POST /key HTTP/1.1\r\n" + headers + "\r\nsteamgriddb=abc"; };
+    EXPECT_TRUE(orion::form_from_this_page(post("")));
+    EXPECT_TRUE(orion::form_from_this_page(
+        post("Host: 192.168.1.50:8765\r\norigin: http://192.168.1.50:8765\r\n")));
+    EXPECT_FALSE(orion::form_from_this_page(
+        post("Host: 192.168.1.50:8765\r\nOrigin: https://elsewhere.example\r\n")));
+    EXPECT_FALSE(orion::form_from_this_page(
+        post("Host: 192.168.1.50:8765\r\nOrigin: http://192.168.1.60:8765\r\n")));
+    EXPECT_FALSE(orion::form_from_this_page(
+        post("Host: rebound.example:8765\r\nOrigin: http://rebound.example:8765\r\n")));
+    EXPECT_FALSE(orion::form_from_this_page(post("Host: 192.168.1.50:8765\r\nOrigin: null\r\n")));
+
+    const std::string dir = ::testing::TempDir() + "hui-key-origin";
+    ASSERT_TRUE(save::ensure_directory(dir));
+    orion::write_service_key(dir, orion::kSteamGridDb, "");
+    bool saved = false;
+    const std::string refused = orion::answer_key_request(
+        post("Host: 192.168.1.50:8765\r\nOrigin: https://elsewhere.example\r\n"), dir, &saved);
+    EXPECT_EQ(refused.rfind("HTTP/1.1 403", 0), 0u);
+    EXPECT_FALSE(saved);
+    EXPECT_TRUE(orion::read_service_key(dir, orion::kSteamGridDb).empty());
+}
+
 // POST /smb adds a network drive: its address read either way, its password
 // kept in keys.txt and never on the page; a bad address adds nothing.
 TEST(KeyPage, AddsANetworkDrive)

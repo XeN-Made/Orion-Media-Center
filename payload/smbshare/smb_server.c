@@ -105,6 +105,8 @@ enum
 #define MAX_TREES 16
 #define MAX_CONNECTIONS 16
 #define MAX_PATH_BYTES 1024
+#define FAILED_SIGN_IN_MS 1000 // the wait after a wrong user or password
+#define SIGN_IN_WITHIN_S 30    // a connection that has not signed in is dropped
 
 // NTLM's flags ([MS-NLMP] 2.2.2.5).
 #define NTLM_UNICODE 0x00000001u
@@ -1146,6 +1148,8 @@ static uint32_t do_session_setup(conn_t *c, request_t *r)
         if (!ntlm_authenticate(c, token))
         {
             c->session_state = 0;
+            // Guessing a password goes no faster than this, a connection.
+            usleep(FAILED_SIGN_IN_MS * 1000);
             return ST_LOGON_FAILURE;
         }
         c->session_state = 2;
@@ -1247,7 +1251,10 @@ static uint32_t write_create_facts(conn_t *c, size_t at, const facts_t *f)
 // EA, write attributes, delete.
 #define ANY_WRITE (0x2u | 0x4u | 0x10u | 0x100u | 0x10000u | 0x10000000u | 0x40000000u)
 
-static uint32_t do_create(conn_t *c, const request_t *r, int share)
+// tree: the share's ID as the request means it. A chained (related)
+// request's header says 0xFFFFFFFF, "the one before": not what the handle
+// is filed under.
+static uint32_t do_create(conn_t *c, const request_t *r, int share, uint32_t tree)
 {
     if (!body_fits(r, 56))
         return ST_INVALID_PARAMETER;
@@ -1269,7 +1276,7 @@ static uint32_t do_create(conn_t *c, const request_t *r, int share)
     handle_t *h = &c->handles[slot];
     memset(h, 0, sizeof(*h));
     h->fd = -1;
-    h->tree = (int)rd32(r->hdr + 36);
+    h->tree = (int)tree;
 
     if (share < 0)
     {
@@ -2435,7 +2442,7 @@ static int handle_message(conn_t *c, const uint8_t *message, size_t size)
                                 add_small(c, 4, 4);
                                 break;
                             case CMD_CREATE:
-                                status = do_create(c, &r, share);
+                                status = do_create(c, &r, share, tree);
                                 break;
                             case CMD_CLOSE:
                                 status = do_close(c, &r);
@@ -2564,8 +2571,20 @@ static void *serve_connection(void *argument)
         for (int i = 0; i < MAX_HANDLES; ++i)
             c->handles[i].fd = -1;
         buf_reserve(&c->out, MAX_IO + 4096);
+        // There are only MAX_CONNECTIONS places: one that says nothing
+        // before it has signed in does not keep its place for ever.
+        struct timeval patience = {SIGN_IN_WITHIN_S, 0};
+        setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+        int waiting = 1;
         for (;;)
         {
+            if (waiting && c->session_state == 2)
+            {
+                // Signed in: an idle drive stays connected as long as it likes.
+                patience.tv_sec = 0;
+                setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+                waiting = 0;
+            }
             uint8_t head[4];
             if (!receive_all(c->fd, head, 4))
                 break;

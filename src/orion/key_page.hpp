@@ -37,6 +37,11 @@ std::string logs_zip(const std::string &state_dir);
 
 // Whether a request has its headers and as much body as they announce.
 bool request_complete(std::string_view request);
+// Whether a form came from this page itself: a browser names the page a
+// form was sent from (Origin), and it must be the address the request came
+// to (Host), in numbers. A request that names none (not a browser's form
+// from elsewhere) passes.
+bool form_from_this_page(std::string_view request);
 
 // One form field's value from an x-www-form-urlencoded body, decoded; false
 // when the field is not there.

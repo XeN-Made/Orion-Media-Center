@@ -201,7 +201,59 @@ int hex_digit(char c)
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
+// A header's value in a request's head (names are matched whatever their
+// case), trimmed; empty when it is not there.
+std::string header_value(std::string_view request, std::string_view name)
+{
+    const std::size_t head_end = request.find("\r\n\r\n");
+    const std::string_view head = request.substr(0, head_end);
+    std::size_t at = head.find("\r\n");
+    while (at != std::string_view::npos)
+    {
+        at += 2;
+        const std::size_t end = head.find("\r\n", at);
+        const std::string_view line =
+            head.substr(at, end == std::string_view::npos ? std::string_view::npos : end - at);
+        const std::size_t colon = line.find(':');
+        if (colon == name.size() &&
+            std::equal(name.begin(), name.end(), line.begin(),
+                       [](char a, char b)
+                       {
+                           return std::tolower(static_cast<unsigned char>(a)) ==
+                                  std::tolower(static_cast<unsigned char>(b));
+                       }))
+        {
+            std::string_view value = line.substr(colon + 1);
+            while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+                value.remove_prefix(1);
+            while (!value.empty() && (value.back() == ' ' || value.back() == '\t'))
+                value.remove_suffix(1);
+            return std::string(value);
+        }
+        at = end;
+    }
+    return {};
+}
+
 } // namespace
+
+bool form_from_this_page(std::string_view request)
+{
+    const std::string origin = header_value(request, "origin");
+    // No Origin: not a browser's form from another site (those always say).
+    if (origin.empty())
+        return true;
+    constexpr std::string_view kScheme = "http://";
+    if (origin.rfind(kScheme, 0) != 0)
+        return false;
+    const std::string_view from = std::string_view(origin).substr(kScheme.size());
+    // The page is reached by the console's address, in numbers: a name is
+    // another site's (or one made to point here).
+    const bool numbers =
+        !from.empty() && std::all_of(from.begin(), from.end(), [](char c)
+                                     { return (c >= '0' && c <= '9') || c == '.' || c == ':'; });
+    return numbers && from == header_value(request, "host");
+}
 
 std::string logs_zip(const std::string &state_dir)
 {
@@ -298,6 +350,10 @@ std::string answer_key_request(std::string_view request, const std::string &stat
     const bool smb = line.rfind("POST /smb ", 0) == 0;
     if (!grid && !romm && !smb)
         return response("405 Method Not Allowed", "<p>Only the form is taken.</p>");
+    // A form another website sent here (a page open in the same browser can
+    // post to any address on the home network) changes nothing.
+    if (!form_from_this_page(request))
+        return response("403 Forbidden", "<p>Only this page's own forms are taken.</p>");
     const std::size_t head_end = request.find("\r\n\r\n");
     const std::string_view body =
         head_end == std::string_view::npos ? std::string_view() : request.substr(head_end + 4);
