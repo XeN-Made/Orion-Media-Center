@@ -68,6 +68,31 @@ int load_sharp_icons(Library &library, const std::vector<std::string> &ids, gfx:
 // there before are released. Returns how many were taken.
 int load_case_templates(Library &library, const std::vector<std::string> &folders,
                         gfx::GlBatch &batch);
+// The start-up pictures read and decoded, with no OpenGL: what a worker
+// thread can do of load_icons and load_case_templates while the start screen
+// moves. upload_decoded then makes the textures, a few per frame.
+struct DecodedPictures
+{
+    struct Icon
+    {
+        std::size_t title = 0; // its place in library.titles
+        Image picture;
+    };
+    struct Case
+    {
+        CaseTemplate shell; // all but its texture
+        Image picture;
+    };
+    std::vector<Icon> icons;
+    std::vector<Case> cases;
+};
+// What load_icons would load, and load_case_templates from these folders.
+void decode_pictures(const Library &library, const std::vector<std::string> &case_folders,
+                     DecodedPictures *out);
+// Uploads at most budget of them and lets them go; returns how many are
+// left. library.titles must be as it was for decode_pictures.
+std::size_t upload_decoded(Library &library, DecodedPictures *decoded, gfx::GlBatch &batch,
+                           int budget);
 // The same for the wide copies in <folder>/<ID>.tga, for wide covers.
 int load_wide_icons(Library &library, const std::vector<std::string> &ids,
                     const std::string &folder, gfx::GlBatch &batch, int budget);

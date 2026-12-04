@@ -17,6 +17,7 @@
 #include "core/save_file.hpp"
 #include "core/settings.hpp"
 #include "core/stack_thread.hpp"
+#include "core/tween.hpp"
 #include "core/version.hpp"
 #include "demo/catalog.hpp"
 #include "gfx/canvas.hpp"
@@ -58,6 +59,7 @@
 #include <cstdio>
 #include <unordered_set>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -401,6 +403,16 @@ int main()
     std::vector<std::string> report;
     std::string sandbox; // how this sandbox sees /data, for scan.txt
     std::atomic<bool> library_read{false};
+    // What else the reader makes ready behind the start screen: the pictures
+    // decoded (uploaded here, a few per frame) and the screen itself, which
+    // took a second of a still picture between the two.
+    library::DecodedPictures decoded;
+    int icons = 0;
+    std::unique_ptr<app::Shell> built;
+    const std::uint32_t glass_texture = renderer.glass_texture();
+    // The start screen outlives the reading: it fades out over the library.
+    std::optional<orion::StartScreen> start;
+    float start_fade = 1.0f;
     // The reader keeps off the core the frames are drawn on (sys::thread_cores
     // says why); it starts once the first frame is up.
     const std::uint64_t all_cores = sys::thread_cores();
@@ -485,13 +497,19 @@ int main()
             sandbox = std::string(line) + "\n/data names:" + names + "\n";
             sys::log("[HUI] library %s", line);
         }
+        library::decode_pictures(
+            titles, {std::string(kAssets) + "/cases", titles.state_dir + "/cases"}, &decoded);
+        boot_step("pictures decoded");
+        built = std::make_unique<app::Shell>(fonts, catalog, titles, kDataRoot, glass_texture,
+                                             app::orion_registry());
+        boot_step("screen built");
         library_read = true;
     };
     {
         const bool christmas =
             orion::load_prefs("/data/orion").christmas &&
             orion::christmas_season(static_cast<std::int64_t>(std::time(nullptr)));
-        orion::StartScreen start(christmas, saved.reduced_motion);
+        start.emplace(christmas, saved.reduced_motion);
         const ui::Theme *orion_look = nullptr;
         for (const ui::Theme &theme : ui::themes())
         {
@@ -510,8 +528,15 @@ int main()
         gfx::DrawList list;
         // Until the library is read and the mark is whole (a half-drawn ring
         // cut short looks like a fault).
-        while (!(library_read.load() && start.settled()))
+        std::size_t pending = 1; // pictures still to upload (unknown until read)
+        while (!(library_read.load() && start->settled() && pending == 0))
         {
+            if (library_read.load())
+            {
+                const std::size_t before = decoded.icons.size();
+                pending = library::upload_decoded(titles, &decoded, renderer.batch(), 3);
+                icons += static_cast<int>(before - decoded.icons.size());
+            }
             const std::int64_t now = sys::monotonic_us();
             if (!first)
             {
@@ -520,15 +545,15 @@ int main()
                 if (now - last > 25000)
                     ++slow;
             }
-            start.update(static_cast<float>(now - last) / 1e6f);
+            start->update(static_cast<float>(now - last) / 1e6f);
             last = now;
             list.clear();
-            start.draw(list, fonts);
+            start->draw(list, fonts);
             renderer.begin();
             if (orion_look != nullptr)
             {
                 gfx::BackdropSpec sky = orion_look->backdrop;
-                sky.time = start.age();
+                sky.time = start->age();
                 renderer.backdrop(sky);
             }
             renderer.draw(list);
@@ -556,6 +581,9 @@ int main()
         if (!reading)
             read_library(); // no frame was shown: read it here all the same
         reader.join();
+        const std::size_t before = decoded.icons.size();
+        library::upload_decoded(titles, &decoded, renderer.batch(), 1 << 20);
+        icons += static_cast<int>(before - decoded.icons.size());
         if (pinned)
             sys::set_thread_cores(all_cores);
         char line[160];
@@ -570,11 +598,6 @@ int main()
         sys::log("[HUI] %s", line);
     }
     {
-        const int icons = library::load_icons(titles, renderer.batch());
-        // ORION's own case pictures, then the player's, which replace them by name.
-        library::load_case_templates(titles,
-                                     {std::string(kAssets) + "/cases", titles.state_dir + "/cases"},
-                                     renderer.batch());
         char summary[128];
         std::snprintf(summary, sizeof(summary), "titles=%zu icons=%d in %lld ms",
                       titles.titles.size(), icons,
@@ -629,9 +652,7 @@ int main()
         sys::log("[HUI] sound rejected %s", error.c_str());
 
     boot_step("audio");
-    app::Shell shell(fonts, catalog, titles, kDataRoot, renderer.glass_texture(),
-                     app::orion_registry());
-    boot_step("screen built");
+    app::Shell &shell = *built;
     const std::string version = read_content_version("/app0/sce_sys/param.json");
     shell.set_version(version);
     shell.set_christmas(orion::christmas_season(static_cast<std::int64_t>(std::time(nullptr))));
@@ -991,6 +1012,24 @@ int main()
         shell.set_now_playing(music.current());
 
         shell.compose(renderer);
+        if (start)
+        {
+            // The start screen gives way: a veil of its night and the mark
+            // fade out over the library's first frames.
+            start_fade -= dt / 0.5f;
+            if (start_fade <= 0.0f || saved.reduced_motion)
+                start.reset();
+            else
+            {
+                start->update(dt);
+                const float shown = tween::smoothstep(start_fade);
+                gfx::DrawList over;
+                over.rounded_rect({0.0f, 0.0f, gfx::kVirtualWidth, gfx::kVirtualHeight}, 0.0f,
+                                  gfx::Color::rgb(0x04050c, shown));
+                start->draw(over, fonts, shown);
+                renderer.draw(over);
+            }
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);

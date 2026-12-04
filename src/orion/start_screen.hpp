@@ -36,7 +36,8 @@ class StartScreen
     StartScreen(bool christmas, bool reduced_motion);
 
     void update(float dt);
-    void draw(gfx::DrawList &list, const ui::Fonts &fonts) const;
+    // opacity below 1: fading out over the library as it gives way.
+    void draw(gfx::DrawList &list, const ui::Fonts &fonts, float opacity = 1.0f) const;
 
     // The mark is whole: what the screen should reach before it gives way,
     // however soon the library is read (a blink of a half-drawn ring looks

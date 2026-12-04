@@ -87,8 +87,9 @@ bool StartScreen::settled() const
     return age_ >= kSettled;
 }
 
-void StartScreen::draw(gfx::DrawList &list, const ui::Fonts &fonts) const
+void StartScreen::draw(gfx::DrawList &list, const ui::Fonts &fonts, float opacity) const
 {
+    list.push_opacity(opacity);
     snow_.draw(list);
 
     const float drawn = tween::cubic_in_out(age_ / kSweep);
@@ -146,6 +147,7 @@ void StartScreen::draw(gfx::DrawList &list, const ui::Fonts &fonts) const
         list.circle(kCx + static_cast<float>(i - 1) * 30.0f, 930.0f, 6.0f,
                     Color::rgb(0xffffff, dots * (0.25f + 0.6f * wave)));
     }
+    list.pop_opacity();
 }
 
 // Evergreen round the ring: two rows of leaves, berries in threes, and a
