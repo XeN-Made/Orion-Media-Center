@@ -37,6 +37,7 @@ src/library/favourites.cpp
 src/library/icon.cpp
 src/library/json.cpp
 src/library/library.cpp
+src/library/picture_decoder.cpp
 src/library/sleeve.cpp
 src/orion/*.cpp
 payload/smbshare/smb_crypto.c

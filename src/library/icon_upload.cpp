@@ -6,6 +6,7 @@
 #include "gfx/gl_batch.hpp"
 #include "library/case_templates.hpp"
 #include "library/icon.hpp"
+#include "library/picture_decoder.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -297,6 +298,118 @@ int load_full_covers(Library &library, const std::vector<std::string> &ids, gfx:
         title.full_width = title.full_texture != 0 ? image.width : -1;
         title.full_height = image.height;
         ++uploaded;
+    }
+    return uploaded;
+}
+
+// A decoder's keys: the kind of picture ('i' icon, 's' sharp copy, 'f' full
+// cover), a colon, the title's id.
+void ask_wanted_icons(Library &library, std::vector<std::string> *ids, PictureDecoder &decoder)
+{
+    std::vector<std::string> waiting;
+    for (const std::string &id : *ids)
+    {
+        const auto title = std::find_if(library.titles.begin(), library.titles.end(),
+                                        [&](const Title &t) { return t.id == id; });
+        if (title == library.titles.end() || title->texture != 0 || title->icon.empty())
+            continue;
+        const std::string key = "i:" + id;
+        // One being decoded may be an older picture of it: asked again after.
+        if (decoder.busy(key))
+            waiting.push_back(id);
+        else
+            decoder.ask(key, title->icon, kIconSize);
+    }
+    *ids = std::move(waiting);
+}
+
+void ask_sharp_icons(Library &library, const std::vector<std::string> &ids, gfx::GlBatch &batch,
+                     PictureDecoder &decoder)
+{
+    for (Title &title : library.titles)
+    {
+        if (std::find(ids.begin(), ids.end(), title.id) == ids.end())
+        {
+            if (title.sharp_texture != 0)
+                batch.delete_texture(title.sharp_texture);
+            title.sharp_texture = 0;
+            title.sharp_width = title.sharp_height = 0;
+            continue;
+        }
+        if (title.sharp_texture == 0 && title.sharp_width >= 0 && !title.icon.empty())
+            decoder.ask("s:" + title.id, title.icon, kSharpSize);
+    }
+}
+
+void ask_full_covers(Library &library, const std::vector<std::string> &ids, gfx::GlBatch &batch,
+                     PictureDecoder &decoder)
+{
+    for (Title &title : library.titles)
+    {
+        if (std::find(ids.begin(), ids.end(), title.id) == ids.end())
+        {
+            if (title.full_texture != 0)
+                batch.delete_texture(title.full_texture);
+            title.full_texture = 0;
+            if (title.full_width > 0)
+                title.full_width = title.full_height = 0;
+            continue;
+        }
+        if (title.full_texture == 0 && title.full_width >= 0 && !title.full_cover.empty())
+            decoder.ask("f:" + title.id, title.full_cover, kFullSize);
+    }
+}
+
+int upload_pictures(Library &library, PictureDecoder &decoder, gfx::GlBatch &batch, int budget)
+{
+    int uploaded = 0;
+    for (const PictureDecoder::Picture &picture : decoder.take(budget))
+    {
+        if (picture.key.size() < 3)
+            continue;
+        const std::string id = picture.key.substr(2);
+        const Image &image = picture.image;
+        for (Title &title : library.titles)
+        {
+            if (title.id != id)
+                continue;
+            // A picture of a file the title no longer shows is dropped; what
+            // it shows now is asked for on the next frame.
+            switch (picture.key[0])
+            {
+            case 'i':
+                if (title.texture != 0 || title.icon != picture.path || !picture.ok)
+                    break;
+                title.texture = batch.create_texture(image.width, image.height, image.rgba.data());
+                title.icon_width = image.width;
+                title.icon_height = image.height;
+                ++uploaded;
+                break;
+            case 's':
+                if (title.sharp_texture != 0 || title.sharp_width < 0 || title.icon != picture.path)
+                    break;
+                if (picture.ok)
+                    title.sharp_texture =
+                        batch.create_texture(image.width, image.height, image.rgba.data());
+                title.sharp_width = title.sharp_texture != 0 ? image.width : -1;
+                title.sharp_height = image.height;
+                ++uploaded;
+                break;
+            case 'f':
+                if (title.full_texture != 0 || title.full_width < 0 ||
+                    title.full_cover != picture.path)
+                    break;
+                if (picture.ok)
+                    title.full_texture =
+                        batch.create_texture(image.width, image.height, image.rgba.data());
+                title.full_width = title.full_texture != 0 ? image.width : -1;
+                title.full_height = image.height;
+                ++uploaded;
+                break;
+            default:
+                break;
+            }
+        }
     }
     return uploaded;
 }

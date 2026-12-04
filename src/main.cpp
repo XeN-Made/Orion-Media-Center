@@ -25,6 +25,7 @@
 #include "library/emulators.hpp"
 #include "library/icon.hpp"
 #include "library/library.hpp"
+#include "library/picture_decoder.hpp"
 #include "orion/prefs.hpp"
 #include "orion/romm.hpp"
 #include "orion/key_page.hpp"
@@ -760,7 +761,10 @@ int main()
     gfx::Canvas capture;
     std::int64_t last_frame_start = sys::monotonic_us();
     std::vector<std::string> icon_queue; // box art wanted on screen, not loaded yet
-    bool emulators_joined = false;       // an emulator joined with the registered titles
+    // Covers are read and decoded on a thread of their own: a frame only
+    // uploads what is ready.
+    library::PictureDecoder decoder(true);
+    bool emulators_joined = false; // an emulator joined with the registered titles
     // The library's generation full covers were matched for.
     int full_generation = warmed_generation;
     // The start screen stays until frames come steadily; early frames that
@@ -927,9 +931,9 @@ int main()
         if (auto wanted = shell.take_wanted_icons(); !wanted.empty())
             icon_queue.insert(icon_queue.begin(), wanted.begin(), wanted.end());
         if (!icon_queue.empty())
-            library::load_wanted_icons(titles, &icon_queue, renderer.batch(), 3);
-        // Sharp copies for what is shown large: one new one a frame.
-        library::load_sharp_icons(titles, shell.sharp_icons(), renderer.batch(), 1);
+            library::ask_wanted_icons(titles, &icon_queue, decoder);
+        // Sharp copies for what is shown large.
+        library::ask_sharp_icons(titles, shell.sharp_icons(), renderer.batch(), decoder);
         library::load_wide_icons(titles, shell.wide_icons(), titles.state_dir + "/wide",
                                  renderer.batch(), 2);
         // Full covers (back, spine, front) for the 3D cases: the player's
@@ -955,7 +959,9 @@ int main()
                 }
             }
         }
-        library::load_full_covers(titles, shell.full_covers(), renderer.batch(), 1);
+        library::ask_full_covers(titles, shell.full_covers(), renderer.batch(), decoder);
+        // What has been decoded since the last frame: a few uploads a frame.
+        library::upload_pictures(titles, decoder, renderer.batch(), 3);
         // Box art ORION downloaded: loaded as the scan's icons were (a
         // game's picture waits until it is wanted).
         if (auto icons = shell.take_new_icons(); !icons.empty())

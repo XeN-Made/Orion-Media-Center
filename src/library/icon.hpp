@@ -102,4 +102,17 @@ constexpr int kFullSize = 1600;
 int load_full_covers(Library &library, const std::vector<std::string> &ids, gfx::GlBatch &batch,
                      int budget);
 
+// The same three with the reading and decoding on a PictureDecoder's thread
+// (library/picture_decoder.hpp), so that no frame waits for a drive or a
+// decode: these ask for what is missing (and release what is no longer
+// wanted), upload_pictures makes textures of what has been decoded since,
+// at most budget a frame. An icon still being decoded stays in *ids.
+class PictureDecoder;
+void ask_wanted_icons(Library &library, std::vector<std::string> *ids, PictureDecoder &decoder);
+void ask_sharp_icons(Library &library, const std::vector<std::string> &ids, gfx::GlBatch &batch,
+                     PictureDecoder &decoder);
+void ask_full_covers(Library &library, const std::vector<std::string> &ids, gfx::GlBatch &batch,
+                     PictureDecoder &decoder);
+int upload_pictures(Library &library, PictureDecoder &decoder, gfx::GlBatch &batch, int budget);
+
 } // namespace hui::library
