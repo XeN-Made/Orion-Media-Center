@@ -124,6 +124,34 @@ std::string zip_files(const std::vector<std::pair<std::string, std::string>> &fi
     return out;
 }
 
+std::string unzip_first_head(std::string_view archive_start, std::size_t size)
+{
+    // The first file's own header opens the archive: 30 bytes, its name,
+    // its extra field, then its data.
+    if (archive_start.size() < 30 || u32(archive_start, 0) != 0x04034b50u)
+        return "";
+    const std::uint32_t method = u16(archive_start, 8);
+    const std::size_t data = 30u + u16(archive_start, 26) + u16(archive_start, 28);
+    if (data >= archive_start.size())
+        return "";
+    const std::string_view packed = archive_start.substr(data);
+    if (method == 0)
+        return std::string(packed.substr(0, size));
+    if (method != 8)
+        return "";
+    // Inflating into a buffer too small for the file stops with an error,
+    // and what was written by then is the file's beginning. Room to spare:
+    // a copy that would cross the buffer's end is not written at all.
+    std::string out(size + 4096, '\0');
+    const int written = stbi_zlib_decode_noheader_buffer(
+        out.data(), static_cast<int>(out.size()), packed.data(), static_cast<int>(packed.size()));
+    if (written >= 0 && static_cast<std::size_t>(written) < size)
+        out.resize(static_cast<std::size_t>(written));
+    else
+        out.resize(size);
+    return out;
+}
+
 bool unzip(std::string_view archive, const ZipVisitor &each, std::string *error)
 {
     // The end-of-directory record is in the last 64 KiB (plus its own 22).

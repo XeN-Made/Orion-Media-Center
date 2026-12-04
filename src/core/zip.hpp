@@ -25,6 +25,13 @@ namespace hui
 using ZipVisitor = std::function<bool(const std::string &name, std::string_view data)>;
 bool unzip(std::string_view archive, const ZipVisitor &each, std::string *error);
 
+// The first bytes of the first file in an archive, from the archive's own
+// beginning (its first few thousand bytes are enough): what a file's header
+// says, without reading or inflating the whole of it. Up to `size` bytes;
+// fewer, or none, when the beginning given does not hold them or the entry
+// is neither stored nor deflated. Meant for small sizes (a header).
+std::string unzip_first_head(std::string_view archive_start, std::size_t size);
+
 // A ZIP holding these files (name, contents), stored as they are: what a
 // browser saves and any unzip opens. Meant for a few megabytes of text.
 //

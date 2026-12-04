@@ -6,6 +6,7 @@
 
 #include "core/i18n.hpp"
 #include "core/save_file.hpp"
+#include "core/zip.hpp"
 #include "library/art_match.hpp"
 #include "library/json.hpp"
 
@@ -2134,8 +2135,9 @@ std::string read_handheld_code(const std::string &file)
 {
     const std::string ext = extension_of(file);
     const bool ds = ext == "nds";
+    const bool zipped = ext == "zip";
     const bool card = ext == "3ds" || ext == "cci";
-    if (!ds && !card && ext != "cxi")
+    if (!ds && !zipped && !card && ext != "cxi")
         return "";
     std::FILE *in = std::fopen(file.c_str(), "rb");
     if (in == nullptr)
@@ -2143,6 +2145,14 @@ std::string read_handheld_code(const std::string &file)
     std::string code;
     if (ds)
         code = read_at(in, 0x0c, 4);
+    else if (zipped)
+    {
+        // A DS game zipped by itself: its header is the start of the
+        // archive's first file, which the archive's first bytes hold.
+        const std::string head = unzip_first_head(read_at(in, 0, 64u << 10), 0x10);
+        if (head.size() == 0x10)
+            code = head.substr(0x0c, 4);
+    }
     else
     {
         // A card image's header (NCSD) says where its first part, the game,
@@ -2203,8 +2213,9 @@ std::string read_wiiu_id(const std::string &file)
 int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_dir,
                            const std::string &porpoise_dir, const std::string &cache_file)
 {
-    // Disc IDs read on an earlier start, by the disc's path; an empty ID is
-    // a file whose header said nothing, not read again either.
+    // Disc IDs read on an earlier start, by the disc's path; "-" is a file
+    // whose header said nothing, not read again either. An empty one is
+    // from before more kinds of file were read: it is read once more.
     std::unordered_map<std::string, std::string> disc_ids;
     std::string disc_cache;
     if (!cache_file.empty() && save::read_file(cache_file, &disc_cache, 4u << 20))
@@ -2263,7 +2274,7 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
             !rom.path.empty())
         {
             auto known = disc_ids.find(rom.path);
-            if (known == disc_ids.end())
+            if (known == disc_ids.end() || known->second.empty())
             {
                 std::string id;
                 if (nintendo)
@@ -2278,11 +2289,11 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
                     id = read_wiiu_id(rom.path);
                 else
                     id = read_ps1_serial(rom.path);
-                known = disc_ids.emplace(rom.path, std::move(id)).first;
+                known = disc_ids.insert_or_assign(rom.path, id.empty() ? "-" : id).first;
                 disc_ids_changed = true;
             }
             disc_ids_kept += rom.path + "\t" + known->second + "\n";
-            if (rom.serial.empty())
+            if (rom.serial.empty() && known->second != "-")
                 rom.serial = known->second;
         }
         if (!rom.is_rom() || !rom.icon.empty())
@@ -2300,7 +2311,8 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
         else if (rom.system == kGameCube || rom.system == kWii)
         {
             const auto known = disc_ids.find(rom.path);
-            if (porpoise_covers && known != disc_ids.end() && !known->second.empty())
+            if (porpoise_covers && known != disc_ids.end() && !known->second.empty() &&
+                known->second != "-")
                 candidates.push_back(porpoise_dir + "/covers/" + known->second + ".png");
         }
         for (const std::string &candidate : candidates)

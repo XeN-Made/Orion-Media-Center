@@ -7,6 +7,8 @@
 // core takes. Starfall Racer has RetroArch box art, Moon Garden an ES-DE
 // cover, Comet Post none.
 
+#include "core/save_file.hpp"
+#include "core/zip.hpp"
 #include "library/emulators.hpp"
 #include "library/library.hpp"
 
@@ -978,14 +980,32 @@ TEST(Emulators, ReadsAHandheldGamesCode)
     write_file(root / "noise.nds", std::string(0x200, 'x'));
     write_file(root / "noise.3ds", std::string(0x4200, 'x'));
     write_file(root / "short.nds", "QUIET");
-    write_file(root / "Quiet Bay.zip", ds);
+    // Zipped by itself, stored and deflated (the start of a real deflate
+    // stream of such a header: enough for its first bytes).
+    write_file(root / "Quiet Bay.zip", hui::zip_files({{"Quiet Bay.nds", ds}}));
+    const unsigned char deflated[] = {0x0b, 0x0c, 0xf5, 0x74, 0x0d, 0x51, 0x70, 0x72, 0x8c, 0x64,
+                                      0x60, 0x60, 0x70, 0x0c, 0x74, 0x72, 0x65, 0x40, 0x03, 0x0f,
+                                      0x9e, 0xbf, 0xfb, 0xca, 0xc8, 0xc1, 0x2f, 0x26, 0xab, 0xa2,
+                                      0x6d, 0x64, 0xe9, 0xe0, 0xee, 0x17, 0x1a, 0x93, 0x9c, 0x55,
+                                      0x58, 0x51, 0xdf, 0xd6, 0x3b, 0x65, 0xf6, 0xa2};
+    std::string packed("PK\x03\x04", 4);
+    packed += std::string(4, '\0');
+    packed += std::string("\x08\0", 2); // deflated
+    packed += std::string(16, '\0');
+    packed += std::string("\x05\0\0\0", 4); // its name's length, no extra field
+    packed += "a.nds";
+    packed.append(reinterpret_cast<const char *>(deflated), sizeof(deflated));
+    write_file(root / "Packed.zip", packed);
+    write_file(root / "noise.zip", std::string(0x200, 'x'));
     EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.nds").string()), "AQBE");
     EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.3ds").string()), "BQBP");
     EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.cxi").string()), "BQBP");
     EXPECT_EQ(library::read_handheld_code((root / "noise.nds").string()), "");
     EXPECT_EQ(library::read_handheld_code((root / "noise.3ds").string()), "");
     EXPECT_EQ(library::read_handheld_code((root / "short.nds").string()), "");
-    EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.zip").string()), "");
+    EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.zip").string()), "AQBE");
+    EXPECT_EQ(library::read_handheld_code((root / "Packed.zip").string()), "AQBE");
+    EXPECT_EQ(library::read_handheld_code((root / "noise.zip").string()), "");
     EXPECT_EQ(library::read_handheld_code((root / "missing.nds").string()), "");
 
     // The scan gives a DS game its code, box art or not; one its emulator
@@ -1001,6 +1021,23 @@ TEST(Emulators, ReadsAHandheldGamesCode)
                                     (root / "disc-ids.tsv").string());
     EXPECT_EQ(roms[0].serial, "AQBE");
     EXPECT_EQ(roms[1].serial, "CQBJ");
+    // A file an earlier version read nothing from (an empty ID kept) is
+    // read once more; one that says nothing is then marked and left alone.
+    std::vector<library::Title> again(2);
+    again[0].system = "Nintendo - Nintendo DS";
+    again[0].rom = again[0].path = (root / "Packed.zip").string();
+    again[1].system = "Nintendo - Nintendo DS";
+    again[1].rom = again[1].path = (root / "noise.zip").string();
+    const std::string kept = (root / "old-ids.tsv").string();
+    write_file(kept, again[0].path + "\t\n" + again[1].path + "\t\n");
+    library::attach_emulator_covers(again, (root / "PCSX2").string(), (root / "porpoise").string(),
+                                    kept);
+    EXPECT_EQ(again[0].serial, "AQBE");
+    EXPECT_EQ(again[1].serial, "");
+    std::string list;
+    ASSERT_TRUE(hui::save::read_file(kept, &list, 1u << 16));
+    EXPECT_NE(list.find("Packed.zip\tAQBE\n"), std::string::npos);
+    EXPECT_NE(list.find("noise.zip\t-\n"), std::string::npos);
     fs::remove_all(root);
 }
 

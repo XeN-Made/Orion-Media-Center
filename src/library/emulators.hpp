@@ -230,9 +230,10 @@ std::string read_ps1_serial(const std::string &file);
 // "SCUS-94163". Empty when the text has none.
 std::string ps1_serial_in(std::string_view text);
 // A DS or 3DS game's four-character code ("AQBE"), read from its file: a
-// .nds keeps it in its header; a 3DS card image (.3ds, .cci) or program
-// (.cxi) in its product code ("CTR-P-AQBE"). Empty for anything else (a
-// .zip, a .cia) and for a file that says none.
+// .nds keeps it in its header, and so does one in a .zip (its first file);
+// a 3DS card image (.3ds, .cci) or program (.cxi) in its product code
+// ("CTR-P-AQBE"). Empty for anything else (a .cia, a .7z) and for a file
+// that says none.
 std::string read_handheld_code(const std::string &file);
 // A Wii U game's ID ("AQBE01": its code and its publisher's), read from the
 // meta/meta.xml beside the code folder its .rpx is in. Empty for anything
