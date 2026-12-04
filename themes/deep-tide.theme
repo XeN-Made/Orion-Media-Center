@@ -1,0 +1,34 @@
+# Deep Tide: another background and ORION's own pieces drawn another way:
+# ribbons instead of stars, tabs as pills, frosted bars at the bottom.
+
+name        = Deep Tide
+author      = ORION
+description = Slow teal ribbons, pill tabs and frosted bars
+family      = Galaxy glass
+extends     = orion
+dark        = true
+
+[page]
+background = waves
+colors     = #011417 #02262b #0f6f78 #2bb3a3   # base, base, ribbons, ribbons
+color      = #011417
+text       = #eafffb
+text_muted = #c4ece6c7
+
+[palette]
+surface    = #06282c73
+primary    = #7fe7d6
+on_primary = #03302b
+accent     = #b6f36a
+focus      = #eafffb
+
+[shape]
+radius_card = 18
+
+[orion]
+clouds        = 0
+cover_corners = 14
+tabs          = pills    # a frosted track with a plate behind the active tab
+focus_ring    = theme    # the palette's focus colour, not the drifting aurora
+plates        = glass
+cover_rim     = true

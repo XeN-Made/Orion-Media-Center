@@ -45,6 +45,7 @@
 #include "orion/sizes.hpp"
 #include "orion/setup_panel.hpp"
 #include "orion/storage.hpp"
+#include "orion/theme_browser.hpp"
 #include "orion/theme_file.hpp"
 #include "orion/console_share.hpp"
 #include "orion/drives.hpp"
@@ -71,6 +72,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <atomic>
@@ -412,6 +414,14 @@ constexpr app::TourStep kTour[] = {
     {0.9f, 0, Direction::none, "settings-appearance-live"},
     {0.2f, 0, Direction::left},
     {0.2f, 0, Direction::left},
+    // The themes players shared: two rows down, its page, and back.
+    {0.2f, 0, Direction::down},
+    {0.2f, 0, Direction::down},
+    {0.2f, action_bit(Action::confirm)},
+    {0.9f, 0, Direction::none, "settings-themes"},
+    {0.2f, action_bit(Action::back)},
+    {0.2f, 0, Direction::up},
+    {0.2f, 0, Direction::up},
     {0.2f, action_bit(Action::back)},
     {0.3f, action_bit(Action::jump_next)},
     {0.2f, 0, Direction::right},
@@ -820,6 +830,8 @@ class Library final : public app::Concept
             use_language();
         }
         settings_.set_themes(themes_);
+        if (const char *feed = sys::on_console() ? nullptr : std::getenv("HUI_THEME_FEED"))
+            catalogue_.set_source(feed);
         settings_.set_state_dir(state);
         art_folder_was_ = orion::art_folder(prefs_, state);
         settings_.set_emulator(context_.library.emulator);
@@ -1202,6 +1214,7 @@ class Library final : public app::Concept
         header_refusal_.update(dt);
         update_status(dt);
         update_updates();
+        update_shared_themes();
         update_installer();
         if (update_waiting_ && !dialog_.is_open() && !menu_.is_open() && !settings_.is_open() &&
             !setup_.is_open() && typing_ == Typing::none && launch_pending_ <= 0.0f)
@@ -3677,6 +3690,22 @@ class Library final : public app::Concept
         case orion::SettingsPanel::Change::save_theme:
             start_typing(Typing::theme_name, "");
             feedback.play(audio::Cue::modal_open);
+            break;
+        case orion::SettingsPanel::Change::browse_themes:
+            // The list of an earlier look stays up while GitHub is asked anew.
+            catalogue_.list();
+            settings_.set_shared_themes(catalogue_.themes(), tr("Looking for themes…"));
+            settings_.refresh(look_, prefs_);
+            feedback.play(audio::Cue::select);
+            break;
+        case orion::SettingsPanel::Change::get_theme:
+            if (catalogue_.fetch(settings_.shared_theme()))
+            {
+                show_note(true, tr("Getting the theme…"));
+                feedback.play(audio::Cue::select);
+            }
+            else
+                feedback.play(audio::Cue::error); // another one is still on its way
             break;
         case orion::SettingsPanel::Change::rename_tab:
         {
@@ -7554,6 +7583,51 @@ class Library final : public app::Concept
         settings_.refresh(look_, prefs_);
     }
 
+    // The theme browser's answers (Settings, Appearance, Browse themes): the
+    // list goes to its page; a theme that arrived is checked, kept beside the
+    // player's own and worn at once, so the preview beside the panel shows it.
+    void update_shared_themes()
+    {
+        if (!catalogue_.take_finished())
+            return;
+        switch (catalogue_.state())
+        {
+        case orion::ThemeCatalogue::State::listed:
+            settings_.set_shared_themes(catalogue_.themes(), tr("No themes are shared yet"));
+            break;
+        case orion::ThemeCatalogue::State::fetched:
+        {
+            std::string id;
+            std::string error;
+            const orion::ThemeFile *file =
+                themes_.install_user_theme(catalogue_.file(), catalogue_.text(), &id, &error)
+                    ? themes_.find(id)
+                    : nullptr;
+            if (file != nullptr)
+            {
+                look_ = orion::look_of(*file);
+                orion::save_look(context_.library.state_dir, look_);
+                restyle();
+                show_note(true, trf("Now wearing “{0}”", {file->name}));
+            }
+            else
+                show_note(false, trf("Could not use that theme: {0}", {error}));
+            break;
+        }
+        case orion::ThemeCatalogue::State::failed:
+            if (catalogue_.file().empty())
+                settings_.set_shared_themes(
+                    catalogue_.themes(), trf("Could not reach GitHub: {0}", {catalogue_.error()}));
+            else
+                show_note(false, trf("Could not get the theme: {0}", {catalogue_.error()}));
+            break;
+        default:
+            break;
+        }
+        if (settings_.is_open())
+            settings_.refresh(look_, prefs_);
+    }
+
     void update_updates()
     {
         if (!update_asked_ && prefs_.check_updates && age_ > 4.0f)
@@ -11395,6 +11469,20 @@ class Library final : public app::Concept
     // A check whose request never returns cannot be stopped, only left
     // behind: Check now starts a new one (check_for_updates).
     std::unique_ptr<orion::UpdateCheck> updates_ = new_update_check();
+    // The shared themes. A source that is a folder (the PC preview's
+    // HUI_THEME_FEED) is read from the disk.
+    orion::ThemeCatalogue catalogue_{
+        [](const std::string &url, std::size_t limit, std::string *body, std::string *error)
+        {
+            if (!url.empty() && url.front() == '/')
+            {
+                if (save::read_file(url, body, limit))
+                    return true;
+                *error = "cannot read " + url;
+                return false;
+            }
+            return sys::http_get(url, limit, body, error);
+        }};
     bool data_missing_ = false;          // no /data in ORION's sandbox (ShadowMountPlus)
     bool console_share_checked_ = false; // the sharing payload sent at start, if it was on
     bool console_share_waiting_ = false; // switched on: the password is being asked for

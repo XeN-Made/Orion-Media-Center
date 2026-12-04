@@ -744,4 +744,70 @@ bool ThemeLibrary::save_user_theme(ThemeFile file, std::string *error)
     return true;
 }
 
+bool theme_file_name_ok(std::string_view file_name)
+{
+    constexpr std::string_view kEnding = ".theme";
+    if (file_name.size() <= kEnding.size() || file_name.size() > 40 + kEnding.size() ||
+        file_name.substr(file_name.size() - kEnding.size()) != kEnding)
+        return false;
+    const std::string_view stem = file_name.substr(0, file_name.size() - kEnding.size());
+    return std::all_of(stem.begin(), stem.end(), [](char c)
+                       { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; });
+}
+
+bool ThemeLibrary::install_user_theme(std::string_view file_name, std::string_view text,
+                                      std::string *id, std::string *error)
+{
+    const auto fail = [&](std::string why)
+    {
+        if (error != nullptr)
+            *error = std::move(why);
+        return false;
+    };
+    if (!theme_file_name_ok(file_name))
+        return fail("its file name is not a theme's");
+    if (text.size() > kMaxThemeFile)
+        return fail("it is over 256 KiB");
+    const std::string stem(file_name.substr(0, file_name.size() - 6));
+    std::string converted;
+    std::string why;
+    ThemeFile file;
+    const ThemeResolver resolve = [this](std::string_view base) { return find(base); };
+    if (!theme_text_to_json(text, &converted, &why) ||
+        !parse_theme(converted, resolve, &file, &why))
+        return fail(why);
+    // The file's name is the id: one theme a file, and no file can stand in
+    // for another theme.
+    if (file.id != stem)
+        return fail("its id is \"" + file.id + "\", not its file's name");
+    const std::string path = user_dir_ + "/" + std::string(file_name);
+    const ThemeFile *existing = find(file.id);
+    if (existing != nullptr && !existing->user)
+        return fail("\"" + file.id + "\" is a built-in theme's id");
+    if (existing != nullptr && existing->path != path)
+        return fail("a theme of yours is already called \"" + file.id + "\"");
+    if (existing == nullptr && themes_.size() >= kMaxThemes)
+        return fail("ORION keeps at most 128 themes");
+    if (user_dir_.empty() || !save::ensure_directory(user_dir_))
+        return fail("cannot create " + user_dir_);
+    const std::string written = save::write_atomic(path, std::string(text));
+    if (!written.empty())
+        return fail(written);
+    file.path = path;
+    file.user = true;
+    if (id != nullptr)
+        *id = file.id;
+    for (auto &slot : themes_)
+    {
+        if (slot->id == file.id)
+        {
+            *slot = std::move(file);
+            slot->bind();
+            return true;
+        }
+    }
+    add(std::make_unique<ThemeFile>(std::move(file)));
+    return true;
+}
+
 } // namespace hui::orion

@@ -1,0 +1,59 @@
+# Morning Paper: a light theme. "dark = false" turns the controller glyphs
+# dark, and every text colour is chosen against a pale page.
+
+name        = Morning Paper
+author      = ORION
+description = Warm paper, ink text and soft shadows: a light theme
+family      = Paper
+extends     = orion
+dark        = false
+
+[page]
+background = paper
+colors     = #f3ead8 #eadfc8 #fff8ea #fff8ea   # paper, paper, light
+color      = #f3ead8
+text       = #2a2218
+text_muted = #2a2218b3
+
+[palette]
+surface      = #fffaf0
+surface_high = #e6dcc6
+text         = #2a2218
+text_muted   = #6b5f4c
+primary      = #b5432e
+on_primary   = #fff8ea
+secondary    = #e6dcc6
+on_secondary = #2a2218
+accent       = #1f6f6a
+outline      = #2a221833
+focus        = #b5432e
+shadow       = #4a3a2040
+light        = #ffffff
+
+[shape]
+style         = soft
+corner        = round
+radius        = 10
+radius_card   = 14
+border        = 1
+shadow_offset = 6
+shadow_blur   = 18
+focus_width   = 3
+focus_gap     = 3
+
+[type]
+heading = display
+label   = semibold
+
+[motion]
+sounds = paper
+
+[orion]
+clouds        = 0
+motion        = false
+cover_corners = 8
+tabs          = plain
+focus_ring    = theme
+plates        = none
+badges        = true
+cover_rim     = false

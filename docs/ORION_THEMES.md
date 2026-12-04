@@ -26,6 +26,20 @@ A theme can be written two ways, with the same keys:
 A file ORION cannot use is skipped, never fatal; the reason is written to
 `/data/orion/themes.txt` (for a `.theme`, with the line it could not read).
 
+## Themes players shared
+
+Settings, Appearance, **Browse themes** lists the themes in the repository's
+[themes](../themes/) folder, with who made each one. Choosing one fetches its
+file (a few kilobytes of text), checks it as any theme file is checked, keeps
+it in `/data/orion/themes/` and wears it at once, so the library beside the
+panel shows it. It is then one of yours: it stays without a network, and
+*Theme for every tab* lists it.
+
+The list comes from GitHub each time the page opens, so a theme added there
+shows up on every console without an update of ORION. To add yours, open a
+pull request with your `.theme` file: [themes/README.md](../themes/README.md)
+has the few rules, and four themes to copy from.
+
 ## A theme for one tab
 
 Every tab can wear a theme of its own. Open Settings on that tab and the

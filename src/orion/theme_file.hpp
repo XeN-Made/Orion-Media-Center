@@ -110,6 +110,9 @@ std::string write_theme(const ThemeFile &file);
 ThemeFile from_kit(const ui::Theme &theme);
 // "Nebula Noir!" -> "nebula-noir"; empty when nothing usable is left.
 std::string theme_id_from_name(std::string_view name);
+// Whether a shared theme may be called this: 1-40 lowercase letters, digits
+// and '-', then ".theme". Nothing that could name another folder.
+bool theme_file_name_ok(std::string_view file_name);
 
 // Every theme ORION can wear, in the order Settings lists them: the app's
 // own files first (ORION leading), then the player's.
@@ -141,6 +144,14 @@ class ThemeLibrary
     // Writes the theme to user_dir/<id>.json and adds it (or replaces the
     // player's theme of that id). False, with *error, when it cannot.
     bool save_user_theme(ThemeFile file, std::string *error);
+    // A shared theme, fetched (orion/theme_browser.hpp): `text` is checked as
+    // a .theme whose id is the file's name without ".theme", written to
+    // user_dir/<file_name> as it came and added (or put in place of the copy
+    // fetched before). *id says which it is. False, with *error, for text
+    // that is not a usable theme, an id a built-in theme or another file of
+    // the player's has, or a folder that cannot be written.
+    bool install_user_theme(std::string_view file_name, std::string_view text, std::string *id,
+                            std::string *error);
 
   private:
     void add(std::unique_ptr<ThemeFile> file);

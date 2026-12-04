@@ -1,0 +1,22 @@
+# Ember Dusk: the smallest kind of theme. It starts from ORION's own look
+# and changes only its colours: the sky, the glass and the accents.
+
+name        = Ember Dusk
+author      = ORION
+description = ORION's glass under a red and amber sky
+family      = Galaxy glass
+extends     = orion
+dark        = true
+
+[page]
+background = galaxy
+colors     = #050102 #120406 #6a1f1a #7a4a12   # space, space, nebula, far nebula
+color      = #0a0304
+text       = #fff3ea
+text_muted = #f0d4c4c7
+
+[palette]
+surface    = #24100d66
+primary    = #ffb38a
+on_primary = #331006
+accent     = #ffcf6b

@@ -277,6 +277,11 @@ navigation with a controller in hand.
 **A theme**: a function in `src/ui/theme.cpp` added to `themes()`; see
 [docs/THEMES.md](docs/THEMES.md). Check contrast and the focus ring.
 
+**A shared ORION theme** (what Settings, Appearance, Browse themes lists): a
+`.theme` file in `themes/`, named after its theme, then
+`python3 tools/gen-theme-index.py`; [themes/README.md](themes/README.md) has
+the rules. Preview the browser on a PC with `HUI_THEME_FEED=$PWD/themes/`.
+
 **A design**: [docs/BUILDING_A_DESIGN.md](docs/BUILDING_A_DESIGN.md).
 
 ## Console work

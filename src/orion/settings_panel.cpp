@@ -77,6 +77,9 @@ enum : int
     kRim,
     kRestore,
     kSaveTheme,
+    kBrowseThemes,
+    kThemesAgain,
+    kThemesShare,
     kOwnBackground,
     kClearBackground,
     kPictureEffect,
@@ -172,6 +175,7 @@ enum : int
     kDriveRow = 90000,     // + the drive's index in drives_
     kLabelRow = 100000,    // + the label's index in label_rows_
     kShareRow = 110000,    // + the drive's index in shares_
+    kSharedRow = 120000,   // + the shared theme's index in shared_
 };
 static_assert(kPlainEnd < kTabRow, "a plain row id would answer for a tab's row");
 
@@ -511,6 +515,7 @@ void SettingsPanel::show(Section section, const Look &look, const LibraryPrefs &
     page_.clear();
     label_page_.clear();
     share_page_.clear();
+    themes_page_ = false;
     emulator_page_.clear();
     folder_page_ = -1;
     browsing_ = false;
@@ -1526,8 +1531,35 @@ std::vector<std::string> SettingsPanel::theme_names() const
     return names;
 }
 
+void SettingsPanel::build_shared_themes(const Look &look)
+{
+    form_.add_header(tr("Appearance") + "  ·  " + tr("Themes players shared"));
+    // With no list: looking, or why it could not, under the row that asks anew.
+    if (shared_.empty())
+        form_.add_action(kThemesAgain, tr("Look again")).description = shared_status_;
+    for (std::size_t i = 0; i < shared_.size(); ++i)
+    {
+        const SharedTheme &theme = shared_[i];
+        // Its id is its file's name: that is how one fetched before is known.
+        const std::string id = theme.file.substr(0, theme.file.size() - 6);
+        const ThemeFile *mine = themes_ != nullptr ? themes_->find(id) : nullptr;
+        ui::FormRow &row = form_.add_action(kSharedRow + static_cast<int>(i), theme.name);
+        row.text = look.base == id                 ? tr("In use")
+                   : mine != nullptr && mine->user ? tr("On this console")
+                   : theme.author.empty()          ? std::string()
+                                                   : trf("by {0}", {theme.author});
+        row.description = theme.description;
+    }
+    form_.add_value(kThemesShare, tr("Share yours"), tr("On GitHub")).description = kThemesPage;
+}
+
 void SettingsPanel::build_appearance(const Look &look, const LibraryPrefs &prefs)
 {
+    if (themes_page_)
+    {
+        build_shared_themes(look);
+        return;
+    }
     form_.add_header(tr("Appearance"));
     std::vector<std::string> style_names = theme_names();
     int base = 0;
@@ -1558,6 +1590,9 @@ void SettingsPanel::build_appearance(const Look &look, const LibraryPrefs &prefs
     }
     form_.add_choice(kBase, tr("Theme for every tab"), std::move(style_names), base).description =
         tr("Built in, or a theme file of yours; everything below adjusts it");
+    ui::FormRow &browse = form_.add_action(kBrowseThemes, tr("Browse themes…"));
+    browse.chevron = true;
+    browse.description = tr("Themes players made and shared, fetched from ORION's GitHub");
     std::vector<std::string> background_names;
     int background = 0;
     for (std::size_t i = 0; i < backgrounds().size(); ++i)
@@ -1755,6 +1790,13 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
                     form_.focus_row(kEmulatorRow + static_cast<int>(i));
             }
         }
+        else if (themes_page_)
+        {
+            themes_page_ = false;
+            build(*look, *prefs);
+            layout();
+            form_.focus_row(kBrowseThemes);
+        }
         else if (!share_page_.empty())
         {
             const std::string was = share_page_;
@@ -1802,6 +1844,22 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
     {
         if (id == kSaveTheme)
             return Change::save_theme;
+        if (id == kBrowseThemes)
+        {
+            themes_page_ = true;
+            build(*look, *prefs);
+            layout();
+            form_.set_focus(0);
+            form_.enter();
+            return Change::browse_themes;
+        }
+        if (id == kThemesAgain)
+            return Change::browse_themes;
+        if (themes_page_ && id >= kSharedRow && id - kSharedRow < static_cast<int>(shared_.size()))
+        {
+            shared_file_ = shared_[static_cast<std::size_t>(id - kSharedRow)].file;
+            return Change::get_theme;
+        }
         if (id == kOwnBackground)
             return Change::choose_background;
         if (id == kClearBackground)

@@ -14,6 +14,7 @@
 #include "orion/drives.hpp"
 #include "orion/prefs.hpp"
 #include "orion/shares.hpp"
+#include "orion/theme_browser.hpp"
 #include "ui/components/form.hpp"
 #include "ui/components/sheet.hpp"
 #include "ui/components/sidenav.hpp"
@@ -128,6 +129,9 @@ class SettingsPanel
         type_console_user,     // "User name" under it: the screen asks for one
         type_console_password, // "Password" under it: the screen asks for one
         new_label,             // "New label": the screen asks for its text
+        browse_themes,         // "Browse themes" (or "Look again" on its page): the screen asks
+                               // GitHub for the list
+        get_theme,             // a shared theme was chosen: shared_theme() says which file
         rename_label,          // "Text" on a label's page: label_id() says which
     };
 
@@ -218,6 +222,19 @@ class SettingsPanel
     }
     // What the box art row says under itself: the last run, or this one.
     void set_art_status(std::string status);
+    // The themes players shared (orion/theme_browser.hpp), for the page
+    // "Browse themes" opens, and what to say while there are none: looking,
+    // or why it could not.
+    void set_shared_themes(std::vector<SharedTheme> themes, std::string status)
+    {
+        shared_ = std::move(themes);
+        shared_status_ = std::move(status);
+    }
+    // The shared theme that was chosen: its file's name.
+    const std::string &shared_theme() const
+    {
+        return shared_file_;
+    }
     // Whether the player has given a SteamGridDB key (orion/steamgriddb.hpp).
     void set_grid_key(bool given)
     {
@@ -408,6 +425,7 @@ class SettingsPanel
     void build_folder_page(const LibraryPrefs &prefs);
     Change edit_folder_page(int id, LibraryPrefs *prefs);
     void build_appearance(const Look &look, const LibraryPrefs &prefs);
+    void build_shared_themes(const Look &look);
     void build_nav();
     void layout();
     void show(Section section, const Look &look, const LibraryPrefs &prefs);
@@ -440,7 +458,11 @@ class SettingsPanel
     std::string tab_id_;
     std::vector<Share> shares_;
     std::string share_status_;
-    std::string share_page_; // the drive whose page is open; empty: the list
+    std::string share_page_;   // the drive whose page is open; empty: the list
+    bool themes_page_ = false; // Appearance shows the shared themes
+    std::vector<SharedTheme> shared_;
+    std::string shared_status_;
+    std::string shared_file_;
     ConsoleShare console_share_;
     std::string console_share_problem_;
     std::string console_address_;

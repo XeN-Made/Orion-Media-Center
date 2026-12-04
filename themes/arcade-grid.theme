@@ -1,0 +1,55 @@
+# Arcade Grid: a theme that changes the shapes and the type as well as the
+# colours: glowing outlines, square corners, a monospaced heading, capitals.
+
+name        = Arcade Grid
+author      = ORION
+description = A neon floor, glowing outlines and capitals
+family      = Neon
+extends     = orion
+dark        = true
+
+[page]
+background = synthwave
+colors     = #0a0220 #2a0a4a #ff3fb4 #ffc24a   # sky, horizon, lines, sun
+color      = #0a0220
+text       = #fdeaff
+text_muted = #e3c4f0c7
+
+[palette]
+surface      = #1a0838cc
+surface_high = #ffffff1f
+text         = #fdeaff
+text_muted   = #ffffffad
+primary      = #ff3fb4
+on_primary   = #1a0220
+accent       = #4af0ff
+outline      = #ff3fb499
+focus        = #4af0ff
+light        = #ff3fb466
+
+[shape]
+style       = glow
+corner      = chamfer
+radius      = 8
+radius_card = 10
+border      = 2
+focus_width = 3
+focus_gap   = 4
+
+[type]
+heading  = mono
+label    = semibold
+caps     = true
+tracking = 1
+
+[motion]
+omega   = 22      # quicker than ORION
+damping = 0.8     # with a little bounce
+
+[orion]
+clouds        = 0
+cover_corners = 6
+tabs          = plain
+focus_ring    = theme
+plates        = glass
+cover_rim     = true
