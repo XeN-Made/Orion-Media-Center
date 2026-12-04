@@ -2010,8 +2010,27 @@ Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<Game
 }
 
 int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_dir,
-                           const std::string &porpoise_dir)
+                           const std::string &porpoise_dir, const std::string &cache_file)
 {
+    // Disc IDs read on an earlier start, by the disc's path; an empty ID is
+    // a file whose header said nothing, not read again either.
+    std::unordered_map<std::string, std::string> disc_ids;
+    std::string disc_cache;
+    if (!cache_file.empty() && save::read_file(cache_file, &disc_cache, 4u << 20))
+    {
+        for (const std::string &line : split(disc_cache, '\n', false))
+        {
+            const std::size_t tab = line.find('\t');
+            if (tab != std::string::npos)
+                disc_ids[line.substr(0, tab)] = line.substr(tab + 1);
+        }
+    }
+    bool disc_ids_changed = false;
+    std::string disc_ids_kept;
+    // With no covers of Porpoise's there is nothing a disc's ID would find.
+    struct stat covers = {};
+    const bool porpoise_covers =
+        ::stat((porpoise_dir + "/covers").c_str(), &covers) == 0 && S_ISDIR(covers.st_mode);
     const auto is_file = [](const std::string &file)
     {
         struct stat info = {};
@@ -2053,9 +2072,19 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
         }
         else if (rom.system == kGameCube || rom.system == kWii)
         {
-            Disc disc;
-            if (read_nintendo_disc(read_head(rom.path), &disc) && !disc.id.empty())
-                candidates.push_back(porpoise_dir + "/covers/" + disc.id + ".png");
+            if (!porpoise_covers)
+                continue;
+            auto known = disc_ids.find(rom.path);
+            if (known == disc_ids.end())
+            {
+                Disc disc;
+                read_nintendo_disc(read_head(rom.path), &disc);
+                known = disc_ids.emplace(rom.path, disc.id).first;
+                disc_ids_changed = true;
+            }
+            disc_ids_kept += rom.path + "\t" + known->second + "\n";
+            if (!known->second.empty())
+                candidates.push_back(porpoise_dir + "/covers/" + known->second + ".png");
         }
         for (const std::string &candidate : candidates)
         {
@@ -2067,6 +2096,9 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
             }
         }
     }
+    // Only the discs still there are kept, so the file does not grow.
+    if (!cache_file.empty() && disc_ids_changed)
+        save::write_atomic(cache_file, disc_ids_kept);
     return found;
 }
 
@@ -2335,7 +2367,9 @@ int add_emulator_games(Library &library, const std::vector<GameFolder> &folders,
                                                { return rom.launcher == app.title_id; }));
     }
     // The emulators' own covers first: high quality, and nothing to download.
-    attach_emulator_covers(roms, "/data/PCSX2", "/data/porpoise");
+    at("best versions kept");
+    attach_emulator_covers(roms, "/data/PCSX2", "/data/porpoise",
+                           art_dir.empty() ? std::string() : art_dir + "/disc-ids.tsv");
     at("emulator covers");
     const EmulatorApp *retroarch = library.emulator.app("retroarch");
     attach_rom_art(roms, retroarch != nullptr ? retroarch->root : std::string(), art_dir);

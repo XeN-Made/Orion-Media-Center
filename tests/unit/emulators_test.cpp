@@ -851,6 +851,18 @@ TEST(Emulators, UsesTheCoversTheEmulatorsDownloaded)
     EXPECT_EQ(roms[0].icon, (root / "PCSX2/covers/SLUS-21678.jpg").string());
     EXPECT_EQ(roms[1].icon, (root / "porpoise/covers/GQBP01.png").string());
     EXPECT_EQ(roms[2].icon, "/kept.png");
+    // With a cache a disc's header is read once: the ID is still known when
+    // the disc can no longer be read.
+    const std::string cache = (root / "disc-ids.tsv").string();
+    roms[1].icon.clear();
+    library::attach_emulator_covers(roms, (root / "PCSX2").string(), (root / "porpoise").string(),
+                                    cache);
+    EXPECT_TRUE(fs::exists(cache));
+    fs::remove(cube);
+    roms[1].icon.clear();
+    library::attach_emulator_covers(roms, (root / "PCSX2").string(), (root / "porpoise").string(),
+                                    cache);
+    EXPECT_EQ(roms[1].icon, (root / "porpoise/covers/GQBP01.png").string());
     fs::remove_all(root);
 }
 

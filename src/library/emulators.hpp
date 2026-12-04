@@ -90,8 +90,11 @@ Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<Game
 // of the games it has seen (<pcsx2_dir>/chd-serials.txt: path, size, time,
 // serial), and Porpoise's <porpoise_dir>/covers/<disc ID>.png for GameCube
 // and Wii discs, the ID from the disc itself. Returns how many games got one.
+// cache_file (empty: none) keeps each GameCube and Wii disc's ID by its
+// path, so that a start reads a disc's header once, not every time: on a
+// USB drive each read is tens of milliseconds, seconds for a shelf of them.
 int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_dir,
-                           const std::string &porpoise_dir);
+                           const std::string &porpoise_dir, const std::string &cache_file = "");
 
 // The library's emulators and their games, (re)made: games found by an
 // earlier scan leave library.titles, scan_emulators runs over the rest, box
