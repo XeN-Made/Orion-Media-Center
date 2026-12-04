@@ -1,30 +1,20 @@
-# 01.107.000
+# 01.200.000
 ## New
-Network drives | Settings, Network drives: games on a Windows shared folder or a NAS (SMB) show on their systems' tabs and copy to the console the first time you play them.
-Install PS5 games | From a network drive: a game's folder, a .ffpkg or .exfat image, or a ZIP, 7z or RAR archive (in parts too), unpacked as it comes off the network, to the drive you choose.
-Background picture | Settings, Appearance (or the setup's Look step): a picture of your own behind the library in place of the sky, from a USB drive or your screenshots saved as JPG or PNG.
-Weather over your picture | Settings, Appearance (or the setup's Look step), Effect over your picture: snow, rain or fireflies drift over your own background.
-Moving backgrounds | A GIF or WebP that moves can be your background and plays over and over; long or large ones are shown smaller to fit the console's memory.
-PS4 and PS5 packages | Settings, Network drives, a drive, Install from this drive: .pkg games, add-ons and updates show whether they are installed and go to the console's installer straight from the drive.
-Deutsch | ORION in German: Settings, Library, Language, or a console set to German.
-A fuller setup | Ready-made labels (CO-OP, RPG, RACING...) and your own, every tab shown or hidden with the systems under Emulators, and each game's tab and label (Square). R1 goes on to the next step from anywhere. Settings, System, Run setup again opens it any time.
-Default tab label | Settings, Tabs, a tab, Default label: its titles wear it unless you gave one a label of its own.
-Any label on any title | Options, Label: ORION's GAME, PS4, HOMEBREW and MEDIA labels as well as yours.
-This console on a PC | Settings, Network drives, Share this console's drives: on a PC, \\<console> in File Explorer opens its storage and USB drives, to copy games and files both ways.
-Sub-tabs | Settings, Tabs, a tab, Inside: it moves under another tab, where L2 and R2 step through them.
-Several at once | Options, Select several: tick titles with Cross, then Options moves them all to a tab.
-Your own order | Options, Move within this tab: the direction buttons carry a title, and the tab keeps your Custom order.
-Sizes | The console's free space at the top of the Library, each title's size under the covers, and sorting by Largest or Smallest first.
-Delete installed apps | Options, Remove: installed games and apps go through the console's own uninstall, and ELF programs can be deleted.
-Wii and Xbox 360 downloads | Porpoise lists .wad games, and PS5X360 lists Games on Demand and Arcade games.
-Labels set the kind | Labelling a title GAME makes it a game (its shelf, its Details); HOMEBREW makes it homebrew.
+3D cases | Cases view stands each game in its system's own case at its real size: Blu-ray cases for PS5 and PS4, the red Switch case, the short DS case, DVD cases, jewel cases and cardboard boxes. The ones beside the focus turn toward the middle and show their spines. Settings, Library, 3D cases off shows them flat.
+Backs and spines | Games with a full cover (front, spine and back in one picture) wear it all round their case: GameCube, Wii, Wii U, Switch and DS covers come with their box art, and Xbox 360 sleeves whole.
+Turn a case round | Cases view, Down: the case in focus turns round to show its back. Circle or Down again turns it back.
+Your own case scans | A scan of a whole cover (back, spine and front side by side) in /data/orion/case-scans, named after the game or its title ID, wraps round its case.
+Christmas look | From December 1 to January 6 snow falls over the sky. Settings, Appearance, Christmas look turns it off.
+A start screen | ORION's mark draws itself while the library loads, in place of a still picture; at Christmas the ring is a wreath and the moon wears a hat.
+Select several does more | Square ticks a whole tab, and Options shows the ticked titles on another tab, stars, hides, labels or deletes them together as well as moving them.
+Also show in | Options, Also show in: a title on more of your tabs as well, launched from any of them.
+Square covers | Find other art offers SteamGridDB's square covers too.
+ShadowMountPlus folders | Games are looked for where ShadowMountPlus looks: the scan paths and manual.lst in its config.ini as well as the usual folders.
 ## Fixed
-Games installed on extended storage are looked for as well as the console's own.
-ORION's helper tries again when the ELF loader is not ready yet, and says so when installed games cannot be read.
-PS5 packages that keep their name further in (most add-ons) are recognised.
-A RetroArch folder named the short way (content/gba) no longer makes a second tab for its system.
-Moving a tab steps past hidden tabs, so it moves on the tab bar at once.
-ORION opens after a short rest too, not only after a long one.
-Circle in the background picture browser goes back a folder, then to Appearance.
-Network drives: Windows 11 PCs are found by name, and a PC's shared folders are listed.
-ProsperoEden Switch UI is known as well as ProsperoEden, and emulators installed as packages or renamed are found.
+Big downloads finish however long they take.
+Launching right after closing a game asks the system again while the last one is still closing.
+A tab moves past the next tab on its own row: tabs on the bar step over sub-tabs, and a sub-tab stays inside its tab.
+Settings, Tabs finds a sub-tab whichever tab is open.
+Details shows a disc image's own size, not what it installed.
+The tab and label menus show every entry, a page at a time.
+With Category banners off, cases leave their header out.
