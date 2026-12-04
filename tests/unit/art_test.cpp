@@ -364,6 +364,12 @@ TEST(ArtFetcher, DownloadsFullCoversWithTheBoxArtAndAlone)
               "https://art.gametdb.com/wii/coverfullHQ/EN/GQBP01.png");
     EXPECT_EQ(library::gametdb_full_covers("ds", "AQBE")[0],
               "https://art.gametdb.com/ds/coverfullHQ/US/AQBE.jpg");
+    // Its own ID in every region and size, then the other regions' releases.
+    const std::vector<std::string> sleeves = library::gametdb_full_covers("ds", "AQBE");
+    ASSERT_EQ(sleeves.size(), 10u);
+    EXPECT_EQ(sleeves[6], "https://art.gametdb.com/ds/coverfullHQ/EN/AQBP.jpg");
+    EXPECT_EQ(sleeves[9], "https://art.gametdb.com/ds/coverfull/JA/AQBJ.jpg");
+    EXPECT_EQ(library::gametdb_full_covers("switch", "AQB7A").size(), 6u);
 
     const std::string dir = ::testing::TempDir() + "hui-art-full";
     const std::string full = dir + "/art/full/Nintendo - Wii U";

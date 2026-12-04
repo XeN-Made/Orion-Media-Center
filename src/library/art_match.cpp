@@ -281,11 +281,37 @@ std::vector<std::string> gametdb_full_covers(std::string_view platform, std::str
     // The Wii folder's are PNG, the others' JPEG.
     const char *extension = platform == "wii" ? ".png" : ".jpg";
     std::vector<std::string> urls;
+    const auto add = [&](const char *size, std::string_view region, std::string_view game)
+    {
+        urls.push_back("https://art.gametdb.com/" + std::string(platform) + "/" + size + "/" +
+                       std::string(region) + "/" + std::string(game) + extension);
+    };
     for (const char *size : {"coverfullHQ", "coverfull"})
     {
         for (const std::string &region : gametdb_regions(platform, id))
-            urls.push_back("https://art.gametdb.com/" + std::string(platform) + "/" + size + "/" +
-                           region + "/" + std::string(id) + extension);
+            add(size, region, id);
+    }
+    // The other regions' releases of the game: the fourth letter of an ID
+    // is its region, and each is kept in its own folder. Switch IDs say none.
+    struct Sibling
+    {
+        char letter;
+        const char *region;
+    };
+    if (id.size() >= 4 && platform != "switch")
+    {
+        for (const char *size : {"coverfullHQ", "coverfull"})
+        {
+            for (const Sibling &sibling :
+                 {Sibling{'E', "US"}, Sibling{'P', "EN"}, Sibling{'J', "JA"}})
+            {
+                if (id[3] == sibling.letter)
+                    continue;
+                std::string other(id);
+                other[3] = sibling.letter;
+                add(size, sibling.region, other);
+            }
+        }
     }
     return urls;
 }

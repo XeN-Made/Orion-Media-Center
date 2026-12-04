@@ -46,7 +46,9 @@ std::vector<std::string> gametdb_covers(std::string_view platform, std::string_v
 // Wii discs. Empty when it has none.
 std::string gametdb_full_platform(std::string_view system);
 // A game's full covers, most likely first: HQ, then the normal size, in the
-// regions gametdb_covers asks.
+// regions gametdb_covers asks; then the same game as another region sold it
+// (the ID's fourth letter: E in US, P in EN, J in JA), whose sleeve is
+// better than a plain back.
 std::vector<std::string> gametdb_full_covers(std::string_view platform, std::string_view id);
 // Its folder for a system's disc pictures (the disc as printed, round, its
 // hole clear): "wii" for GameCube and Wii, "wiiu". Empty when it has none.

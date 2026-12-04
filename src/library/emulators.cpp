@@ -2130,6 +2130,46 @@ std::string read_ps1_serial(const std::string &file)
     return ps1_serial_in(text);
 }
 
+std::string read_handheld_code(const std::string &file)
+{
+    const std::string ext = extension_of(file);
+    const bool ds = ext == "nds";
+    const bool card = ext == "3ds" || ext == "cci";
+    if (!ds && !card && ext != "cxi")
+        return "";
+    std::FILE *in = std::fopen(file.c_str(), "rb");
+    if (in == nullptr)
+        return "";
+    std::string code;
+    if (ds)
+        code = read_at(in, 0x0c, 4);
+    else
+    {
+        // A card image's header (NCSD) says where its first part, the game,
+        // starts, in units of 512 bytes; a .cxi is that part alone. The
+        // part's header (NCCH) is never encrypted.
+        long long part = 0;
+        if (card)
+        {
+            const std::string header = read_at(in, 0x100, 0x24);
+            if (header.size() == 0x24 && header.compare(0, 4, "NCSD") == 0)
+                part = static_cast<long long>(little32(header, 0x20)) * 0x200;
+            else
+                part = -1;
+        }
+        const std::string header = part < 0 ? std::string() : read_at(in, part + 0x100, 0x60);
+        // "CTR-P-AQBE": the code is what follows the second dash.
+        if (header.size() == 0x60 && header.compare(0, 4, "NCCH") == 0 &&
+            header.compare(0x50, 4, "CTR-") == 0 && header[0x55] == '-')
+            code = header.substr(0x56, 4);
+    }
+    std::fclose(in);
+    const bool sound = code.size() == 4 &&
+                       std::all_of(code.begin(), code.end(), [](char c)
+                                   { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); });
+    return sound ? code : std::string();
+}
+
 int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_dir,
                            const std::string &porpoise_dir, const std::string &cache_file)
 {
@@ -2179,11 +2219,14 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
             if (serial != serials.end())
                 rom.serial = serial->second;
         }
-        // A disc's own ID (GameCube, Wii, PlayStation) is what its case's
-        // back and its disc's picture are found by, whatever its box art:
-        // read from the disc once, then kept (cache_file).
+        // A game's own ID (a GameCube, Wii or PlayStation disc's, a DS or
+        // 3DS game's code) is what its case's back and its disc's picture
+        // are found by, whatever its box art: read from the file once, then
+        // kept (cache_file). A handheld's game whose emulator named its
+        // code is not read.
         const bool nintendo = rom.system == kGameCube || rom.system == kWii;
-        if ((nintendo || rom.system == kPs1) && rom.is_rom() && rom.remote.empty() &&
+        const bool handheld = (rom.system == kDs || rom.system == k3ds) && rom.serial.empty();
+        if ((nintendo || handheld || rom.system == kPs1) && rom.is_rom() && rom.remote.empty() &&
             !rom.path.empty())
         {
             auto known = disc_ids.find(rom.path);
@@ -2196,6 +2239,8 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
                     read_nintendo_disc(read_head(rom.path), &disc);
                     id = disc.id;
                 }
+                else if (handheld)
+                    id = read_handheld_code(rom.path);
                 else
                     id = read_ps1_serial(rom.path);
                 known = disc_ids.emplace(rom.path, std::move(id)).first;

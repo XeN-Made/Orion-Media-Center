@@ -229,6 +229,11 @@ std::string read_ps1_serial(const std::string &file);
 // in a .pbp's header ("SCUS94163"): four letters, five digits, as
 // "SCUS-94163". Empty when the text has none.
 std::string ps1_serial_in(std::string_view text);
+// A DS or 3DS game's four-character code ("AQBE"), read from its file: a
+// .nds keeps it in its header; a 3DS card image (.3ds, .cci) or program
+// (.cxi) in its product code ("CTR-P-AQBE"). Empty for anything else (a
+// .zip, a .cia) and for a file that says none.
+std::string read_handheld_code(const std::string &file);
 
 // The command line Porpoise starts a disc with (one argument a line, the
 // launch helper's request format after the title ID). PS5-ECAM takes the

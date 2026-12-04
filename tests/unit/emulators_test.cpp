@@ -955,6 +955,55 @@ TEST(Emulators, ReadsAPlayStationDiscsSerial)
     fs::remove_all(root);
 }
 
+// A DS game's code is in its header, a 3DS game's in its product code, in
+// a card image behind the card's own header. Other files say none.
+TEST(Emulators, ReadsAHandheldGamesCode)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "hui-handheld-code";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    std::string ds(0x200, '\0');
+    ds.replace(0, 9, "QUIET BAY");
+    ds.replace(0x0c, 4, "AQBE");
+    std::string part(0x200, '\0');
+    part.replace(0x100, 4, "NCCH");
+    part.replace(0x150, 10, "CTR-P-BQBP");
+    std::string card(0x4000, '\0');
+    card.replace(0x100, 4, "NCSD");
+    card[0x120] = 0x20; // the first part starts at 0x20 units of 512 bytes
+    write_file(root / "Quiet Bay.nds", ds);
+    write_file(root / "Quiet Bay.3ds", card + part);
+    write_file(root / "Quiet Bay.cxi", part);
+    write_file(root / "noise.nds", std::string(0x200, 'x'));
+    write_file(root / "noise.3ds", std::string(0x4200, 'x'));
+    write_file(root / "short.nds", "QUIET");
+    write_file(root / "Quiet Bay.zip", ds);
+    EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.nds").string()), "AQBE");
+    EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.3ds").string()), "BQBP");
+    EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.cxi").string()), "BQBP");
+    EXPECT_EQ(library::read_handheld_code((root / "noise.nds").string()), "");
+    EXPECT_EQ(library::read_handheld_code((root / "noise.3ds").string()), "");
+    EXPECT_EQ(library::read_handheld_code((root / "short.nds").string()), "");
+    EXPECT_EQ(library::read_handheld_code((root / "Quiet Bay.zip").string()), "");
+    EXPECT_EQ(library::read_handheld_code((root / "missing.nds").string()), "");
+
+    // The scan gives a DS game its code, box art or not; one its emulator
+    // named a code for keeps that.
+    std::vector<library::Title> roms(2);
+    roms[0].system = "Nintendo - Nintendo DS";
+    roms[0].rom = roms[0].path = (root / "Quiet Bay.nds").string();
+    roms[0].icon = "/kept.png";
+    roms[1].system = "Nintendo - Nintendo 3DS";
+    roms[1].rom = roms[1].path = (root / "Quiet Bay.3ds").string();
+    roms[1].serial = "CQBJ";
+    library::attach_emulator_covers(roms, (root / "PCSX2").string(), (root / "porpoise").string(),
+                                    (root / "disc-ids.tsv").string());
+    EXPECT_EQ(roms[0].serial, "AQBE");
+    EXPECT_EQ(roms[1].serial, "CQBJ");
+    fs::remove_all(root);
+}
+
 // A full ROM set's many files of one game show as one, the best: a verified
 // dump from the USA over bad dumps, hacks, trainers and translations; discs
 // stay apart, and another emulator's games are left alone.
