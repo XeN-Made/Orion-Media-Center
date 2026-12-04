@@ -47,4 +47,16 @@ CaseShape case_shape(const Title &title);
 // The case of a libretro system (its database name, "Sony - PlayStation 2").
 CaseShape case_shape_of(std::string_view system);
 
+// Where a full cover (the sleeve laid flat: back, spine, front, as GameTDB
+// and XboxUnity keep them and a scanner sees one) changes from back to spine
+// and from spine to front, as fractions of its width. The spine is in the
+// middle at the case's own depth: GameTDB draws the faces of some systems
+// wider than they are (a DS front), never the spine.
+struct SleeveParts
+{
+    float spine_from = 0.47f;
+    float spine_to = 0.53f;
+};
+SleeveParts sleeve_parts(const CaseShape &shape);
+
 } // namespace hui::library

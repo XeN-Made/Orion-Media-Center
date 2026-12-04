@@ -13,6 +13,7 @@
 
 #include "core/save_file.hpp"
 #include "library/art_match.hpp"
+#include "library/emulators.hpp"
 #include "library/json.hpp"
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include <cstring>
 #include <sys/stat.h>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace hui::library
 {
@@ -464,41 +466,41 @@ int apply_names(Library &library, const std::vector<std::pair<std::string, std::
     return changed;
 }
 
-std::vector<std::string> apply_custom_art(Library &library, const std::string &folder)
+namespace
 {
-    // The folder is read once: each picture by its exact stem and folded.
-    std::unordered_map<std::string, std::string> exact;
-    std::unordered_map<std::string, std::string> folded;
-    for (const save::DirectoryEntry &entry : save::list_directory(folder))
+
+// The player's pictures in a folder, found for a title by its ID, its name,
+// the name it came with, or its game's file; case and punctuation aside
+// (art_key). The folder is read once.
+class PictureFolder
+{
+  public:
+    explicit PictureFolder(const std::string &folder)
     {
-        const std::size_t dot = entry.name.rfind('.');
-        if (entry.directory || dot == std::string::npos || dot == 0)
-            continue;
-        std::string extension = entry.name.substr(dot + 1);
-        for (char &c : extension)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (extension != "png" && extension != "jpg" && extension != "jpeg")
-            continue;
-        const std::string stem = entry.name.substr(0, dot);
-        const std::string path = folder + "/" + entry.name;
-        exact.emplace(stem, path);
-        const std::string key = art_key(stem);
-        if (!key.empty())
-            folded.emplace(key, path);
+        for (const save::DirectoryEntry &entry : save::list_directory(folder))
+        {
+            const std::size_t dot = entry.name.rfind('.');
+            if (entry.directory || dot == std::string::npos || dot == 0)
+                continue;
+            std::string extension = entry.name.substr(dot + 1);
+            for (char &c : extension)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (extension != "png" && extension != "jpg" && extension != "jpeg")
+                continue;
+            const std::string stem = entry.name.substr(0, dot);
+            const std::string path = folder + "/" + entry.name;
+            exact_.emplace(stem, path);
+            const std::string key = art_key(stem);
+            if (!key.empty())
+                folded_.emplace(key, path);
+        }
     }
-    const auto by_key = [&](const std::string &name) -> std::string
+
+    std::string find(const Title &title) const
     {
-        const auto found = folded.find(art_key(name));
-        return name.empty() || found == folded.end() ? std::string() : found->second;
-    };
-    std::vector<std::string> changed;
-    for (Title &title : library.titles)
-    {
-        std::string picture;
-        if (const auto found = exact.find(title.id); found != exact.end())
-            picture = found->second;
-        if (picture.empty())
-            picture = by_key(title.name);
+        if (const auto found = exact_.find(title.id); found != exact_.end())
+            return found->second;
+        std::string picture = by_key(title.name);
         if (picture.empty())
             picture = by_key(title.own_name);
         if (picture.empty() && !title.rom.empty())
@@ -507,6 +509,67 @@ std::vector<std::string> apply_custom_art(Library &library, const std::string &f
             const std::string file = title.rom.substr(slash == std::string::npos ? 0 : slash + 1);
             picture = by_key(file.substr(0, file.rfind('.')));
         }
+        return picture;
+    }
+
+  private:
+    std::string by_key(const std::string &name) const
+    {
+        const auto found = folded_.find(art_key(name));
+        return name.empty() || found == folded_.end() ? std::string() : found->second;
+    }
+
+    std::unordered_map<std::string, std::string> exact_;
+    std::unordered_map<std::string, std::string> folded_;
+};
+
+} // namespace
+
+std::vector<std::string> attach_full_covers(Library &library, const std::string &scans,
+                                            const std::string &art_dir)
+{
+    const PictureFolder player(scans);
+    // The downloaded ones, a folder per system, each listed once.
+    std::unordered_map<std::string, std::unordered_set<std::string>> downloaded;
+    const std::string full = art_dir + "/full";
+    for (const save::DirectoryEntry &system : save::list_directory(full))
+    {
+        if (!system.directory)
+            continue;
+        std::unordered_set<std::string> &files = downloaded[system.name];
+        for (const save::DirectoryEntry &entry : save::list_directory(full + "/" + system.name))
+        {
+            if (!entry.directory)
+                files.insert(entry.name);
+        }
+    }
+    std::vector<std::string> changed;
+    for (Title &title : library.titles)
+    {
+        std::string picture = scans.empty() ? std::string() : player.find(title);
+        if (picture.empty() && title.is_rom() && !art_dir.empty())
+        {
+            const auto system = downloaded.find(title.system);
+            const std::string file = art_stem(title.rom) + ".png";
+            if (system != downloaded.end() && system->second.count(file) != 0)
+                picture = full + "/" + title.system + "/" + file;
+        }
+        if (picture != title.full_cover)
+        {
+            title.full_cover = std::move(picture);
+            changed.push_back(title.id);
+        }
+    }
+    return changed;
+}
+
+std::vector<std::string> apply_custom_art(Library &library, const std::string &folder)
+{
+    const PictureFolder pictures(folder);
+    std::vector<std::string> changed;
+    for (Title &title : library.titles)
+    {
+        const std::string picture = pictures.find(title);
         if (!picture.empty() && title.icon != picture)
         {
             if (title.own_icon.empty())

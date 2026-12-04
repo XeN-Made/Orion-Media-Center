@@ -230,7 +230,12 @@ std::string gametdb_platform(std::string_view system)
     return "";
 }
 
-std::vector<std::string> gametdb_covers(std::string_view platform, std::string_view id)
+namespace
+{
+
+// The regions to ask GameTDB in for an ID: the one it says (its fourth
+// letter), then USA, Europe and Japan. Switch IDs say none.
+std::vector<std::string> gametdb_regions(std::string_view platform, std::string_view id)
 {
     std::vector<std::string> regions;
     if (id.size() >= 4 && platform != "switch")
@@ -258,6 +263,36 @@ std::vector<std::string> gametdb_covers(std::string_view platform, std::string_v
         if (std::find(regions.begin(), regions.end(), region) == regions.end())
             regions.emplace_back(region);
     }
+    return regions;
+}
+
+} // namespace
+
+std::string gametdb_full_platform(std::string_view system)
+{
+    // GameCube discs are in the Wii folder.
+    if (system == "Nintendo - GameCube" || system == "Nintendo - Wii")
+        return "wii";
+    return gametdb_platform(system);
+}
+
+std::vector<std::string> gametdb_full_covers(std::string_view platform, std::string_view id)
+{
+    // The Wii folder's are PNG, the others' JPEG.
+    const char *extension = platform == "wii" ? ".png" : ".jpg";
+    std::vector<std::string> urls;
+    for (const char *size : {"coverfullHQ", "coverfull"})
+    {
+        for (const std::string &region : gametdb_regions(platform, id))
+            urls.push_back("https://art.gametdb.com/" + std::string(platform) + "/" + size + "/" +
+                           region + "/" + std::string(id) + extension);
+    }
+    return urls;
+}
+
+std::vector<std::string> gametdb_covers(std::string_view platform, std::string_view id)
+{
+    const std::vector<std::string> regions = gametdb_regions(platform, id);
     std::vector<std::string> urls;
     for (const char *size : {"coverHQ", "coverM"})
     {

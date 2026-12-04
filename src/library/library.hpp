@@ -80,6 +80,15 @@ struct Title
     int wide_height = 0;
     int sharp_width = 0;
     int sharp_height = 0;
+    // Its case's whole sleeve, laid flat: back, spine and front side by side
+    // (library/case_shapes.hpp, sleeve_parts), for Cases view's 3D cases: the
+    // player's scan, or one downloaded (attach_full_covers). Empty for none.
+    std::string full_cover;
+    // Its texture while a case on screen shows it (load_full_covers), and
+    // its size; full_width < 0: it could not be read, not tried again.
+    std::uint32_t full_texture = 0;
+    int full_width = 0;
+    int full_height = 0;
     // A game for an emulator (library/emulators.hpp): the system it is for
     // ("Nintendo - Game Boy Advance"), the file as the emulator sees it, and
     // the app that plays it. Empty for the console's own titles.
@@ -268,6 +277,13 @@ int apply_kinds(Library &library, const std::vector<std::pair<std::string, std::
 // punctuation do not matter. A title whose file is gone gets its own picture
 // back. Returns the IDs whose picture changed (their textures are stale).
 std::vector<std::string> apply_custom_art(Library &library, const std::string &folder);
+// Each title's full cover (Title::full_cover): the player's scan in
+// <scans> (/data/orion/case-scans; named as custom art is, a picture wider
+// than tall with back, spine and front), else, for a game, the one
+// downloaded for it to <art_dir>/full/<system>/<art_stem>.png. Returns the
+// IDs whose full cover changed (their full textures are stale).
+std::vector<std::string> attach_full_covers(Library &library, const std::string &scans,
+                                            const std::string &art_dir);
 // The titles the system has registered that ORION's own scan does not find:
 // installed packages, and images ShadowMountPlus mounted from wherever it
 // found them. orion/registered_titles.hpp keeps them in a cache, one line a

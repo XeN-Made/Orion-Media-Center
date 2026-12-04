@@ -62,6 +62,13 @@ struct Known
 
 } // namespace
 
+SleeveParts sleeve_parts(const CaseShape &shape)
+{
+    const float flat = 2.0f * shape.width + shape.depth;
+    const float spine = flat > 0.0f ? shape.depth / flat : 0.0f;
+    return {0.5f - spine * 0.5f, 0.5f + spine * 0.5f};
+}
+
 CaseShape case_shape_of(std::string_view system)
 {
     // Where cases of one system differ by region, the North American one.

@@ -51,6 +51,21 @@ TEST(CaseShapes, EachSystemHasItsOwn)
     EXPECT_FLOAT_EQ(other.height, 190.0f);
 }
 
+TEST(CaseShapes, FindsTheSpineOfAFullCover)
+{
+    // A Wii case: 135 + 14 + 135 mm laid flat, the spine in the middle
+    // (GameTDB's 1024-pixel covers have it at about 481 to 532).
+    const library::SleeveParts wii =
+        library::sleeve_parts(library::case_shape_of("Nintendo - Wii"));
+    EXPECT_NEAR(wii.spine_from * 1024.0f, 481.0f, 6.0f);
+    EXPECT_NEAR(wii.spine_to * 1024.0f, 532.0f, 6.0f);
+    // A Switch case is thinner and narrower; the spine is still centred.
+    const library::SleeveParts nx =
+        library::sleeve_parts(library::case_shape_of("Nintendo - Switch"));
+    EXPECT_FLOAT_EQ(nx.spine_from + nx.spine_to, 1.0f);
+    EXPECT_NEAR((nx.spine_to - nx.spine_from) * 2454.0f, 117.0f, 6.0f);
+}
+
 TEST(CaseShapes, EverySleeveFitsOnItsCase)
 {
     for (const char *system :

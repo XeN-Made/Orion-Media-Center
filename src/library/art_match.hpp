@@ -41,6 +41,13 @@ std::string gametdb_platform(std::string_view system);
 // the medium one, in the region the ID says (its fourth letter: E USA, P
 // Europe, J Japan, K Korea), then USA, Europe and Japan.
 std::vector<std::string> gametdb_covers(std::string_view platform, std::string_view id);
+// Its folder for a system's full covers (back, spine and front side by side,
+// what a case's sleeve is): the cover folders, and "wii" for GameCube and
+// Wii discs. Empty when it has none.
+std::string gametdb_full_platform(std::string_view system);
+// A game's full covers, most likely first: HQ, then the normal size, in the
+// regions gametdb_covers asks.
+std::vector<std::string> gametdb_full_covers(std::string_view platform, std::string_view id);
 // GameTDB's Switch list (switchtdb.xml) as "<art_key of the title>\t<ID>\n"
 // lines: Switch games are known by title ID, which the list does not have,
 // so they are matched by name. The first ID of a title is kept.

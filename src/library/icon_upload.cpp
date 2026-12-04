@@ -192,4 +192,39 @@ int load_wide_icons(Library &library, const std::vector<std::string> &ids,
     return uploaded;
 }
 
+int load_full_covers(Library &library, const std::vector<std::string> &ids, gfx::GlBatch &batch,
+                     int budget)
+{
+    int uploaded = 0;
+    for (Title &title : library.titles)
+    {
+        const bool wanted = std::find(ids.begin(), ids.end(), title.id) != ids.end();
+        if (!wanted)
+        {
+            if (title.full_texture != 0)
+                batch.delete_texture(title.full_texture);
+            title.full_texture = 0;
+            if (title.full_width > 0)
+                title.full_width = title.full_height = 0;
+            continue;
+        }
+        if (title.full_texture != 0 || title.full_width < 0 || title.full_cover.empty() ||
+            uploaded >= budget)
+            continue;
+        std::string bytes;
+        Image image;
+        if (!save::read_file(title.full_cover, &bytes, kMaxFile) ||
+            !decode_png(bytes, kFullSize, &image))
+        {
+            title.full_width = -1;
+            continue;
+        }
+        title.full_texture = batch.create_texture(image.width, image.height, image.rgba.data());
+        title.full_width = title.full_texture != 0 ? image.width : -1;
+        title.full_height = image.height;
+        ++uploaded;
+    }
+    return uploaded;
+}
+
 } // namespace hui::library

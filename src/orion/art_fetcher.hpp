@@ -32,12 +32,18 @@ struct ArtJob
     // own cover on its server. Empty for none.
     std::string first_url;
     std::vector<std::string> first_headers;
+    // Where its case's full cover goes (back, spine and front: GameTDB's, or
+    // XboxUnity's whole sleeve), when one is wanted; empty for none. With
+    // full_only it has its box art already: only the full cover is asked.
+    std::string full_target;
+    bool full_only = false;
 };
 
 struct ArtFound
 {
     std::string id;
     std::string path;
+    bool full = false; // a full cover (ArtJob::full_target), not box art
 };
 
 // Fetches a URL into *body (at most limit bytes). False with *error set when
@@ -68,6 +74,7 @@ class ArtFetcher
         int found = 0;     // downloaded
         int missing = 0;   // no picture in the set
         int failed = 0;    // the network or the console said no
+        int full = 0;      // full covers downloaded (not counted in found)
         std::string error; // the first failure, for the report
     };
 
@@ -103,6 +110,8 @@ class ArtFetcher
     // The ids a run found nothing for (missing, not failed): not worth asking
     // again on every start.
     std::vector<std::string> take_missing();
+    // The same for full covers.
+    std::vector<std::string> take_missing_full();
     // Stops after the request in flight; waits for the thread.
     void cancel();
     // Stops after the request in flight, without waiting (a RomM game
@@ -134,6 +143,7 @@ class ArtFetcher
     std::vector<std::string> names_; // the run's games, in its order
     std::vector<ArtFound> found_;
     std::vector<std::string> missing_;
+    std::vector<std::string> missing_full_;
     bool finished_ = false;
 };
 

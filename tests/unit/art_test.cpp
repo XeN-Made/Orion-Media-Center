@@ -353,6 +353,66 @@ TEST(ArtFetcher, DownloadsGameTdbCoversByIdAndName)
                              { return url.find("libretro") != std::string::npos; }));
 }
 
+// Full covers for 3D cases: GameTDB's (PNG for GameCube and Wii discs),
+// asked with the box art or alone, and remembered when it has none.
+TEST(ArtFetcher, DownloadsFullCoversWithTheBoxArtAndAlone)
+{
+    EXPECT_EQ(library::gametdb_full_platform("Nintendo - GameCube"), "wii");
+    EXPECT_EQ(library::gametdb_full_platform("Nintendo - Wii U"), "wiiu");
+    EXPECT_EQ(library::gametdb_full_platform("Sega - Saturn"), "");
+    EXPECT_EQ(library::gametdb_full_covers("wii", "GQBP01")[0],
+              "https://art.gametdb.com/wii/coverfullHQ/EN/GQBP01.png");
+    EXPECT_EQ(library::gametdb_full_covers("ds", "AQBE")[0],
+              "https://art.gametdb.com/ds/coverfullHQ/US/AQBE.jpg");
+
+    const std::string dir = ::testing::TempDir() + "hui-art-full";
+    const std::string full = dir + "/art/full/Nintendo - Wii U";
+    ASSERT_TRUE(orion::make_directories(dir));
+    for (const char *name : {"/Quiet Bay.png", "/Moon Garden.png"})
+        std::remove((full + name).c_str());
+    const std::string jpeg = std::string("\xff\xd8\xff\xe0", 4) + "cover";
+    const std::string sleeve = std::string("\xff\xd8\xff\xe0", 4) + "sleeve";
+    FakeServer server;
+    server.pages["https://art.gametdb.com/wiiu/coverHQ/US/AQBE01.jpg"] = jpeg;
+    server.pages["https://art.gametdb.com/wiiu/coverfullHQ/US/AQBE01.jpg"] = sleeve;
+    server.pages["https://art.gametdb.com/wiiu/coverfull/US/AMGE01.jpg"] = sleeve; // no HQ one
+    orion::ArtFetcher art(server.get());
+    orion::ArtJob bay;
+    bay.id = "rom-00000000001b";
+    bay.system = "Nintendo - Wii U";
+    bay.rom_file = "title.tmd";
+    bay.serial = "AQBE01";
+    bay.target = dir + "/art/Nintendo - Wii U/Quiet Bay.png";
+    bay.full_target = full + "/Quiet Bay.png";
+    orion::ArtJob moon = bay; // its box art is there: only the full cover
+    moon.id = "rom-00000000001c";
+    moon.serial = "AMGE01";
+    moon.full_target = full + "/Moon Garden.png";
+    moon.full_only = true;
+    orion::ArtJob none = moon;
+    none.id = "rom-00000000001d";
+    none.serial = "ANONE1";
+    none.full_target = full + "/Nothing.png";
+    ASSERT_TRUE(art.start({bay, moon, none}, dir + "/art.txt"));
+    art.wait();
+    const orion::ArtFetcher::Progress done = art.progress();
+    EXPECT_EQ(done.total, 1); // the box art asked for; full covers aside
+    EXPECT_EQ(done.found, 1);
+    EXPECT_EQ(done.full, 2);
+    EXPECT_EQ(done.done, 3);
+    std::string bytes;
+    ASSERT_TRUE(save::read_file(full + "/Quiet Bay.png", &bytes));
+    EXPECT_EQ(bytes, sleeve);
+    ASSERT_TRUE(save::read_file(full + "/Moon Garden.png", &bytes));
+    EXPECT_EQ(bytes, sleeve);
+    int fulls = 0;
+    for (const orion::ArtFound &found : art.take_found())
+        fulls += found.full ? 1 : 0;
+    EXPECT_EQ(fulls, 2);
+    EXPECT_EQ(art.take_missing_full(), std::vector<std::string>{"rom-00000000001d"});
+    EXPECT_TRUE(art.take_missing().empty());
+}
+
 // Xbox 360 games: XboxUnity's covers by title ID, the official one first,
 // cut to the front of the sleeve; a title it has none for goes on to the
 // other sources and is remembered with its ID.

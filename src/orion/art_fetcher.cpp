@@ -162,7 +162,9 @@ bool ArtFetcher::start(std::vector<ArtJob> jobs, std::string log_path)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         progress_ = Progress();
-        progress_.total = static_cast<int>(jobs.size());
+        // A job for a full cover alone is not box art: not counted.
+        progress_.total = static_cast<int>(std::count_if(
+            jobs.begin(), jobs.end(), [](const ArtJob &job) { return !job.full_only; }));
         finished_ = false;
         names_.clear();
         for (const ArtJob &job : jobs)
@@ -206,6 +208,12 @@ std::vector<std::string> ArtFetcher::take_missing()
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     return std::exchange(missing_, {});
+}
+
+std::vector<std::string> ArtFetcher::take_missing_full()
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::exchange(missing_full_, {});
 }
 
 void ArtFetcher::cancel()
@@ -300,6 +308,83 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
         }
         settle(job, &Progress::found, note, "");
     };
+    // A full cover: written beside the box art's folder, and reported.
+    const auto keep_full = [&](const ArtJob &job, const std::string &bytes, const std::string &note)
+    {
+        const std::size_t slash = job.full_target.rfind('/');
+        if (slash == std::string::npos || !make_directories(job.full_target.substr(0, slash)) ||
+            !save::write_atomic(job.full_target, bytes).empty())
+        {
+            append_line(log_path,
+                        job.system + "/" + job.rom_file + ": cannot write " + job.full_target);
+            return false;
+        }
+        const std::lock_guard<std::mutex> lock(mutex_);
+        ++progress_.full;
+        found_.push_back({job.id, job.full_target, true});
+        append_line(log_path, job.system + "/" + job.rom_file + ": full cover: " + note);
+        return true;
+    };
+    // GameTDB's full cover, by the game's ID. A source with none is
+    // remembered (missing_full_); the network failing is not.
+    const auto full_from_gametdb = [&](const ArtJob &job)
+    {
+        const std::string platform = library::gametdb_full_platform(job.system);
+        std::string id = job.serial;
+        if (id.empty() && platform == "switch")
+            id = library::gametdb_id(switch_ids(job, log_path), job.name);
+        bool offline = false;
+        if (!platform.empty() && !id.empty())
+        {
+            for (const std::string &url : library::gametdb_full_covers(platform, id))
+            {
+                std::string bytes;
+                std::string error;
+                if (get_(url, kMaxPicture, &bytes, &error) && is_picture(bytes))
+                    return keep_full(job, bytes, url);
+                if (!error.empty() && !not_there(error))
+                {
+                    offline = true;
+                    break;
+                }
+            }
+        }
+        append_line(log_path, job.system + "/" + job.rom_file +
+                                  (offline ? ": full cover: no network" : ": no full cover"));
+        if (!offline)
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            missing_full_.push_back(job.id);
+        }
+        return false;
+    };
+    // XboxUnity's sleeve for an Xbox 360 game (back, spine and front), by
+    // its title ID. False, logged, when it has none.
+    const auto xboxunity_sleeve = [&](const ArtJob &job, std::string *bytes, std::string *cover)
+    {
+        std::string info;
+        std::string error;
+        if (!get_(std::string(kXboxUnity) + "CoverInfo.php?titleid=" + job.serial, kMaxIndex, &info,
+                  &error))
+        {
+            append_line(log_path, job.system + "/" + job.rom_file + ": XboxUnity: " + error);
+            return false;
+        }
+        *cover = pick_xboxunity_cover(info);
+        if (cover->empty())
+        {
+            append_line(log_path, job.system + "/" + job.rom_file +
+                                      ": XboxUnity has no cover for " + job.serial);
+            return false;
+        }
+        if (get_(std::string(kXboxUnity) + "Cover.php?size=large&cid=" + *cover, kMaxPicture, bytes,
+                 &error) &&
+            is_picture(*bytes))
+            return true;
+        append_line(log_path, job.system + "/" + job.rom_file + ": XboxUnity cover " + *cover +
+                                  ": " + (error.empty() ? std::string("not a picture") : error));
+        return false;
+    };
     // The last source: SteamGridDB, by the game's name, when the player has
     // a key. True when it had a cover (written and reported by keep).
     const std::string grid_key = grid_key_;
@@ -334,6 +419,26 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             settle(job, &Progress::failed, "skipped (no network)", "");
             continue;
         }
+        // Only the full cover: the box art is there already.
+        if (job.full_only)
+        {
+            if (job.system == kXbox360 && !job.serial.empty())
+            {
+                std::string bytes;
+                std::string cover;
+                if (!(xboxunity_sleeve(job, &bytes, &cover) &&
+                      keep_full(job, bytes, "XboxUnity: cover " + cover)))
+                {
+                    const std::lock_guard<std::mutex> lock(mutex_);
+                    missing_full_.push_back(job.id);
+                }
+            }
+            else
+                full_from_gametdb(job);
+            const std::lock_guard<std::mutex> lock(mutex_);
+            ++progress_.done;
+            continue;
+        }
         // Its own server's cover first (a RomM game); a miss goes on.
         if (!job.first_url.empty() && grid_get)
         {
@@ -353,31 +458,21 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
         // other sources.
         if (job.system == kXbox360 && !job.serial.empty())
         {
-            std::string info;
-            std::string error;
             std::string bytes;
+            std::string cover;
             library::Image sleeve;
             library::Image front;
-            if (!get_(std::string(kXboxUnity) + "CoverInfo.php?titleid=" + job.serial, kMaxIndex,
-                      &info, &error))
-                append_line(log_path, job.system + "/" + job.rom_file + ": XboxUnity: " + error);
-            else if (const std::string cover = pick_xboxunity_cover(info); cover.empty())
-                append_line(log_path, job.system + "/" + job.rom_file +
-                                          ": XboxUnity has no cover for " + job.serial);
-            else if (get_(std::string(kXboxUnity) + "Cover.php?size=large&cid=" + cover,
-                          kMaxPicture, &bytes, &error) &&
-                     is_picture(bytes) && library::decode_png(bytes, 2048, &sleeve) &&
-                     front_of_sleeve(sleeve, &front))
+            if (xboxunity_sleeve(job, &bytes, &cover) &&
+                library::decode_png(bytes, 2048, &sleeve) && front_of_sleeve(sleeve, &front))
             {
                 failures_in_a_row = 0;
+                // The whole sleeve is the full cover as it came.
+                if (!job.full_target.empty())
+                    keep_full(job, bytes, "XboxUnity: cover " + cover);
                 // The decoder goes by the bytes (see is_picture).
                 keep(job, encode_tga(front), "XboxUnity: cover " + cover);
                 continue;
             }
-            else
-                append_line(log_path, job.system + "/" + job.rom_file + ": XboxUnity cover " +
-                                          cover + ": " +
-                                          (error.empty() ? std::string("not a picture") : error));
         }
         // GameTDB by the game's ID: what PS5-ECAM names its games by, and the
         // only covers for Switch games (found by name, see switch_ids).
@@ -412,6 +507,8 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             }
             failures_in_a_row = 0;
             keep(job, bytes, used);
+            if (!job.full_target.empty())
+                full_from_gametdb(job);
             continue;
         }
         const std::string folder =

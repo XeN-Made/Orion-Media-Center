@@ -71,5 +71,10 @@ int load_case_templates(Library &library, const std::vector<std::string> &folder
 // The same for the wide copies in <folder>/<ID>.tga, for wide covers.
 int load_wide_icons(Library &library, const std::vector<std::string> &ids,
                     const std::string &folder, gfx::GlBatch &batch, int budget);
+// The same for full covers (Title::full_cover), up to kFullSize pixels wide:
+// a case's front is under half of one.
+constexpr int kFullSize = 1600;
+int load_full_covers(Library &library, const std::vector<std::string> &ids, gfx::GlBatch &batch,
+                     int budget);
 
 } // namespace hui::library

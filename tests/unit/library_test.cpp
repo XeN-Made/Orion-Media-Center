@@ -491,5 +491,52 @@ TEST(Library, ShowsThePlayersOwnPictures)
     EXPECT_EQ(shelf.titles[1].icon, "");
 }
 
+// A case's full cover: the player's scan first, then one downloaded for a
+// game; a title with neither has none.
+TEST(Library, FindsFullCoversScannedAndDownloaded)
+{
+    const std::string scans = ::testing::TempDir() + "orion-case-scans";
+    const std::string art = ::testing::TempDir() + "orion-full-art";
+    const std::string ds = art + "/full/Nintendo - Nintendo DS";
+    std::remove((scans + "/Quiet Bay.png").c_str());
+    std::remove((ds + "/Starfall (USA).png").c_str());
+    std::remove((ds + "/Moon Garden (USA).png").c_str());
+    ASSERT_TRUE(save::ensure_directory(scans));
+    ASSERT_TRUE(save::ensure_directory(art));
+    ASSERT_TRUE(save::ensure_directory(art + "/full"));
+    ASSERT_TRUE(save::ensure_directory(ds));
+    ASSERT_TRUE(save::write_atomic(scans + "/Quiet Bay.png", "scan").empty());
+    ASSERT_TRUE(save::write_atomic(scans + "/Moon Garden.png", "scan").empty());
+    ASSERT_TRUE(save::write_atomic(ds + "/Starfall (USA).png", "full").empty());
+    ASSERT_TRUE(save::write_atomic(ds + "/Moon Garden (USA).png", "full").empty());
+
+    library::Library shelf;
+    shelf.titles.resize(4);
+    shelf.titles[0].id = "PPSA90180";
+    shelf.titles[0].name = "Quiet Bay";
+    shelf.titles[1].id = "rom-0000000000a1";
+    shelf.titles[1].name = "Starfall";
+    shelf.titles[1].system = "Nintendo - Nintendo DS";
+    shelf.titles[1].rom = "/data/roms/ds/Starfall (USA).nds";
+    shelf.titles[2].id = "rom-0000000000a2";
+    shelf.titles[2].name = "Moon Garden";
+    shelf.titles[2].system = "Nintendo - Nintendo DS";
+    shelf.titles[2].rom = "/data/roms/ds/Moon Garden (USA).nds";
+    shelf.titles[3].id = "PPSA90181";
+    shelf.titles[3].name = "Paper Kites";
+
+    EXPECT_EQ(library::attach_full_covers(shelf, scans, art).size(), 3u);
+    EXPECT_EQ(shelf.titles[0].full_cover, scans + "/Quiet Bay.png");
+    EXPECT_EQ(shelf.titles[1].full_cover, ds + "/Starfall (USA).png");
+    EXPECT_EQ(shelf.titles[2].full_cover, scans + "/Moon Garden.png"); // the player's first
+    EXPECT_EQ(shelf.titles[3].full_cover, "");
+    EXPECT_TRUE(library::attach_full_covers(shelf, scans, art).empty()); // nothing new
+
+    std::remove((scans + "/Moon Garden.png").c_str());
+    EXPECT_EQ(library::attach_full_covers(shelf, scans, art),
+              std::vector<std::string>{"rom-0000000000a2"});
+    EXPECT_EQ(shelf.titles[2].full_cover, ds + "/Moon Garden (USA).png");
+}
+
 } // namespace
 } // namespace hui
