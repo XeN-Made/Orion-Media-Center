@@ -409,6 +409,7 @@ int main()
     library::DecodedPictures decoded;
     int icons = 0;
     std::unique_ptr<app::Shell> built;
+    int warmed_generation = -1; // the generation full covers were matched for there
     const std::uint32_t glass_texture = renderer.glass_texture();
     // The start screen outlives the reading: it fades out over the library.
     std::optional<orion::StartScreen> start;
@@ -503,6 +504,18 @@ int main()
         built = std::make_unique<app::Shell>(fonts, catalog, titles, kDataRoot, glass_texture,
                                              app::orion_registry());
         boot_step("screen built");
+        // What the first frames would stall on, done here instead: full
+        // covers matched against every title, and the screen's first
+        // updates, which lay the whole library out.
+        {
+            const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
+            library::attach_full_covers(titles, titles.state_dir + "/case-scans",
+                                        orion::art_folder(prefs, titles.state_dir));
+            warmed_generation = titles.generation;
+        }
+        for (int i = 0; i < 3; ++i)
+            built->update(InputFrame{}, 1.0f / 60.0f);
+        boot_step("screen warmed");
         library_read = true;
     };
     {
@@ -748,7 +761,12 @@ int main()
     std::int64_t last_frame_start = sys::monotonic_us();
     std::vector<std::string> icon_queue; // box art wanted on screen, not loaded yet
     bool emulators_joined = false;       // an emulator joined with the registered titles
-    int full_generation = -1;            // the library's generation full covers were matched for
+    // The library's generation full covers were matched for.
+    int full_generation = warmed_generation;
+    // The start screen stays until frames come steadily; early frames that
+    // took long are written to boot.txt with where the time went.
+    int steady = 0;
+    int slow_logged = 0;
     // A title's full cover changed: its texture is stale.
     const auto drop_full_texture = [&](const std::string &id)
     {
@@ -900,7 +918,9 @@ int main()
             }
             ++titles.generation;
         }
+        const std::int64_t at_update = sys::monotonic_us();
         shell.update(input, dt);
+        const std::int64_t after_update = sys::monotonic_us();
         // Games' box art that comes into view, a few a frame. The newest
         // wishes go first: after a quick run through the tabs, the one on
         // screen loads before those passed on the way.
@@ -1011,12 +1031,15 @@ int main()
         }
         shell.set_now_playing(music.current());
 
+        const std::int64_t at_compose = sys::monotonic_us();
         shell.compose(renderer);
+        steady = dt < 0.03f ? steady + 1 : 0;
         if (start)
         {
             // The start screen gives way: a veil of its night and the mark
             // fade out over the library's first frames.
-            start_fade -= dt / 0.5f;
+            if (steady >= 4 || frames > 300 || start_fade < 1.0f)
+                start_fade -= std::min(dt, 0.034f) / 0.5f;
             if (start_fade <= 0.0f || saved.reduced_motion)
                 start.reset();
             else
@@ -1062,6 +1085,21 @@ int main()
         }
         ++frames;
         const std::int64_t presented = sys::monotonic_us();
+        if (frames < 900 && slow_logged < 16 && presented - now > 40000)
+        {
+            ++slow_logged;
+            char line[200];
+            std::snprintf(line, sizeof(line),
+                          "frame %llu took %lld ms: before update %lld, update %lld, pictures "
+                          "%lld, draw and swap %lld",
+                          static_cast<unsigned long long>(frames),
+                          static_cast<long long>((presented - now) / 1000),
+                          static_cast<long long>((at_update - now) / 1000),
+                          static_cast<long long>((after_update - at_update) / 1000),
+                          static_cast<long long>((at_compose - after_update) / 1000),
+                          static_cast<long long>((presented - at_compose) / 1000));
+            boot_step(line);
+        }
         const float frame_ms = static_cast<float>(presented - previous) / 1000.0f;
         app::Telemetry &telemetry = shell.telemetry();
         if (frames == 1)
