@@ -76,8 +76,10 @@ class ArtFetcher
 
     struct Progress
     {
-        int total = 0;
-        int done = 0;      // looked for, found or not
+        int total = 0;     // games box art is asked for
+        int jobs = 0;      // every game the run looks at: those, and the ones
+                           // asked only a full cover or a disc picture
+        int done = 0;      // of jobs: looked for, found or not
         int found = 0;     // downloaded
         int missing = 0;   // no picture in the set
         int failed = 0;    // the network or the console said no

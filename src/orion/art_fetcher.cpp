@@ -170,6 +170,7 @@ bool ArtFetcher::start(std::vector<ArtJob> jobs, std::string log_path)
         // A job for a full cover alone is not box art: not counted.
         progress_.total = static_cast<int>(std::count_if(
             jobs.begin(), jobs.end(), [](const ArtJob &job) { return !job.full_only; }));
+        progress_.jobs = static_cast<int>(jobs.size());
         finished_ = false;
         names_.clear();
         for (const ArtJob &job : jobs)

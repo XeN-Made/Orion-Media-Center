@@ -1944,19 +1944,21 @@ class Library final : public app::Concept
             // The game looked for now, and under the bar the next few.
             const orion::ArtFetcher::Progress now = art_.progress();
             const std::vector<std::string> waiting = art_.waiting(4);
-            add(waiting.empty() ? trf("Downloading box art  ·  {0} of {1}",
-                                      {std::to_string(now.done), std::to_string(now.total)})
-                                : trf("Downloading box art for {0}  ·  {1} of {2}",
-                                      {waiting.front(), std::to_string(now.done + 1),
-                                       std::to_string(now.total)}),
-                now.total > 0 ? static_cast<float>(now.done) / static_cast<float>(now.total)
-                              : -1.0f);
+            // Of every game the run looks at (jobs): a game asked only its
+            // case's back or its disc's picture is counted like the rest.
+            add(waiting.empty()
+                    ? trf("Downloading box art  ·  {0} of {1}",
+                          {std::to_string(now.done), std::to_string(now.jobs)})
+                    : trf("Downloading box art for {0}  ·  {1} of {2}",
+                          {waiting.front(), std::to_string(std::min(now.done + 1, now.jobs)),
+                           std::to_string(now.jobs)}),
+                now.jobs > 0 ? static_cast<float>(now.done) / static_cast<float>(now.jobs) : -1.0f);
             if (waiting.size() > 1)
             {
                 std::string next = waiting[1];
                 for (std::size_t i = 2; i < waiting.size(); ++i)
                     next += ", " + waiting[i];
-                const int more = now.total - now.done - static_cast<int>(waiting.size());
+                const int more = now.jobs - now.done - static_cast<int>(waiting.size());
                 out.back().detail =
                     more > 0 ? trf("Next: {0} and {1} more", {next, std::to_string(more)})
                              : trf("Next: {0}", {next});
@@ -7429,9 +7431,12 @@ class Library final : public app::Concept
                 remember_tried(missing);
             remember_tried(art_.take_missing_full(), "tried-full.txt");
             remember_tried(art_.take_missing_disc(), "tried-disc.txt");
-            const orion::ArtFetcher::Progress now = art_.progress();
-            settings_.set_art_status(trf("Found {0} of {1} so far…",
-                                         {std::to_string(now.found), std::to_string(now.total)}));
+            // A run for case backs and disc pictures alone asks no box art:
+            // nothing to count.
+            if (const orion::ArtFetcher::Progress now = art_.progress(); now.total > 0)
+                settings_.set_art_status(
+                    trf("Found {0} of {1} so far…",
+                        {std::to_string(now.found), std::to_string(now.total)}));
         }
         if (!art_.take_finished())
             return;
@@ -7445,6 +7450,12 @@ class Library final : public app::Concept
             start_art(false);
             if (art_.running())
                 return;
+        }
+        // Only case backs and disc pictures were asked: no box art to report.
+        if (done.total == 0 && done.failed == 0)
+        {
+            settings_.set_art_status(tr("Every game already has its box art"));
+            return;
         }
         std::string summary =
             trf("Found {0} of {1}", {std::to_string(done.found), std::to_string(done.total)});

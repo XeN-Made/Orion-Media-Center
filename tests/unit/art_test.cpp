@@ -459,6 +459,8 @@ TEST(ArtFetcher, DownloadsDiscPictures)
     const orion::ArtFetcher::Progress done = art.progress();
     EXPECT_EQ(done.total, 1); // the box art asked for; discs aside
     EXPECT_EQ(done.found, 1);
+    // Every game looked at is counted, so "done of jobs" ends whole.
+    EXPECT_EQ(done.jobs, 3);
     EXPECT_EQ(done.done, 3);
     std::string bytes;
     ASSERT_TRUE(save::read_file(discs + "/Quiet Bay.png", &bytes));
