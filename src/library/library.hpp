@@ -222,6 +222,11 @@ struct Library
     // Grows each time the library is scanned again while ORION runs: a design
     // that keeps indices into titles rebuilds when it changes.
     int generation = 0;
+    // The picture of the disc of the game being started (app::Context's
+    // disc_wanted), for the launch scene: its file and its texture, 0 while
+    // there is none. The app loads it (library::load_disc).
+    std::string disc_file;
+    std::uint32_t disc_texture = 0;
 };
 
 // The three shelves the Library groups titles on.

@@ -547,9 +547,35 @@ int main(int argc, char **argv)
         };
         const Kind kinds[] = {
             {"disc", "", 135.0f / 170.0f, 0x1b62e6},
+            {"disc-art", "", 135.0f / 190.0f, 0xe9eaee},
             {"cartridge", "Nintendo - Nintendo 64", 178.0f / 127.0f, 0x4b4e55},
             {"handheld", "Nintendo - Game Boy Color", 1.0f, 0x4b4e55},
         };
+        // An invented disc picture, as a source's are: round, its hole and
+        // corners clear, bands of colour and a pale hub.
+        constexpr int kDisc = 256;
+        std::vector<unsigned char> disc(static_cast<std::size_t>(kDisc) * kDisc * 4, 0);
+        for (int y = 0; y < kDisc; ++y)
+        {
+            for (int x = 0; x < kDisc; ++x)
+            {
+                const float dx = (static_cast<float>(x) + 0.5f) / kDisc * 2.0f - 1.0f;
+                const float dy = (static_cast<float>(y) + 0.5f) / kDisc * 2.0f - 1.0f;
+                const float r = std::sqrt(dx * dx + dy * dy);
+                if (r > 1.0f || r < 0.12f)
+                    continue;
+                unsigned char *p = &disc[(static_cast<std::size_t>(y) * kDisc + x) * 4];
+                const bool hub = r < 0.3f;
+                const bool band = dy > 0.25f && dy < 0.5f;
+                p[0] = hub ? 0xd8 : band ? 0xf2 : 0x1c;
+                p[1] = hub    ? 0xdc
+                       : band ? 0xb0
+                              : static_cast<unsigned char>(0x50 + 60.0f * (dy + 1.0f));
+                p[2] = hub ? 0xe4 : band ? 0x3c : 0xa8;
+                p[3] = 255;
+            }
+        }
+        const std::uint32_t disc_art = renderer.batch().create_texture(kDisc, kDisc, disc.data());
         // Frames at these ages (ticks of 1/60 s).
         constexpr int kFrames[] = {14, 34, 50, 70, 88, 104, 116, 140};
         for (const Kind &kind : kinds)
@@ -560,6 +586,8 @@ int main(int argc, char **argv)
             game.medium = hui::orion::medium_of(kind.system);
             game.machine = hui::orion::machine_of(kind.system);
             game.machine_body = hui::gfx::Color::rgb(hui::orion::machine_colour(kind.system));
+            if (std::string_view(kind.name) == "disc-art")
+                game.disc_art = disc_art;
             hui::orion::LaunchScene scene;
             scene.begin(game);
             int age = 0;
@@ -841,6 +869,7 @@ int main(int argc, char **argv)
                                              titles.state_dir + "/art");
         }
         hui::library::load_full_covers(titles, shell.full_covers(), renderer.batch(), 8);
+        hui::library::load_disc(titles, shell.disc_wanted(), renderer.batch());
         ++frames;
         if (!tour.capture().empty())
         {

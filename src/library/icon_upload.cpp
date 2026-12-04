@@ -306,6 +306,22 @@ int load_full_covers(Library &library, const std::vector<std::string> &ids, gfx:
     return uploaded;
 }
 
+void load_disc(Library &library, const std::string &file, gfx::GlBatch &batch)
+{
+    if (file == library.disc_file)
+        return;
+    if (library.disc_texture != 0)
+        batch.delete_texture(library.disc_texture);
+    library.disc_texture = 0;
+    library.disc_file = file;
+    std::string bytes;
+    Image image;
+    if (file.empty() || !save::read_file(file, &bytes, kMaxFile) ||
+        !decode_png(bytes, kDiscSize, &image))
+        return;
+    library.disc_texture = batch.create_texture(image.width, image.height, image.rgba.data());
+}
+
 // A decoder's keys: the kind of picture ('i' icon, 's' sharp copy, 'f' full
 // cover), a colon, the title's id.
 void ask_wanted_icons(Library &library, std::vector<std::string> *ids, PictureDecoder &decoder)

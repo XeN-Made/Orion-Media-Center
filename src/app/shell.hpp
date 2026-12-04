@@ -69,6 +69,11 @@ class Shell
     {
         return context_.full_covers;
     }
+    // The disc picture the designs show now (Context::disc_wanted).
+    const std::string &disc_wanted() const
+    {
+        return context_.disc_wanted;
+    }
     // Full covers downloaded since the last call (title id, path).
     std::vector<std::pair<std::string, std::string>> take_new_full_covers()
     {

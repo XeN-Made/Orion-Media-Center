@@ -290,6 +290,30 @@ std::vector<std::string> gametdb_full_covers(std::string_view platform, std::str
     return urls;
 }
 
+std::string gametdb_disc_platform(std::string_view system)
+{
+    if (system == "Nintendo - GameCube" || system == "Nintendo - Wii")
+        return "wii";
+    if (system == "Nintendo - Wii U")
+        return "wiiu";
+    return "";
+}
+
+std::vector<std::string> gametdb_discs(std::string_view platform, std::string_view id)
+{
+    std::vector<std::string> urls;
+    for (const char *size : {"discM", "disc"})
+    {
+        // Only the Wii U folder has the larger size.
+        if (std::string_view(size) == "discM" && platform != "wiiu")
+            continue;
+        for (const std::string &region : gametdb_regions(platform, id))
+            urls.push_back("https://art.gametdb.com/" + std::string(platform) + "/" + size + "/" +
+                           region + "/" + std::string(id) + ".png");
+    }
+    return urls;
+}
+
 std::vector<std::string> gametdb_covers(std::string_view platform, std::string_view id)
 {
     const std::vector<std::string> regions = gametdb_regions(platform, id);

@@ -40,6 +40,10 @@ struct ArtJob
     // The box art it has (a file), for a source that keeps a back and a
     // spine apart from the front: the full cover is put together with it.
     std::string front_file;
+    // Where its disc's picture goes (GameTDB's, for the launch scene), when
+    // one is wanted; empty for none. With full_only and no full_target, only
+    // the disc is asked.
+    std::string disc_target;
 };
 
 struct ArtFound
@@ -115,6 +119,8 @@ class ArtFetcher
     std::vector<std::string> take_missing();
     // The same for full covers.
     std::vector<std::string> take_missing_full();
+    // The same for disc pictures.
+    std::vector<std::string> take_missing_disc();
     // Stops after the request in flight; waits for the thread.
     void cancel();
     // Stops after the request in flight, without waiting (a RomM game
@@ -147,6 +153,7 @@ class ArtFetcher
     std::vector<ArtFound> found_;
     std::vector<std::string> missing_;
     std::vector<std::string> missing_full_;
+    std::vector<std::string> missing_disc_;
     bool finished_ = false;
 };
 

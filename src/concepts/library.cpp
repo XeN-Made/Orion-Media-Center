@@ -1306,6 +1306,12 @@ class Library final : public app::Concept
                 context_.exit_requested = true;
         }
         launch_scene_.update(dt);
+        if (launch_scene_.running())
+            launch_scene_.set_disc_art(context_.library.disc_file == context_.disc_wanted
+                                           ? context_.library.disc_texture
+                                           : 0u);
+        else
+            context_.disc_wanted.clear();
         launch_shown_ = std::max(0.0f, launch_shown_ - dt);
         launch_pending_ = std::max(0.0f, launch_pending_ - dt);
         launch_card_.target = launch_shown_ > 0.0f ? 1.0f : 0.0f;
@@ -7153,6 +7159,9 @@ class Library final : public app::Concept
             game.cartridge_aspect = cartridge.height / cartridge.width;
         }
         launch_scene_.begin(game);
+        // Its disc's own picture, where one was downloaded: the app reads
+        // it now, and the scene takes it when it is there (update()).
+        context_.disc_wanted = disc && wants_disc(title) ? disc_file(title) : std::string();
     }
 
     // Hands a request to the launch helper: it goes into
@@ -7195,6 +7204,8 @@ class Library final : public app::Concept
         if (wants_full_cover(title))
             job.full_target =
                 folder + "/full/" + title.system + "/" + library::art_stem(title.rom) + ".png";
+        if (wants_disc(title))
+            job.disc_target = disc_file(title);
         job.front_file = title.icon.empty() ? job.target : title.icon;
         if (!title.remote_cover.empty())
         {
@@ -7203,6 +7214,21 @@ class Library final : public app::Concept
                 orion::romm_headers_for(romm_base(), romm_token(), title.remote_cover);
         }
         return job;
+    }
+
+    // Where a game's disc picture is kept (the launch scene's), found or not.
+    std::string disc_file(const Title &title) const
+    {
+        return orion::art_folder(prefs_, context_.library.state_dir) + "/disc/" + title.system +
+               "/" + library::art_stem(title.rom) + ".png";
+    }
+
+    // A game whose disc has a picture to download: the launch scene is on,
+    // and it is on a system GameTDB keeps discs for, by an ID it has.
+    bool wants_disc(const Title &title) const
+    {
+        return prefs_.launch_animation && title.is_rom() && !library::cover_id(title).empty() &&
+               !library::gametdb_disc_platform(title.system).empty();
     }
 
     // A game whose case could have its full cover downloaded: shown as a 3D
@@ -7259,19 +7285,32 @@ class Library final : public app::Concept
             if (!retry && jobs.size() >= kArtPerRun)
                 break;
         }
-        if (jobs.size() >= kArtPerRun || !prefs_.cases_3d)
+        if (jobs.size() >= kArtPerRun)
             return jobs;
+        // What a game with box art still lacks: its case's full cover (3D
+        // cases) and its disc's picture (the launch scene), each asked once.
         std::string tried_full;
+        std::string tried_disc;
         save::read_file(state + "/art/tried-full.txt", &tried_full, 1u << 20);
+        save::read_file(state + "/art/tried-disc.txt", &tried_disc, 1u << 20);
         for (const int index : order)
         {
             const Title &title = titles()[static_cast<std::size_t>(index)];
-            if (title.icon.empty() || !title.remote.empty() || !wants_full_cover(title) ||
-                tried_full.find(title.id + "\n") != std::string::npos ||
-                full_asked_.count(title.id) != 0)
+            if (title.icon.empty() || !title.remote.empty() || full_asked_.count(title.id) != 0)
+                continue;
+            const bool full = prefs_.cases_3d && wants_full_cover(title) &&
+                              tried_full.find(title.id + "\n") == std::string::npos;
+            const bool disc = wants_disc(title) &&
+                              tried_disc.find(title.id + "\n") == std::string::npos &&
+                              !game_file_here(disc_file(title));
+            if (!full && !disc)
                 continue;
             orion::ArtJob job = art_job(title);
             job.full_only = true;
+            if (!full)
+                job.full_target.clear();
+            if (!disc)
+                job.disc_target.clear();
             jobs.push_back(std::move(job));
             if (jobs.size() >= kArtPerRun)
                 break;
@@ -7386,6 +7425,7 @@ class Library final : public app::Concept
             if (const std::vector<std::string> missing = art_.take_missing(); !missing.empty())
                 remember_tried(missing);
             remember_tried(art_.take_missing_full(), "tried-full.txt");
+            remember_tried(art_.take_missing_disc(), "tried-disc.txt");
             const orion::ArtFetcher::Progress now = art_.progress();
             settings_.set_art_status(trf("Found {0} of {1} so far…",
                                          {std::to_string(now.found), std::to_string(now.total)}));
@@ -7395,6 +7435,7 @@ class Library final : public app::Concept
         const orion::ArtFetcher::Progress done = art_.progress();
         remember_tried(art_.take_missing());
         remember_tried(art_.take_missing_full(), "tried-full.txt");
+        remember_tried(art_.take_missing_disc(), "tried-disc.txt");
         // More games without art: the next run goes on from them.
         if (std::exchange(art_more_, false) && prefs_.auto_art)
         {

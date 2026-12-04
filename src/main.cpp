@@ -960,6 +960,9 @@ int main()
             }
         }
         library::ask_full_covers(titles, shell.full_covers(), renderer.batch(), decoder);
+        // The disc of a game being started: one small picture, read as the
+        // launch scene begins (its disc shows a moment later).
+        library::load_disc(titles, shell.disc_wanted(), renderer.batch());
         // What has been decoded since the last frame: a few uploads a frame.
         library::upload_pictures(titles, decoder, renderer.batch(), 3);
         // Box art ORION downloaded: loaded as the scan's icons were (a

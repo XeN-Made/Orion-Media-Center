@@ -456,7 +456,8 @@ Settings says so.
   and Dreamcast, and cardboard boxes for NES, SNES, N64 and Game Boy, Game
   Boy Color and Game Boy Advance games. Starting a game opens its case: its
   disc or cartridge lifts out and goes into its console or handheld (not
-  with reduced motion). The one
+  with reduced motion); GameCube, Wii and Wii U discs wear their own print
+  where the box art source has one. The one
   in focus faces you; the others turn toward the middle, showing their
   spines, and turn back as the shelf slides. Settings, Library, **3D cases**
   off shows them flat.

@@ -220,6 +220,12 @@ std::vector<std::string> ArtFetcher::take_missing_full()
     return std::exchange(missing_full_, {});
 }
 
+std::vector<std::string> ArtFetcher::take_missing_disc()
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return std::exchange(missing_disc_, {});
+}
+
 void ArtFetcher::cancel()
 {
     cancel_ = true;
@@ -408,6 +414,43 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
     };
     const auto fetch_full = [&](const ArtJob &job)
     { return job.system == kPs2 ? full_from_opl(job) : full_from_gametdb(job); };
+    // GameTDB's picture of the game's disc, by its ID, for the launch scene.
+    // Nothing reports it: the scene looks for the file when the game starts.
+    const auto fetch_disc = [&](const ArtJob &job)
+    {
+        const std::string platform = library::gametdb_disc_platform(job.system);
+        if (job.disc_target.empty() || platform.empty() || job.serial.empty())
+            return;
+        bool offline = false;
+        for (const std::string &url : library::gametdb_discs(platform, job.serial))
+        {
+            std::string bytes;
+            std::string error;
+            if (get_(url, kMaxPicture, &bytes, &error) && is_picture(bytes))
+            {
+                const std::size_t slash = job.disc_target.rfind('/');
+                const bool kept = slash != std::string::npos &&
+                                  make_directories(job.disc_target.substr(0, slash)) &&
+                                  save::write_atomic(job.disc_target, bytes).empty();
+                append_line(log_path,
+                            job.system + "/" + job.rom_file +
+                                (kept ? ": disc: " + url : ": cannot write " + job.disc_target));
+                return;
+            }
+            if (!error.empty() && !not_there(error))
+            {
+                offline = true;
+                break;
+            }
+        }
+        append_line(log_path, job.system + "/" + job.rom_file +
+                                  (offline ? ": disc: no network" : ": no disc picture"));
+        if (!offline)
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            missing_disc_.push_back(job.id);
+        }
+    };
     // XboxUnity's sleeve for an Xbox 360 game (back, spine and front), by
     // its title ID. False, logged, when it has none.
     const auto xboxunity_sleeve = [&](const ArtJob &job, std::string *bytes, std::string *cover)
@@ -469,10 +512,12 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             settle(job, &Progress::failed, "skipped (no network)", "");
             continue;
         }
-        // Only the full cover: the box art is there already.
+        // Only the full cover and the disc: the box art is there already.
         if (job.full_only)
         {
-            if (job.system == kXbox360 && !job.serial.empty())
+            fetch_disc(job);
+            const bool sleeve = job.system == kXbox360 && !job.serial.empty();
+            if (!job.full_target.empty() && sleeve)
             {
                 std::string bytes;
                 std::string cover;
@@ -483,7 +528,7 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
                     missing_full_.push_back(job.id);
                 }
             }
-            else
+            else if (!job.full_target.empty())
                 fetch_full(job);
             const std::lock_guard<std::mutex> lock(mutex_);
             ++progress_.done;
@@ -559,6 +604,7 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             keep(job, bytes, used);
             if (!job.full_target.empty())
                 fetch_full(job);
+            fetch_disc(job);
             continue;
         }
         const std::string folder =

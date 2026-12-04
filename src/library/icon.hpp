@@ -106,6 +106,11 @@ int load_wide_icons(Library &library, const std::vector<std::string> &ids,
 constexpr int kFullSize = 1600;
 int load_full_covers(Library &library, const std::vector<std::string> &ids, gfx::GlBatch &batch,
                      int budget);
+// The one disc picture a design wants now (a file; empty for none) as
+// Library::disc_texture: read once per file, and let go when another or
+// none is wanted. A file that is not there or not a picture leaves it 0.
+constexpr int kDiscSize = 512;
+void load_disc(Library &library, const std::string &file, gfx::GlBatch &batch);
 
 // The same three with the reading and decoding on a PictureDecoder's thread
 // (library/picture_decoder.hpp), so that no frame waits for a drive or a

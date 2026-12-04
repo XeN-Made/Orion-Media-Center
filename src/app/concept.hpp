@@ -89,6 +89,9 @@ struct Context
     // Full covers a design downloaded (title id, path): the app attaches
     // them to their titles (Title::full_cover).
     std::vector<std::pair<std::string, std::string>> new_full_covers = {};
+    // The picture of a disc a design shows now (a file; empty for none): the
+    // app keeps its texture in library.disc_texture (library::load_disc).
+    std::string disc_wanted = {};
     // This app's version (param.json's contentVersion, "01.000.010"); empty
     // when unknown (a PC).
     std::string version = {};

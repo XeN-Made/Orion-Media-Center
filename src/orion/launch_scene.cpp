@@ -132,6 +132,16 @@ void LaunchScene::draw_disc(gfx::DrawList &list, float cx, float cy, float rx, f
         fill(list, {cx - rx * scale, cy - ry * scale, 2.0f * rx * scale, 2.0f * ry * scale}, top,
              bottom, {0.5f, 0.5f}, texture, uv);
     };
+    // Its own picture has the rim, the hub and the hole in it: only the
+    // light across it is added.
+    if (game_.disc_art != 0)
+    {
+        ellipse(0.985f, Color::rgb(0xe3e7ee), Color::rgb(0xaab0bb));
+        ellipse(1.0f, kWhite, Color::rgb(0xe2e2e2), game_.disc_art);
+        ellipse(0.965f, Color::rgb(0xffffff, 0.14f), Color::rgb(0xffffff, 0.0f));
+        ellipse(0.11f, Color::rgb(0x0b0d12), Color::rgb(0x0b0d12));
+        return;
+    }
     // Its rim, the print on it, the clear ring round the hub and the hole.
     ellipse(1.0f, Color::rgb(0xe3e7ee), Color::rgb(0xaab0bb));
     if (game_.print != 0)

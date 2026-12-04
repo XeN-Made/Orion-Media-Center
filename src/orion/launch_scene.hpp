@@ -49,6 +49,9 @@ struct LaunchGame
     // cartridge's label (LaunchScene::kLabelAspect wide).
     std::uint32_t print = 0;
     gfx::Rect print_uv = gfx::kFullUv;
+    // A picture of the disc itself (round, its hole clear), shown in place
+    // of the print when there is one; 0 for none.
+    std::uint32_t disc_art = 0;
     gfx::Color cartridge = gfx::Color::rgb(0x8b8e94);
     float cartridge_aspect = 0.62f; // its height / width
 };
@@ -71,6 +74,12 @@ class LaunchScene
     using CartridgePainter = std::function<void(gfx::DrawList &, const gfx::Rect &)>;
 
     void begin(const LaunchGame &game);
+    // The disc's own picture, which may arrive after the scene began (it
+    // is read as the game starts); 0 goes back to the print.
+    void set_disc_art(std::uint32_t texture)
+    {
+        game_.disc_art = texture;
+    }
     void update(float dt);
     void draw(gfx::DrawList &list, const CartridgePainter &painter = {}) const;
 
