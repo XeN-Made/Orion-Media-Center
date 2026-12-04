@@ -541,12 +541,112 @@ int prefer_saved_icons(Library &library, const std::string &folder)
 
 ScanOptions console_defaults()
 {
+    // ShadowMountPlus's built-in list: its README, "Game locations and
+    // scanning". A game it mounts from any of them must be listed here too.
     ScanOptions options;
-    options.roots = {"/data/homebrew", "/mnt/ext0/homebrew"};
+    options.roots = {"/data/homebrew", "/data/etaHEN/games"};
+    std::vector<std::string> drives;
     for (int usb = 0; usb < 8; ++usb)
-        options.roots.push_back("/mnt/usb" + std::to_string(usb) + "/homebrew");
+        drives.push_back("/mnt/usb" + std::to_string(usb));
+    drives.emplace_back("/mnt/ext0");
+    drives.emplace_back("/mnt/ext1");
+    for (const std::string &drive : drives)
+    {
+        options.roots.push_back(drive + "/homebrew");
+        options.roots.push_back(drive + "/etaHEN/games");
+    }
+    // The drives' own roots last: a game copied straight onto one.
+    options.roots.insert(options.roots.end(), drives.begin(), drives.end());
     options.icon_cache = "/data/shadowmount/icon-cache";
     return options;
+}
+
+namespace
+{
+
+std::string_view trimmed(std::string_view text)
+{
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0)
+        text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0)
+        text.remove_suffix(1);
+    return text;
+}
+
+// A folder as ORION lists it: absolute, no trailing slash.
+std::string clean_folder(std::string_view text)
+{
+    std::string folder(trimmed(text));
+    if (folder.size() >= 2 && folder.front() == '"' && folder.back() == '"')
+        folder = folder.substr(1, folder.size() - 2);
+    while (folder.size() > 1 && folder.back() == '/')
+        folder.pop_back();
+    return folder.empty() || folder.front() != '/' ? std::string() : folder;
+}
+
+bool truthy(std::string_view value)
+{
+    return value == "1" || value == "true" || value == "yes" || value == "on";
+}
+
+} // namespace
+
+void follow_shadowmount(ScanOptions *options, std::string_view config, std::string_view manual)
+{
+    std::vector<std::string> paths;
+    int depth = 0;
+    std::string section;
+    std::size_t at = 0;
+    while (at < config.size())
+    {
+        std::size_t end = config.find('\n', at);
+        if (end == std::string_view::npos)
+            end = config.size();
+        const std::string_view line = trimmed(config.substr(at, end - at));
+        at = end + 1;
+        if (line.empty() || line.front() == '#' || line.front() == ';')
+            continue;
+        if (line.front() == '[')
+        {
+            section = std::string(trimmed(line.substr(1, line.find(']') - 1)));
+            continue;
+        }
+        const std::size_t equals = line.find('=');
+        if (equals == std::string_view::npos)
+            continue;
+        const std::string_view key = trimmed(line.substr(0, equals));
+        const std::string_view value = trimmed(line.substr(equals + 1));
+        // Version 2 keeps them in [scan]; the older file, anywhere.
+        const bool scan = section == "scan";
+        if ((scan && key == "path") || key == "scanpath")
+        {
+            if (std::string folder = clean_folder(value); !folder.empty() && paths.size() < 64)
+                paths.push_back(std::move(folder));
+        }
+        else if ((scan && key == "depth") || key == "scan_depth")
+            depth = std::atoi(std::string(value).c_str());
+        else if (key == "recursive_scan" && truthy(value))
+            depth = 2;
+    }
+    if (!paths.empty())
+        options->roots = std::move(paths);
+    if (depth >= 1)
+        options->depth = std::min(depth, 2);
+
+    at = 0;
+    while (at < manual.size())
+    {
+        std::size_t end = manual.find('\n', at);
+        if (end == std::string_view::npos)
+            end = manual.size();
+        const std::string_view line = trimmed(manual.substr(at, end - at));
+        at = end + 1;
+        if (line.empty() || line.front() == '#')
+            continue;
+        if (std::string folder = clean_folder(line);
+            !folder.empty() && options->titles.size() < 256)
+            options->titles.push_back(std::move(folder));
+    }
 }
 
 std::vector<Title> scan(const ScanOptions &options)
@@ -561,41 +661,65 @@ std::vector<Title> scan(const ScanOptions &options)
                            [&](const Title &title) { return title.id == id; });
     };
 
+    // A folder with its metadata is a title; true when it was one (listed
+    // now, or already).
+    const auto add_folder = [&](const std::string &path)
+    {
+        Title title;
+        std::string metadata;
+        const bool json = save::read_file(path + "/sce_sys/param.json", &metadata, kMaxMetadata);
+        if (!(json ? read_param_json(metadata, &title)
+                   : save::read_file(path + "/sce_sys/param.sfo", &metadata, kMaxMetadata) &&
+                         read_param_sfo(metadata, &title)))
+            return false;
+        if (known(title.id))
+            return true;
+        title.source = Source::folder;
+        title.path = path;
+        title.added = modified_time(path);
+        if (file_exists(path + "/sce_sys/icon0.png"))
+            title.icon = path + "/sce_sys/icon0.png";
+        titles.push_back(std::move(title));
+        return true;
+    };
+    const auto add_image = [&](const std::string &path, const std::string &name)
+    {
+        Title title;
+        if (!parse_image_name(name, &title))
+            return;
+        title.path = path;
+        title.added = modified_time(path);
+        images.push_back(std::move(title));
+    };
+    // The games in a folder; at depth 2, in the folders in it too.
+    const auto look_in =
+        [&](const std::string &folder, const std::vector<Entry> &entries, bool deeper)
+    {
+        for (const Entry &entry : entries)
+        {
+            const std::string path = folder + "/" + entry.name;
+            if (!entry.directory)
+                add_image(path, entry.name);
+            else if (!add_folder(path) && deeper)
+            {
+                for (const Entry &inner : visible_entries(path))
+                {
+                    const std::string inside = path + "/" + inner.name;
+                    if (inner.directory)
+                        add_folder(inside);
+                    else
+                        add_image(inside, inner.name);
+                }
+            }
+        }
+    };
+
     for (const std::string &root : options.roots)
     {
         save::ListingStats stats;
         const std::vector<Entry> entries = visible_entries(root, &stats);
         const std::size_t before = titles.size() + images.size();
-        for (const Entry &entry : entries)
-        {
-            const std::string path = root + "/" + entry.name;
-            Title title;
-            if (entry.directory)
-            {
-                std::string metadata;
-                const bool json =
-                    save::read_file(path + "/sce_sys/param.json", &metadata, kMaxMetadata);
-                if (!(json
-                          ? read_param_json(metadata, &title)
-                          : save::read_file(path + "/sce_sys/param.sfo", &metadata, kMaxMetadata) &&
-                                read_param_sfo(metadata, &title)))
-                    continue;
-                if (known(title.id))
-                    continue;
-                title.source = Source::folder;
-                title.path = path;
-                title.added = modified_time(path);
-                if (file_exists(path + "/sce_sys/icon0.png"))
-                    title.icon = path + "/sce_sys/icon0.png";
-                titles.push_back(std::move(title));
-            }
-            else if (parse_image_name(entry.name, &title))
-            {
-                title.path = path;
-                title.added = modified_time(path);
-                images.push_back(std::move(title));
-            }
-        }
+        look_in(root, entries, options.depth >= 2);
         if (options.report != nullptr)
         {
             // Every root gets a line, so a folder that comes back empty says why.
@@ -612,6 +736,18 @@ std::vector<Title> scan(const ScanOptions &options)
                               stats.stat_failures, stats.stat_error);
             options.report->push_back(line);
         }
+    }
+
+    // The games listed one by one, wherever they are.
+    for (const std::string &single : options.titles)
+    {
+        struct stat info = {};
+        if (::stat(single.c_str(), &info) != 0)
+            continue;
+        if (S_ISDIR(info.st_mode))
+            add_folder(single);
+        else
+            add_image(single, single.substr(single.rfind('/') + 1));
     }
 
     // Images last, so a folder of the same title is the one listed.

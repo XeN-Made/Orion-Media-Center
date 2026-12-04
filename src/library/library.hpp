@@ -221,6 +221,12 @@ struct ScanOptions
     // Folders whose children are titles, in priority order: the first copy of
     // a title ID wins, and a folder always wins over an image of the same ID.
     std::vector<std::string> roots;
+    // How deep under a root titles are looked for: 1, its children; 2, their
+    // children too (ShadowMountPlus's scan depth).
+    int depth = 1;
+    // Single titles, each a folder or an image wherever it is
+    // (ShadowMountPlus's manual.lst).
+    std::vector<std::string> titles;
     // ShadowMountPlus's icon cache: "<ID>-<size>-<stamp>-<n>.png" files, the
     // only artwork an image title has until it is mounted.
     std::string icon_cache;
@@ -231,8 +237,15 @@ struct ScanOptions
     std::vector<std::string> *report = nullptr;
 };
 
-// The places ShadowMountPlus scans by default on a console, and its cache.
+// The places ShadowMountPlus scans by default on a console, and its cache:
+// the homebrew and etaHEN/games folders of the console's storage, of every
+// USB drive and of the extended storage, and those drives' own roots.
 ScanOptions console_defaults();
+// Looks where the player told ShadowMountPlus to look: the scan paths of its
+// config.ini (which replace the built-in roots, as they do for it; "[scan]
+// path = ..." or the older "scanpath=..."), its scan depth, and the games
+// listed one per line in manual.lst. Either text may be empty.
+void follow_shadowmount(ScanOptions *options, std::string_view config, std::string_view manual);
 
 // Reads every root. Unreadable roots, folders without metadata and unknown
 // files are skipped silently; the result is sorted by name.

@@ -14,7 +14,9 @@ bug reports: the [ORION Discord](https://discord.gg/SS7N7ukzQv).
 
 **One library for everything**
 - PS5 and PS4 games, homebrew and media apps, found where ShadowMountPlus
-  mounts them (`/data/homebrew`, `/mnt/ext0/homebrew`, USB drives), and
+  looks for them (`homebrew` and `etaHEN/games` on the console, extended
+  storage and USB drives, the drives' roots, and the scan paths and
+  `manual.lst` set in its `config.ini`), and
   everything else on the home screen: installed PS4 and PS5 packages, and
   images ShadowMountPlus mounted from anywhere (exFAT images included).
 - Emulated games next to them: RetroArch (its folders and every playlist),
