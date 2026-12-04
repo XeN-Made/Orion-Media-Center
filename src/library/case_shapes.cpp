@@ -99,15 +99,17 @@ CaseShape case_shape_of(std::string_view system)
         {"Nintendo - Wii", keep_case(135.0f, 190.0f, 14.0f, 0xf2f4f6, false)},
         {"Nintendo - Wii U", keep_case(135.0f, 190.0f, 14.0f, 0x1f86d4, false)},
         {"Nintendo - GameCube", keep_case(130.0f, 184.0f, 14.0f, 0x16171b, false)},
-        {"Nintendo - Nintendo DS", keep_case(125.0f, 137.0f, 15.0f, 0xdfe4ea, true)},
-        {"Nintendo - Nintendo 3DS", keep_case(125.0f, 137.0f, 13.0f, 0xeceef1, false)},
+        // Wider than tall: the front's logo band is part of its width.
+        {"Nintendo - Nintendo DS", keep_case(136.0f, 124.0f, 15.0f, 0xdfe4ea, true)},
+        {"Nintendo - Nintendo 3DS", keep_case(136.0f, 124.0f, 13.0f, 0xeceef1, false)},
         {"Nintendo - Nintendo Entertainment System", box(127.0f, 178.0f, 32.0f)},
         {"Nintendo - Super Nintendo Entertainment System", box(178.0f, 127.0f, 38.0f)},
         {"Nintendo - Nintendo 64", box(178.0f, 127.0f, 38.0f)},
-        {"Nintendo - Game Boy", box(114.0f, 127.0f, 25.0f)},
-        {"Nintendo - Game Boy Color", box(114.0f, 127.0f, 25.0f)},
-        // Kept loose, as most are: the cartridge itself, in its grey.
-        {"Nintendo - Game Boy Advance", cartridge(57.5f, 35.5f, 8.0f, 0x4a4d53)},
+        // The Game Boys' square boxes, the system's band down the left of
+        // the print.
+        {"Nintendo - Game Boy", box(127.0f, 127.0f, 22.0f)},
+        {"Nintendo - Game Boy Color", box(127.0f, 127.0f, 22.0f)},
+        {"Nintendo - Game Boy Advance", box(127.0f, 127.0f, 22.0f)},
         {"Microsoft - Xbox", keep_case(135.0f, 190.0f, 14.0f, 0x16171b, false)},
         {"Microsoft - Xbox 360", keep_case(135.0f, 190.0f, 14.0f, 0x3f9a2e, false)},
         {"Sega - Mega Drive - Genesis", keep_case(140.0f, 188.0f, 26.0f, 0x111214, false)},
@@ -124,6 +126,13 @@ CaseShape case_shape_of(std::string_view system)
             return known.shape;
     }
     return keep_case(135.0f, 190.0f, 14.0f, 0x111214, false);
+}
+
+CaseShape cartridge_of(std::string_view system)
+{
+    if (system == "Nintendo - Game Boy Advance")
+        return cartridge(57.5f, 35.5f, 8.0f, 0x4a4d53);
+    return {};
 }
 
 CaseShape case_shape(const Title &title)

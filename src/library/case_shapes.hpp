@@ -48,6 +48,10 @@ CaseShape case_shape(const Title &title);
 // The case of a libretro system (its database name, "Sony - PlayStation 2").
 CaseShape case_shape_of(std::string_view system);
 
+// The cartridge inside a system's box, where ORION can draw it as it is
+// made (kind cartridge); any other kind: it has no such drawing.
+CaseShape cartridge_of(std::string_view system);
+
 // Where a full cover (the sleeve laid flat: back, spine, front, as GameTDB
 // and XboxUnity keep them and a scanner sees one) changes from back to spine
 // and from spine to front, as fractions of its width. The spine is in the
