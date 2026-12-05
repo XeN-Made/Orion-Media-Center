@@ -7295,13 +7295,17 @@ class Library final : public app::Concept
         // can be asked for, by the game's name: a PS4 or PS5 game's, and
         // those of the systems no free source keeps (the PSP's).
         const bool server = !art_server_.empty();
+        // Homebrew and tools were never sold in a case: only what stands on
+        // the Games shelf is asked for.
         if (!title.is_rom())
-            return server && title.category == library::Category::game &&
+            return server && library::shelf_of(title) == library::Shelf::games &&
                    title.platform != library::Platform::unknown;
         const bool has_id = !library::cover_id(title).empty();
         // A jewel case: its back and spine, the booklet stays the box art.
+        // A game whose file says no ID (a .chd) is known to the server by
+        // its name.
         if (title.system == "Sony - PlayStation")
-            return has_id;
+            return has_id || server;
         if (library::case_shape(title).kind != library::CaseKind::keep_case)
             return false;
         const std::string platform = library::gametdb_full_platform(title.system);

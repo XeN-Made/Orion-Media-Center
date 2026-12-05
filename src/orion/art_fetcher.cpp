@@ -474,6 +474,10 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
                 offline = true;
             return false;
         };
+        // The database goes by the serial: a game whose file said none is
+        // the art server's to find, by its name.
+        if (job.serial.empty())
+            return no_full(job, false);
         // The database keeps the two PlayStations apart.
         const char *folder = job.system == kPs1 ? "PS1" : "PS2";
         const std::string back_url = library::opl_art_url(job.serial, "COV2", folder);
