@@ -462,11 +462,14 @@ Settings says so.
   spines, and turn back as the shelf slides. Settings, Library, **3D cases**
   off shows them flat.
 - **Backs and spines**: a game with a full cover (back, spine and front in
-  one picture) wears it all round its case. GameCube, Wii, Wii U, Switch and
-  DS games get theirs from GameTDB with their box art, Xbox 360 games their
-  whole sleeve, PS2 and PS1 games their back and spine by the disc's serial
-  (a PS1 game kept as `.bin`, `.cue`, `.img`, `.iso` or `.pbp`: a `.chd`
-  does not say which game it is). In Cases view the **right stick** turns the case in focus as
+  one picture) wears it all round its case. GameCube, Wii, Wii U, Switch, DS
+  and 3DS games get theirs from GameTDB with their box art, Xbox 360 games
+  their whole sleeve, PS2 and PS1 games their back and spine by the disc's
+  serial. PSP and PS4 games, the few PS5 games anyone has scanned, and what
+  those sources miss get theirs from ORION's art server
+  (`art.orion.gripe`, [how it works](docs/platform/ART_SERVER.md)): it is
+  told the system and the game's name, nothing else, and the word `off` in
+  `/data/orion/art-server.txt` asks no server. In Cases view the **right stick** turns the case in focus as
   far as you push it, past its spine to its back, and lets it swing back;
   **Down** turns it round and leaves it there (Circle, or Down again, turns
 it to the front). A game with no full cover gets a back laid out from its
