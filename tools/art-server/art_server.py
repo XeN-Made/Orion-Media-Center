@@ -13,10 +13,13 @@ wants it afterwards.
     SCREENSCRAPER_DEVID=... SCREENSCRAPER_DEVPASSWORD=... \\
         python3 art_server.py --cache /var/lib/orion-art --port 8787
 
+With THEGAMESDB_KEY set too, a back or front ScreenScraper has not is
+looked for at TheGamesDB, which answers to a key of its own.
+
 Put it behind a web server that speaks HTTPS (docs/platform/ART_SERVER.md).
 
     GET /v1/cover?system=<system>&name=<game>&kind=back|side|front|texture
-        200 the picture (PNG), 404 none, 429 asked too often, 503 try later
+        200 the picture (PNG or JPEG), 404 none, 429 asked too often, 503 try later
     GET /v1/health
         200 "ok" and what is kept
     GET /browse/            (only with --browse)
@@ -53,6 +56,30 @@ KINDS = {
     "front": "box-2D",
     "texture": "box-texture",
 }
+
+# TheGamesDB: the second source, asked for the backs and fronts ScreenScraper
+# has not. Its numbers for the systems it is asked about.
+GAMES_API = "https://api.thegamesdb.net/v1.1/"
+GAMES_SYSTEMS = {
+    "ps4": 4919,
+    "ps5": 4980,
+    "Sony - PlayStation": 10,
+    "Sony - PlayStation 2": 11,
+    "Sony - PlayStation Portable": 13,
+    "Sony - PlayStation Vita": 39,
+    "Nintendo - GameCube": 2,
+    "Nintendo - Wii": 9,
+    "Nintendo - Wii U": 38,
+    "Nintendo - Nintendo DS": 8,
+    "Nintendo - Nintendo 3DS": 4912,
+    "Nintendo - Switch": 4971,
+    "Microsoft - Xbox": 14,
+    "Microsoft - Xbox 360": 15,
+    "Sega - Dreamcast": 16,
+    "Sega - Saturn": 17,
+}
+GAMES_KINDS = {"back": "back", "front": "front"}  # its "side" of a box, by ORION's kind
+GAMES_REST = 3600  # after it refuses (its monthly allowance spent): not asked for so long
 
 # ScreenScraper's numbers for the systems, by the name ORION knows them by
 # (the libretro database's; "ps4" and "ps5" are the console's own games).
@@ -116,7 +143,9 @@ SEARCH = 2  # the way games are searched for: a miss by an older way is not beli
 MARKS = re.compile("[™®©]")  # trade mark signs in a console title's name
 BROWSE_FOR = 30 # the browser's list of what is kept: counted again after
 # A kept picture's file name: system, game, ScreenScraper's kind, region.
-PICTURE_NAME = re.compile(r"^(\d+)-([A-Za-z0-9_]+)-(box-2D-back|box-2D-side|box-2D|box-texture)-(\w+)\.png$")
+PICTURE_NAME = re.compile(
+    r"^(t?\d+)-([A-Za-z0-9_]+)-(box-2D-back|box-2D-side|box-2D|box-texture)-(\w+)\.(?:png|jpg)$"
+)
 MAX_PICTURE = 8 << 20
 MAX_NAME = 200
 
@@ -204,9 +233,14 @@ class Limiter:
 class ArtServer:
     """Finds a game's pictures at ScreenScraper and keeps what it finds."""
 
-    def __init__(self, cache: Path, login: dict[str, str], get=http_get, clock=time.time):
+    def __init__(self, cache: Path, login: dict[str, str], get=http_get, clock=time.time,
+                 games_key: str = ""):
         self.cache = cache
         self.login = login
+        self.games_key = games_key  # TheGamesDB's; empty: it is not asked
+        self.games_asked = 0
+        self.games_left: int | None = None  # what it says is left of the month's allowance
+        self.games_rest_until = 0.0
         self.get = get
         self.clock = clock
         self.pause = time.sleep
@@ -336,6 +370,122 @@ class ArtServer:
         return record if record.get("id") else None
 
     def picture(self, system: str, name: str, kind: str) -> bytes | None:
+        """The picture, from the folder, from ScreenScraper or, for what it
+        has not, from TheGamesDB; None when there is none. Raises TryLater
+        when ScreenScraper cannot say."""
+        found = self.scraped_picture(system, name, kind)
+        if found is None and self.games_key and kind in GAMES_KINDS:
+            found = self.games_picture(system, name, kind)
+        return found
+
+    # -- TheGamesDB --------------------------------------------------------
+
+    def games_ask(self, url: str, limit: int) -> bytes | None:
+        """A page of TheGamesDB's, or None when it cannot say: then it is
+        left alone for an hour, and nothing is kept as missing."""
+        if self.clock() < self.games_rest_until:
+            return None
+        with self.upstream:
+            self.games_asked += 1
+            try:
+                status, body = self.get(url, limit)
+            except TryLater:
+                status, body = 599, b""
+        if status != 200 or len(body) > limit:
+            self.games_rest_until = self.clock() + GAMES_REST
+            return None
+        return body
+
+    def games_find(self, system: str, name: str) -> dict | None:
+        """TheGamesDB's game of that name with the pictures of its box
+        ({"id", "name", "art": {kind: address}}), or None. Kept, found or
+        not; not kept when it could not say."""
+        number = GAMES_SYSTEMS.get(system)
+        wanted = plain(name)
+        if number is None or not wanted:
+            return None
+        key = hashlib.sha256(("%d\n%s" % (number, wanted)).encode("utf-8")).hexdigest()
+        path = self.cache / "games" / ("t" + key + ".json")
+        try:
+            kept = json.loads(path.read_text(encoding="utf-8"))
+            if kept.get("id") or self.clock() - kept.get("at", 0) < NOT_FOUND_FOR:
+                return kept if kept.get("id") else None
+        except (OSError, ValueError):
+            pass
+        query = {
+            "apikey": self.games_key,
+            "name": search_words(name),
+            "filter[platform]": str(number),
+            "include": "boxart",
+        }
+        body = self.games_ask(GAMES_API + "Games/ByGameName?" + urllib.parse.urlencode(query), 8 << 20)
+        if body is None:
+            return None
+        try:
+            answer = json.loads(body)
+            games = answer["data"]["games"] or []
+            boxes = (answer.get("include") or {}).get("boxart") or {}
+        except (ValueError, KeyError, TypeError):
+            self.games_rest_until = self.clock() + GAMES_REST
+            return None
+        left = answer.get("remaining_monthly_allowance")
+        if isinstance(left, int):
+            self.games_left = left
+        base = boxes.get("base_url") or {}
+        root = str(base.get("large") or base.get("original") or "")
+        art_of: dict[str, dict[str, str]] = {}
+        for game_id, pictures in (boxes.get("data") or {}).items():
+            for picture in pictures or []:
+                side = picture.get("side")
+                if picture.get("type") == "boxart" and side in GAMES_KINDS.values() and root:
+                    kind = next(k for k, v in GAMES_KINDS.items() if v == side)
+                    art_of.setdefault(str(game_id), {}).setdefault(kind, root + str(picture.get("filename", "")))
+        named = [
+            ([str(game.get("game_title", ""))], "back" in art_of.get(str(game.get("id")), {}), game)
+            for game in games
+            if isinstance(game, dict) and game.get("id")
+        ]
+        game = nearest(named, wanted)
+        record = {"at": self.clock(), "system": "t%d" % number, "v": SEARCH}
+        if game is not None:
+            record["id"] = str(game["id"])
+            record["name"] = str(game.get("game_title", ""))
+            record["asked"] = system
+            record["art"] = art_of.get(str(game["id"]), {})
+        write_atomic(path, json.dumps(record).encode("utf-8"))
+        return record if record.get("id") else None
+
+    def games_picture(self, system: str, name: str, kind: str) -> bytes | None:
+        """TheGamesDB's picture of the game's box (a JPEG), or None."""
+        game = self.games_find(system, name)
+        address = (game or {}).get("art", {}).get(kind)
+        if not address or not address.startswith("https://"):
+            return None
+        stem = re.sub(r"[^A-Za-z0-9-]", "_", "%s-%s-%s-tgdb" % (game["system"], game["id"], KINDS[kind]))
+        path = self.cache / "pictures" / (stem + ".jpg")
+        none = self.cache / "pictures" / (stem + ".none")
+        try:
+            return path.read_bytes()
+        except OSError:
+            pass
+        try:
+            if self.clock() - none.stat().st_mtime < NOT_FOUND_FOR:
+                return None
+        except OSError:
+            pass
+        body = self.games_ask(address, MAX_PICTURE)
+        if body is None:
+            return None
+        if not body.startswith(b"\xff\xd8\xff"):
+            write_atomic(none, b"")
+            return None
+        write_atomic(path, body)
+        self.listed = None
+        return body
+
+    # -- ScreenScraper's pictures ------------------------------------------
+
+    def scraped_picture(self, system: str, name: str, kind: str) -> bytes | None:
         """The picture, from the folder or from ScreenScraper; None when
         there is none. Raises TryLater when ScreenScraper cannot say."""
         media = KINDS.get(kind)
@@ -451,7 +601,7 @@ class ArtServer:
             except (OSError, ValueError):
                 continue
             if kept.get("id"):
-                known[(str(kept.get("system")), kept["id"])] = kept
+                known[(str(kept.get("system")), re.sub(r"[^A-Za-z0-9-]", "_", kept["id"]))] = kept
         kinds = {media: kind for kind, media in KINDS.items()}
         games: dict[tuple[str, str], dict] = {}
         pictures = size = missing = 0
@@ -469,7 +619,9 @@ class ArtServer:
             game = games.setdefault(
                 (number, game_id),
                 {
-                    "system": kept.get("asked") or by_number.get(int(number), "System %s" % number),
+                    "system": kept.get("asked")
+                    or (by_number.get(int(number)) if number.isdigit() else None)
+                    or "System %s" % number,
                     "id": game_id,
                     "name": kept.get("name") or "Game %s" % game_id,
                     "pictures": [],
@@ -517,9 +669,24 @@ def pick_game(body: bytes, wanted: str) -> dict | None:
     except (ValueError, KeyError, TypeError):
         return None
     games = [game for game in games if isinstance(game, dict) and game.get("id")]
-    for game in games:
-        names = [plain(str(n.get("text", ""))) for n in game.get("noms", [])]
-        if wanted in names:
+    return nearest(
+        [
+            (
+                [str(n.get("text", "")) for n in game.get("noms", []) if isinstance(n, dict)],
+                any(m.get("type") == KINDS["back"] for m in game.get("medias", [])),
+                game,
+            )
+            for game in games
+        ],
+        wanted,
+    )
+
+
+def nearest(named: list[tuple[list[str], bool, dict]], wanted: str) -> dict | None:
+    """Of a search's answers (each: its names, whether it has a back, the
+    game), the one asked for (wanted: plain()); None when none is it."""
+    for names, _, game in named:
+        if wanted in [plain(name) for name in names]:
             return game
     # No game of that very name: one whose name holds every word asked for
     # ("Horizon II: Forbidden West" for "Horizon Forbidden West"), or whose
@@ -529,10 +696,9 @@ def pick_game(body: bytes, wanted: str) -> dict | None:
     words = set(wanted.split())
     numbers = {word for word in words if word.isdigit()}
     best = None
-    for game in games:
-        has_back = any(m.get("type") == KINDS["back"] for m in game.get("medias", []))
-        for entry in game.get("noms", []):
-            theirs = set(plain(str(entry.get("text", ""))).split())
+    for names, has_back, game in named:
+        for name in names:
+            theirs = set(plain(name).split())
             if not theirs or {word for word in theirs if word.isdigit()} != numbers:
                 continue
             if words <= theirs or (len(theirs) >= 2 and theirs <= words):
@@ -571,6 +737,11 @@ def game_name(game: dict) -> str:
     return str(names[0]["text"]) if names else ""
 
 
+def picture_type(picture: bytes) -> str:
+    """ScreenScraper's are PNG, TheGamesDB's JPEG."""
+    return "image/jpeg" if picture.startswith(b"\xff\xd8\xff") else "image/png"
+
+
 def write_atomic(path: Path, data: bytes) -> None:
     scratch = path.with_name(path.name + ".part%d" % threading.get_ident())
     scratch.write_bytes(data)
@@ -593,7 +764,7 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse:
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
-            if status == 200 and kind == "image/png":
+            if status == 200 and kind.startswith("image/"):
                 self.send_header("Cache-Control", "public, max-age=2592000")
             self.end_headers()
             self.wfile.write(body)
@@ -606,8 +777,13 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse:
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/v1/health":
                 pictures = sum(1 for _ in (server.cache / "pictures").glob("*.png"))
-                self.say(200, ("ok\npictures kept: %d\nasked ScreenScraper: %d\n"
-                               % (pictures, server.asked)).encode("utf-8"))
+                pictures += sum(1 for _ in (server.cache / "pictures").glob("*.jpg"))
+                words = "ok\npictures kept: %d\nasked ScreenScraper: %d\n" % (pictures, server.asked)
+                if server.games_key:
+                    words += "asked TheGamesDB: %d\n" % server.games_asked
+                    if server.games_left is not None:
+                        words += "TheGamesDB allowance left: %d\n" % server.games_left
+                self.say(200, words.encode("utf-8"))
                 return
             if browse and url.path.startswith("/browse"):
                 self.browse(url.path[len("/browse"):])
@@ -633,7 +809,7 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse:
             if picture is None:
                 self.say(404, b"none\n")
             else:
-                self.say(200, picture, "image/png")
+                self.say(200, picture, picture_type(picture))
 
         def browse(self, path: str):
             """The pages of the browser: only what is kept, nothing asked
@@ -652,7 +828,7 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse:
                 if picture is None:
                     self.say(404, b"none\n")
                 else:
-                    self.say(200, picture, "image/png")
+                    self.say(200, picture, picture_type(picture))
             else:
                 self.say(404, b"no such page\n")
 
@@ -683,7 +859,7 @@ def main() -> None:
         login["sspassword"] = os.environ.get("SCREENSCRAPER_PASSWORD", "")
     if not login["devid"]:
         print("SCREENSCRAPER_DEVID is not set: only what is already kept will be served")
-    art = ArtServer(Path(options.cache), login)
+    art = ArtServer(Path(options.cache), login, games_key=os.environ.get("THEGAMESDB_KEY", ""))
     blanks = art.drop_blanks()
     if blanks:
         print("forgot %d blank sheets" % blanks)

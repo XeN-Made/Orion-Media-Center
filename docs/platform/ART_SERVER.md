@@ -43,6 +43,13 @@ python3 tools/art-server/art_server.py --cache /var/lib/orion-art --port 8787
 `SCREENSCRAPER_USER` and `SCREENSCRAPER_PASSWORD`, when set, add a member's
 own login, which raises what ScreenScraper allows.
 
+`THEGAMESDB_KEY`, when set, adds [TheGamesDB](https://thegamesdb.net) as a
+second source: a back or a front ScreenScraper has not (most PS5 games) is
+looked for there, by the same system and name. It has no spines; its
+pictures are JPEG; and a key has a monthly allowance, so it is asked one
+search a game and left alone for an hour when it refuses. `setup.sh` takes
+the key with `--thegamesdb`.
+
 Keep the login in the service's environment (a systemd `EnvironmentFile`
 only root can read), never in a file of this repository.
 
@@ -83,7 +90,7 @@ showing them to the world.
 
 | Request | Answer |
 | --- | --- |
-| `GET /v1/cover?system=<system>&name=<game>&kind=back` | The picture (PNG). `kind` is `back`, `side` (the spine), `front` or `texture` |
+| `GET /v1/cover?system=<system>&name=<game>&kind=back` | The picture (PNG; JPEG from TheGamesDB). `kind` is `back`, `side` (the spine), `front` or `texture` |
 | | `404` none; `400` a system or kind it does not know; `429` asked too often; `503` ScreenScraper is closed, busy or refused the login |
 | `GET /v1/health` | `ok`, how many pictures are kept, how often ScreenScraper was asked |
 

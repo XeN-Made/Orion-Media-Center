@@ -24,6 +24,7 @@ art_server = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(art_server)
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"picture"
+JPEG = b"\xff\xd8\xff" + b"picture"
 
 
 def flat_png(width=40, height=60, colour=b"\x00\xff\x00\xff"):
@@ -50,12 +51,18 @@ class Upstream:
         self.status = 200
         self.blank = set()  # the pictures ("box-2D-back(us)") it sends a green sheet for
         self.spelled = {}  # searches it answers, by the very words: its own spelling of names
+        self.games = {"code": 200, "data": {"games": []}}  # what TheGamesDB answers a search
+        self.games_status = 200
 
     def __call__(self, url, limit):
         parts = urllib.parse.urlsplit(url)
         query = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
         page = parts.path.rsplit("/", 1)[-1]
         self.calls.append((page, query))
+        if parts.netloc == "api.thegamesdb.net":
+            return self.games_status, json.dumps(self.games).encode()
+        if parts.netloc == "cdn.thegamesdb.example":
+            return 200, JPEG + page.encode()
         if self.status != 200:
             return self.status, b""
         if page == "systemesListe.php":
@@ -209,6 +216,61 @@ class ArtServerTest(unittest.TestCase):
                 path.write_text(json.dumps(kept))
         self.assertIsNone(self.art.find_game("ps5", "Ember Fall"))
         self.assertGreater(self.pages().count("jeuRecherche.php"), searches)
+
+    def test_the_games_db_is_asked_for_what_screenscraper_has_not(self):
+        system = "Sony - PlayStation Portable"
+        self.art.games_key = "key"
+        self.upstream.games = {
+            "code": 200,
+            "remaining_monthly_allowance": 950,
+            "data": {"games": [
+                {"id": 41, "game_title": "Moon Garden 2", "platform": 13},
+                {"id": 40, "game_title": "Moon Garden", "platform": 13},
+            ]},
+            "include": {"boxart": {
+                "base_url": {"original": "https://cdn.thegamesdb.example/o/", "large": "https://cdn.thegamesdb.example/l/"},
+                "data": {
+                    "40": [
+                        {"type": "boxart", "side": "front", "filename": "boxart/front/40-1.jpg"},
+                        {"type": "boxart", "side": "back", "filename": "boxart/back/40-1.jpg"},
+                    ],
+                    "41": [{"type": "boxart", "side": "back", "filename": "boxart/back/41-1.jpg"}],
+                },
+            }},
+        }
+        # ScreenScraper has no Moon Garden: the other's back, a JPEG.
+        self.assertEqual(self.art.picture(system, "Moon Garden (USA).iso", "back"), JPEG + b"40-1.jpg")
+        search = next(q for page, q in self.upstream.calls if page == "ByGameName")
+        self.assertEqual((search["name"], search["filter[platform]"], search["apikey"]), ("Moon Garden", "13", "key"))
+        self.assertEqual(self.art.games_left, 950)
+        # Again, and its front: one search in all, each picture fetched once.
+        calls = len(self.upstream.calls)
+        self.assertEqual(self.art.picture(system, "Moon Garden (USA).iso", "back"), JPEG + b"40-1.jpg")
+        self.assertEqual(len(self.upstream.calls), calls)
+        self.assertEqual(self.art.picture(system, "Moon Garden (USA).iso", "front"), JPEG + b"40-1.jpg")
+        self.assertEqual(self.pages().count("ByGameName"), 1)
+        # It has no spines, and what ScreenScraper has is not asked of it.
+        self.assertIsNone(self.art.picture(system, "Moon Garden (USA).iso", "side"))
+        self.art.picture(system, "Quiet Bay", "back")
+        self.assertEqual(self.pages().count("ByGameName"), 1)
+        # The browser lists it, by its own name.
+        listed = json.loads(self.art.listing())
+        game = next(g for g in listed["games"] if g["name"] == "Moon Garden")
+        self.assertEqual((game["system"], len(game["pictures"])), (system, 2))
+        self.assertEqual(self.art.kept_picture(game["pictures"][0]["file"])[:3], JPEG[:3])
+        # When it refuses (the allowance spent) nothing is kept as missing,
+        # and it is left alone for an hour.
+        self.upstream.games_status = 403
+        self.assertIsNone(self.art.picture(system, "Comet Post", "back"))
+        self.assertIsNone(self.art.picture(system, "Starfall", "back"))
+        self.assertEqual(self.pages().count("ByGameName"), 2)
+        self.upstream.games_status = 200
+        self.now[0] += art_server.GAMES_REST + 1
+        self.upstream.games["data"]["games"] = [{"id": 50, "game_title": "Comet Post", "platform": 13}]
+        self.upstream.games["include"]["boxart"]["data"] = {
+            "50": [{"type": "boxart", "side": "back", "filename": "boxart/back/50-1.jpg"}]
+        }
+        self.assertEqual(self.art.picture(system, "Comet Post", "back"), JPEG + b"50-1.jpg")
 
     def test_a_busy_screenscraper_is_asked_once_more(self):
         answers = [500, 200, 200, 200]

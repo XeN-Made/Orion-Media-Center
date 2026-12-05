@@ -11,6 +11,8 @@
 #   --browse          also serve /browse/, a page to look through what is kept,
 #                     behind a name ("orion") and a password asked for here
 #   --browse-public   the same page, open to anyone
+#   --thegamesdb      ask for a TheGamesDB API key (a second source, for the
+#                     backs ScreenScraper has not); once is enough
 #
 # It installs Python and Caddy, copies the server to /opt/orion-art, asks
 # for the ScreenScraper login (kept in /etc/orion-art.env, readable by root
@@ -23,16 +25,18 @@ set -euo pipefail
 domain="${1:-}"
 proxied=no
 browse=no
+thegamesdb=no
 for option in "${@:2}"; do
     case "$option" in
     --cloudflare) proxied=yes ;;
+    --thegamesdb) thegamesdb=yes ;;
     --browse) browse=password ;;
     --browse-public) browse=public ;;
     *) domain="" ;;
     esac
 done
 if [ -z "$domain" ] || [ "$(id -u)" != 0 ]; then
-    echo "usage (as root): bash setup.sh <domain> [--cloudflare] [--browse|--browse-public]" >&2
+    echo "usage (as root): bash setup.sh <domain> [--cloudflare] [--browse|--browse-public] [--thegamesdb]" >&2
     exit 1
 fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,8 +55,8 @@ install -d -o orion-art -g orion-art -m 750 /var/lib/orion-art
 # The login: asked for here, never an argument (arguments show in the
 # process list and the shell's history). systemd reads the file as root.
 env_file=/etc/orion-art.env
+quoted() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 if [ ! -s "$env_file" ]; then
-    quoted() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
     read -rp "ScreenScraper developer ID: " dev_id
     read -rsp "ScreenScraper developer password: " dev_password
     echo
@@ -71,6 +75,17 @@ if [ ! -s "$env_file" ]; then
             printf 'SCREENSCRAPER_PASSWORD="%s"\n' "$(quoted "$member_password")"
         fi
     } >"$env_file"
+    chmod 600 "$env_file"
+fi
+
+# TheGamesDB's key, for the backs ScreenScraper has not: asked for the same
+# way, and kept beside the login.
+if [ "$thegamesdb" = yes ]; then
+    read -rsp "TheGamesDB API key: " games_key
+    echo
+    [ -n "$games_key" ] || { echo "no key given" >&2; exit 1; }
+    sed -i '/^THEGAMESDB_KEY=/d' "$env_file"
+    printf 'THEGAMESDB_KEY="%s"\n' "$(quoted "$games_key")" >>"$env_file"
     chmod 600 "$env_file"
 fi
 
