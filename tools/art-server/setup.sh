@@ -5,31 +5,47 @@
 #
 # Usage, as root, from the folder this file is in:
 #
-#   bash setup.sh art.example.org              the domain's DNS points straight here
-#   bash setup.sh art.example.org --cloudflare the domain is proxied by Cloudflare
+#   bash setup.sh art.example.org [options]
 #
-# It installs Python and Caddy, copies art_server.py to /opt/orion-art, asks
+#   --cloudflare      the domain is proxied by Cloudflare (else its DNS points straight here)
+#   --browse          also serve /browse/, a page to look through what is kept,
+#                     behind a name ("orion") and a password asked for here
+#   --browse-public   the same page, open to anyone
+#
+# It installs Python and Caddy, copies the server to /opt/orion-art, asks
 # for the ScreenScraper login (kept in /etc/orion-art.env, readable by root
 # only), and starts two services: orion-art (the server, on 127.0.0.1:8787)
-# and caddy (HTTPS for the domain, passing /v1/ on). Run it again to update
-# the script or change the domain; a login already there is kept.
+# and caddy (HTTPS for the domain, passing /v1/ on). Run it again, with the
+# same options, to update the server or change the domain; a login and a
+# password already there are kept.
 set -euo pipefail
 
 domain="${1:-}"
-proxied="${2:-}"
+proxied=no
+browse=no
+for option in "${@:2}"; do
+    case "$option" in
+    --cloudflare) proxied=yes ;;
+    --browse) browse=password ;;
+    --browse-public) browse=public ;;
+    *) domain="" ;;
+    esac
+done
 if [ -z "$domain" ] || [ "$(id -u)" != 0 ]; then
-    echo "usage (as root): bash setup.sh <domain> [--cloudflare]" >&2
+    echo "usage (as root): bash setup.sh <domain> [--cloudflare] [--browse|--browse-public]" >&2
     exit 1
 fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[ -f "$here/art_server.py" ] || { echo "art_server.py is not next to this file" >&2; exit 1; }
+for file in art_server.py browse.html; do
+    [ -f "$here/$file" ] || { echo "$file is not next to this file" >&2; exit 1; }
+done
 
 apt-get update -q
 apt-get install -y -q python3 caddy
 
 id orion-art >/dev/null 2>&1 || useradd --system --home /var/lib/orion-art --shell /usr/sbin/nologin orion-art
 install -d -o root -g root -m 755 /opt/orion-art
-install -o root -g root -m 644 "$here/art_server.py" /opt/orion-art/art_server.py
+install -o root -g root -m 644 "$here/art_server.py" "$here/browse.html" /opt/orion-art/
 install -d -o orion-art -g orion-art -m 750 /var/lib/orion-art
 
 # The login: asked for here, never an argument (arguments show in the
@@ -58,7 +74,19 @@ if [ ! -s "$env_file" ]; then
     chmod 600 "$env_file"
 fi
 
-cat >/etc/systemd/system/orion-art.service <<'UNIT'
+# The browser's password: only its hash is kept.
+hash_file=/etc/orion-art.browse
+if [ "$browse" = password ] && [ ! -s "$hash_file" ]; then
+    read -rsp "A password for the browser (its name is orion): " browse_password
+    echo
+    [ -n "$browse_password" ] || { echo "no password given" >&2; exit 1; }
+    (umask 077 && printf '%s\n' "$browse_password" | caddy hash-password >"$hash_file")
+    [ -s "$hash_file" ] || { echo "the password could not be hashed" >&2; exit 1; }
+fi
+
+browse_flag=""
+[ "$browse" = no ] || browse_flag=" --browse"
+cat >/etc/systemd/system/orion-art.service <<UNIT
 [Unit]
 Description=ORION art server
 After=network-online.target
@@ -68,7 +96,7 @@ Wants=network-online.target
 User=orion-art
 Group=orion-art
 EnvironmentFile=/etc/orion-art.env
-ExecStart=/usr/bin/python3 /opt/orion-art/art_server.py --cache /var/lib/orion-art --port 8787 --trust-proxy
+ExecStart=/usr/bin/python3 /opt/orion-art/art_server.py --cache /var/lib/orion-art --port 8787 --trust-proxy$browse_flag
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
@@ -86,14 +114,27 @@ UNIT
 # finds this machine's own address can name any address there and so pass
 # the limit; ScreenScraper's own daily limit still holds.)
 asker='{remote_host}'
-[ "$proxied" = "--cloudflare" ] && asker='{http.request.header.CF-Connecting-IP}'
+[ "$proxied" = yes ] && asker='{http.request.header.CF-Connecting-IP}'
+browse_block=""
+if [ "$browse" != no ]; then
+    guard=""
+    # "basicauth" is the spelling every Caddy 2 knows.
+    [ "$browse" = password ] && guard="
+        basicauth {
+            orion $(tr -d '\n' <"$hash_file")
+        }"
+    browse_block="
+    handle /browse* {$guard
+        reverse_proxy 127.0.0.1:8787
+    }"
+fi
 cat >/etc/caddy/Caddyfile <<CADDY
 $domain {
     handle /v1/* {
         reverse_proxy 127.0.0.1:8787 {
             header_up X-Forwarded-For $asker
         }
-    }
+    }$browse_block
     handle {
         respond 404
     }

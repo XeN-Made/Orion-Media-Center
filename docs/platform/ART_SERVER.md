@@ -37,6 +37,8 @@ python3 tools/art-server/art_server.py --cache /var/lib/orion-art --port 8787
 | `--host`, `--port` | Where it listens; `127.0.0.1:8787` unless told otherwise |
 | `--per-hour <n>` | Requests one address may make in an hour (1500); more are answered 429 |
 | `--trust-proxy` | Take the asker's address from `X-Forwarded-For`. Only behind your own web server |
+| `--browse` | Also serve `/browse/`: a page to look through what is kept (`browse.html`, beside the script). It shows kept pictures only and asks ScreenScraper nothing |
+| `--name-kept` | Ask what the games kept by an older server, without a name, are called (one request each), then stop |
 
 `SCREENSCRAPER_USER` and `SCREENSCRAPER_PASSWORD`, when set, add a member's
 own login, which raises what ScreenScraper allows.
@@ -71,6 +73,12 @@ SSL to Full (strict), and run `bash setup.sh art.example.org --cloudflare`
 so the hourly limit counts players and not Cloudflare. Running the script
 again also updates `art_server.py`; the login and the pictures are kept.
 
+`--browse` adds the page at `https://art.example.org/browse/` behind the
+name `orion` and a password the script asks for (only its hash is kept, in
+`/etc/orion-art.browse`); `--browse-public` opens it to anyone. The pictures
+are ScreenScraper's scans of other people's covers: read its terms before
+showing them to the world.
+
 ## What it answers
 
 | Request | Answer |
@@ -99,6 +107,9 @@ anew.
 
 - Games are matched by name. A game whose file is named unlike its title, or
   that shares a name with another, may get no back or the wrong one.
+- ScreenScraper lists a back for games it has no scan of and sends a blank
+  green sheet for it. The server takes such a sheet for none and tries the
+  game's other regions; ORION refuses a one-colour back too.
 - ScreenScraper limits how much one login may ask in a day. A first run over
   a large library fills the folder slowly; after that it is quick.
 - ScreenScraper's terms ask that the app stay free. Read them before running

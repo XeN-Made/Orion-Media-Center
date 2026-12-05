@@ -19,6 +19,8 @@ Put it behind a web server that speaks HTTPS (docs/platform/ART_SERVER.md).
         200 the picture (PNG), 404 none, 429 asked too often, 503 try later
     GET /v1/health
         200 "ok" and what is kept
+    GET /browse/            (only with --browse)
+        a page to look through what is kept: browse.html, beside this file
 
 Needs Python 3.9 or newer, nothing else.
 """
@@ -30,12 +32,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -108,6 +112,9 @@ FALLBACK_REGIONS = ["wor", "us", "eu", "uk", "jp", "ss"]
 
 NOT_FOUND_FOR = 30 * 24 * 3600  # a game or picture ScreenScraper has not: asked again after
 LIST_FOR = 7 * 24 * 3600  # its list of systems
+BROWSE_FOR = 30  # the browser's list of what is kept: counted again after
+# A kept picture's file name: system, game, ScreenScraper's kind, region.
+PICTURE_NAME = re.compile(r"^(\d+)-([A-Za-z0-9_]+)-(box-2D-back|box-2D-side|box-2D|box-texture)-(\w+)\.png$")
 MAX_PICTURE = 8 << 20
 MAX_NAME = 200
 
@@ -186,6 +193,7 @@ class ArtServer:
         self.upstream = threading.Lock()
         self.system_ids: dict[str, int] | None = None
         self.asked = 0
+        self.listed: tuple[float, bytes] | None = None  # the browser's list, and when
         (cache / "games").mkdir(parents=True, exist_ok=True)
         (cache / "pictures").mkdir(parents=True, exist_ok=True)
 
@@ -277,6 +285,10 @@ class ArtServer:
         record = {"at": self.clock(), "system": number}
         if game is not None:
             record["id"] = str(game.get("id", ""))
+            # For the browser: what the game is called, and the system as
+            # ORION named it.
+            record["name"] = game_name(game)
+            record["asked"] = system
             record["media"] = [
                 [str(m.get("type", "")), str(m.get("region", ""))]
                 for m in game.get("medias", [])
@@ -295,38 +307,168 @@ class ArtServer:
         regions = [region for kind_, region in game.get("media", []) if kind_ == media]
         if not regions:
             return None
-        region = next((r for r in regions_for(name) if r in regions), regions[0])
-        stem = "%s-%s-%s-%s" % (game["system"], game["id"], media, region or "none")
-        stem = re.sub(r"[^A-Za-z0-9-]", "_", stem)
-        path = self.cache / "pictures" / (stem + ".png")
-        none = self.cache / "pictures" / (stem + ".none")
-        try:
-            return path.read_bytes()
-        except OSError:
-            pass
-        try:
-            if self.clock() - none.stat().st_mtime < NOT_FOUND_FOR:
-                return None
-        except OSError:
-            pass
-        status, body = self.ask(
-            self.api(
-                "mediaJeu.php",
+        # The game's own region first, then the others it has the picture
+        # in: ScreenScraper lists a back for games it has no scan of, and
+        # sends a blank green sheet for it (is_blank).
+        ordered = [r for r in regions_for(name) if r in regions]
+        ordered += [r for r in regions if r not in ordered]
+        for region in ordered:
+            stem = "%s-%s-%s-%s" % (game["system"], game["id"], media, region or "none")
+            stem = re.sub(r"[^A-Za-z0-9-]", "_", stem)
+            path = self.cache / "pictures" / (stem + ".png")
+            none = self.cache / "pictures" / (stem + ".none")
+            try:
+                body = path.read_bytes()
+                if not is_blank(body):
+                    return body
+                # Kept before blanks were known for what they are.
+                write_atomic(none, b"")
+                path.unlink()
+                self.listed = None
+                continue
+            except OSError:
+                pass
+            try:
+                if self.clock() - none.stat().st_mtime < NOT_FOUND_FOR:
+                    continue
+            except OSError:
+                pass
+            status, body = self.ask(
+                self.api(
+                    "mediaJeu.php",
+                    {
+                        "systemeid": str(game["system"]),
+                        "jeuid": game["id"],
+                        "media": "%s(%s)" % (media, region) if region else media,
+                        "maxheight": "1024",
+                        "outputformat": "png",
+                    },
+                ),
+                MAX_PICTURE,
+            )
+            if status != 200 or not body.startswith(b"\x89PNG") or is_blank(body):
+                write_atomic(none, b"")
+                continue
+            write_atomic(path, body)
+            return body
+        return None
+
+    def drop_blanks(self) -> int:
+        """Forgets the blank sheets kept before they were known for what
+        they are (is_blank). How many."""
+        dropped = 0
+        for path in list((self.cache / "pictures").glob("*.png")):
+            try:
+                if path.stat().st_size > 16384 or not is_blank(path.read_bytes()):
+                    continue
+                write_atomic(path.with_suffix(".none"), b"")
+                path.unlink()
+                dropped += 1
+            except OSError:
+                continue
+        return dropped
+
+    # -- The browser -------------------------------------------------------
+
+    def name_kept(self) -> int:
+        """Asks ScreenScraper what the games kept before names were (by an
+        older server) are called: one request each, once. How many it named."""
+        named = 0
+        for path in sorted((self.cache / "games").glob("*.json")):
+            try:
+                kept = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not kept.get("id") or kept.get("name"):
+                continue
+            status, body = self.ask(
+                self.api(
+                    "jeuInfos.php",
+                    {"output": "json", "systemeid": str(kept["system"]), "gameid": kept["id"]},
+                ),
+                32 << 20,
+            )
+            try:
+                game = json.loads(body)["response"]["jeu"] if status == 200 else {}
+            except (ValueError, KeyError, TypeError):
+                game = {}
+            if str(game.get("id", "")) != kept["id"]:
+                continue
+            kept["name"] = game_name(game)
+            write_atomic(path, json.dumps(kept).encode("utf-8"))
+            named += 1
+        self.listed = None
+        return named
+
+    def listing(self) -> bytes:
+        """What is kept, for the browser (JSON): totals, systems, and each
+        game with its pictures. Counted at most every half minute."""
+        if self.listed is not None and self.clock() - self.listed[0] < BROWSE_FOR:
+            return self.listed[1]
+        by_number = {number: key for key, (number, _) in reversed(list(SYSTEMS.items()))}
+        known: dict[tuple[str, str], dict] = {}
+        for path in (self.cache / "games").glob("*.json"):
+            try:
+                kept = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if kept.get("id"):
+                known[(str(kept.get("system")), kept["id"])] = kept
+        kinds = {media: kind for kind, media in KINDS.items()}
+        games: dict[tuple[str, str], dict] = {}
+        pictures = size = missing = 0
+        for entry in os.scandir(self.cache / "pictures"):
+            if entry.name.endswith(".none"):
+                missing += 1
+                continue
+            match = PICTURE_NAME.match(entry.name)
+            if match is None:
+                continue
+            number, game_id, media, region = match.groups()
+            pictures += 1
+            size += entry.stat().st_size
+            kept = known.get((number, game_id), {})
+            game = games.setdefault(
+                (number, game_id),
                 {
-                    "systemeid": str(game["system"]),
-                    "jeuid": game["id"],
-                    "media": "%s(%s)" % (media, region) if region else media,
-                    "maxheight": "1024",
-                    "outputformat": "png",
+                    "system": kept.get("asked") or by_number.get(int(number), "System %s" % number),
+                    "id": game_id,
+                    "name": kept.get("name") or "Game %s" % game_id,
+                    "pictures": [],
                 },
-            ),
-            MAX_PICTURE,
-        )
-        if status != 200 or not body.startswith(b"\x89PNG"):
-            write_atomic(none, b"")
-            return None
-        write_atomic(path, body)
+            )
+            game["pictures"].append({"kind": kinds[media], "region": region, "file": entry.name})
+        ordered = sorted(games.values(), key=lambda game: (plain(game["name"]), game["system"]))
+        counts: dict[str, int] = {}
+        for game in ordered:
+            counts[game["system"]] = counts.get(game["system"], 0) + 1
+        disk = shutil.disk_usage(self.cache)
+        body = json.dumps(
+            {
+                "kept": {
+                    "games": len(ordered),
+                    "pictures": pictures,
+                    "missing": missing,
+                    "bytes": size,
+                    "disk_total": disk.total,
+                    "disk_free": disk.free,
+                    "asked": self.asked,
+                },
+                "systems": [{"key": key, "games": counts[key]} for key in sorted(counts)],
+                "games": ordered,
+            }
+        ).encode("utf-8")
+        self.listed = (self.clock(), body)
         return body
+
+    def kept_picture(self, name: str) -> bytes | None:
+        """A kept picture by its file name, for the browser."""
+        if PICTURE_NAME.match(name) is None:
+            return None
+        try:
+            return (self.cache / "pictures" / name).read_bytes()
+        except OSError:
+            return None
 
 
 def pick_game(body: bytes, wanted: str) -> dict | None:
@@ -349,13 +491,46 @@ def pick_game(body: bytes, wanted: str) -> dict | None:
     return None
 
 
+def is_blank(png: bytes) -> bool:
+    """A PNG of one flat colour: what ScreenScraper sends for a back it has
+    no scan of (a green sheet of a few kilobytes). A scan is never so small,
+    so only small files are looked into."""
+    if len(png) > 16384 or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        return False
+    pos, packed = 8, b""
+    while pos + 8 <= len(png):
+        size = int.from_bytes(png[pos:pos + 4], "big")
+        if png[pos + 4:pos + 8] == b"IDAT":
+            packed += png[pos + 8:pos + 8 + size]
+        pos += 12 + size
+    try:
+        return len(set(zlib.decompress(packed))) <= 8
+    except zlib.error:
+        return False
+
+
+def game_name(game: dict) -> str:
+    """What a game of ScreenScraper's is called: its American or world
+    name before the others."""
+    names = [n for n in game.get("noms", []) if isinstance(n, dict) and n.get("text")]
+    for region in ("us", "wor", "eu", "ss"):
+        for entry in names:
+            if entry.get("region") == region:
+                return str(entry["text"])
+    return str(names[0]["text"]) if names else ""
+
+
 def write_atomic(path: Path, data: bytes) -> None:
     scratch = path.with_name(path.name + ".part%d" % threading.get_ident())
     scratch.write_bytes(data)
     os.replace(scratch, path)
 
 
-def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool):
+def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse: bool = False):
+    page = b""
+    if browse:
+        page = Path(__file__).with_name("browse.html").read_bytes()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "orion-art"
         protocol_version = "HTTP/1.1"
@@ -383,6 +558,9 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool):
                 self.say(200, ("ok\npictures kept: %d\nasked ScreenScraper: %d\n"
                                % (pictures, server.asked)).encode("utf-8"))
                 return
+            if browse and url.path.startswith("/browse"):
+                self.browse(url.path[len("/browse"):])
+                return
             if url.path != "/v1/cover":
                 self.say(404, b"no such page\n")
                 return
@@ -406,6 +584,27 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool):
             else:
                 self.say(200, picture, "image/png")
 
+        def browse(self, path: str):
+            """The pages of the browser: only what is kept, nothing asked
+            of ScreenScraper."""
+            if path == "":
+                self.send_response(301)
+                self.send_header("Location", "/browse/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif path == "/":
+                self.say(200, page, "text/html; charset=utf-8")
+            elif path == "/list.json":
+                self.say(200, server.listing(), "application/json")
+            elif path.startswith("/picture/"):
+                picture = server.kept_picture(path[len("/picture/"):])
+                if picture is None:
+                    self.say(404, b"none\n")
+                else:
+                    self.say(200, picture, "image/png")
+            else:
+                self.say(404, b"no such page\n")
+
     return Handler
 
 
@@ -418,6 +617,10 @@ def main() -> None:
                         help="requests one address may make in an hour")
     parser.add_argument("--trust-proxy", action="store_true",
                         help="take the asker's address from X-Forwarded-For (behind a web server)")
+    parser.add_argument("--browse", action="store_true",
+                        help="serve /browse/, a page to look through what is kept")
+    parser.add_argument("--name-kept", action="store_true",
+                        help="ask what the games kept without a name are called, then stop")
     options = parser.parse_args()
     login = {
         "devid": os.environ.get("SCREENSCRAPER_DEVID", ""),
@@ -430,7 +633,13 @@ def main() -> None:
     if not login["devid"]:
         print("SCREENSCRAPER_DEVID is not set: only what is already kept will be served")
     art = ArtServer(Path(options.cache), login)
-    handler = make_handler(art, Limiter(options.per_hour), options.trust_proxy)
+    blanks = art.drop_blanks()
+    if blanks:
+        print("forgot %d blank sheets" % blanks)
+    if options.name_kept:
+        print("named %d games" % art.name_kept())
+        return
+    handler = make_handler(art, Limiter(options.per_hour), options.trust_proxy, options.browse)
     with ThreadingHTTPServer((options.host, options.port), handler) as httpd:
         print("listening on %s:%d, keeping pictures in %s" % (options.host, options.port, options.cache))
         httpd.serve_forever()

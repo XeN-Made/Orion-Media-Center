@@ -379,7 +379,17 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             std::string bytes;
             std::string error;
             if (get_(base + kind, kMaxPicture, &bytes, &error) && is_picture(bytes))
-                return library::decode_png(bytes, 1024, out) ? 1 : 0;
+            {
+                if (!library::decode_png(bytes, 1024, out))
+                    return 0;
+                // One flat colour is no scan: ScreenScraper sends a green
+                // sheet for a back it lists and has not.
+                bool flat = true;
+                for (std::size_t at = 4; flat && at + 3 < out->rgba.size(); at += 4)
+                    flat = std::equal(out->rgba.begin(), out->rgba.begin() + 4,
+                                      out->rgba.begin() + static_cast<std::ptrdiff_t>(at));
+                return flat ? 0 : 1;
+            }
             if (error.rfind("HTTP 404", 0) == 0 || error.rfind("HTTP 400", 0) == 0)
                 return 0;
             append_line(log_path, job.system + "/" + job.name + ": art server: " +

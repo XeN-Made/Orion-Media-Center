@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,6 +24,20 @@ art_server = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(art_server)
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"picture"
+
+
+def flat_png(width=40, height=60, colour=b"\x00\xff\x00\xff"):
+    """A real PNG of one colour: the green sheet ScreenScraper sends for a
+    back it has no scan of."""
+
+    def chunk(tag, data):
+        body = tag + data
+        return len(data).to_bytes(4, "big") + body + zlib.crc32(body).to_bytes(4, "big")
+
+    header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 6, 0, 0, 0])
+    rows = (b"\x00" + colour * width) * height
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 LOGIN = {"devid": "dev", "devpassword": "secret"}
 
 
@@ -33,6 +48,7 @@ class Upstream:
     def __init__(self):
         self.calls = []
         self.status = 200
+        self.blank = set()  # the pictures ("box-2D-back(us)") it sends a green sheet for
 
     def __call__(self, url, limit):
         parts = urllib.parse.urlsplit(url)
@@ -66,6 +82,8 @@ class Upstream:
             ]
             return 200, json.dumps({"response": {"jeux": games}}).encode()
         if page == "mediaJeu.php":
+            if query["media"] in self.blank:
+                return 200, flat_png()
             return 200, PNG + query["media"].encode()
         return 404, b""
 
@@ -151,6 +169,48 @@ class ArtServerTest(unittest.TestCase):
         self.assertEqual(self.art.system_id("Sony - PlayStation Portable"), 61)
         self.assertIsNone(self.art.system_id("Vectrex"))
 
+    def test_a_blank_sheet_is_not_a_picture(self):
+        self.assertTrue(art_server.is_blank(flat_png()))
+        self.assertFalse(art_server.is_blank(PNG + b"box-2D-back(us)"))
+        system = "Sony - PlayStation Portable"
+        # Its own region's back is a blank sheet: the next region's is taken.
+        self.upstream.blank = {"box-2D-back(us)"}
+        self.assertEqual(self.art.picture(system, "Quiet Bay (USA)", "back"), PNG + b"box-2D-back(eu)")
+        self.assertEqual(self.pages().count("mediaJeu.php"), 2)
+        # Again: the blank is remembered, nothing is asked.
+        self.assertEqual(self.art.picture(system, "Quiet Bay (USA)", "back"), PNG + b"box-2D-back(eu)")
+        self.assertEqual(self.pages().count("mediaJeu.php"), 2)
+        # Every region blank: none, and the browser does not list it.
+        self.upstream.blank = {"box-2D-side(eu)"}
+        self.assertIsNone(self.art.picture(system, "Quiet Bay (USA)", "side"))
+        self.assertEqual(json.loads(self.art.listing())["kept"]["pictures"], 1)
+        # One kept by an older server is forgotten when the server starts.
+        old = Path(self.folder.name) / "pictures" / "61-7000-box-2D-back-us.png"
+        (Path(self.folder.name) / "pictures" / "61-7000-box-2D-back-us.none").unlink()
+        old.write_bytes(flat_png())
+        self.assertEqual(self.art.drop_blanks(), 1)
+        self.assertFalse(old.exists())
+        self.assertTrue(old.with_suffix(".none").exists())
+
+    def test_the_browser_lists_what_is_kept(self):
+        system = "Sony - PlayStation Portable"
+        self.art.picture(system, "Quiet Bay (Europe).iso", "back")
+        self.art.picture(system, "Quiet Bay (Europe).iso", "side")
+        listed = json.loads(self.art.listing())
+        self.assertEqual(listed["kept"]["games"], 1)
+        self.assertEqual(listed["kept"]["pictures"], 2)
+        self.assertEqual(listed["systems"], [{"key": system, "games": 1}])
+        game = listed["games"][0]
+        self.assertEqual((game["name"], game["system"], game["id"]), ("Quiet Bay", system, "7000"))
+        self.assertEqual(sorted(p["kind"] for p in game["pictures"]), ["back", "side"])
+        file = next(p["file"] for p in game["pictures"] if p["kind"] == "back")
+        self.assertEqual(self.art.kept_picture(file), PNG + b"box-2D-back(eu)")
+        # Only kept pictures, by their own names: nothing else of the machine.
+        for name in ("../games/x.png", "..%2Fx.png", "systems.json", "61-7000-box-2D-back-eu.none"):
+            self.assertIsNone(self.art.kept_picture(name))
+        # Browsing asked ScreenScraper nothing more.
+        self.assertEqual(self.pages().count("mediaJeu.php"), 2)
+
     def test_an_address_is_limited_by_the_hour(self):
         limiter = art_server.Limiter(2)
         self.assertTrue(limiter.allow("a", 0.0))
@@ -186,6 +246,9 @@ class ArtServerTest(unittest.TestCase):
             self.assertEqual(get("/v1/cover?system=%s&name=Quiet+Bay" % psp)[0], 429)
             # The login never leaves the server.
             self.assertNotIn(b"secret", body)
+            # The browser is not served unless asked for.
+            self.assertEqual(get("/browse/")[0], 404)
+            self.assertEqual(get("/browse/list.json")[0], 404)
         finally:
             httpd.shutdown()
             httpd.server_close()
