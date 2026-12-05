@@ -361,8 +361,10 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
     // The art server's sleeve: the back and the spine it has for the
     // game (ScreenScraper's, by the system and the game's name), put
     // together with the front. 1 when kept, 0 when it has none, -1 when it
-    // could not say (busy, asked too often, no network): after that it is
-    // left alone for the rest of the run.
+    // could not say (busy, asked too often, no network). One failure is a
+    // hiccup; after three in a row it is left alone for the rest of the run.
+    constexpr int kServerFailures = 3;
+    int server_failed = 0;
     bool server_off = art_server_.empty();
     const auto full_from_server = [&](const ArtJob &job)
     {
@@ -388,13 +390,17 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
                 for (std::size_t at = 4; flat && at + 3 < out->rgba.size(); at += 4)
                     flat = std::equal(out->rgba.begin(), out->rgba.begin() + 4,
                                       out->rgba.begin() + static_cast<std::ptrdiff_t>(at));
+                server_failed = 0;
                 return flat ? 0 : 1;
             }
             if (error.rfind("HTTP 404", 0) == 0 || error.rfind("HTTP 400", 0) == 0)
+            {
+                server_failed = 0;
                 return 0;
+            }
             append_line(log_path, job.system + "/" + job.name + ": art server: " +
                                       (error.empty() ? std::string("not a picture") : error));
-            server_off = true;
+            server_off = ++server_failed >= kServerFailures;
             return -1;
         };
         library::Image back;

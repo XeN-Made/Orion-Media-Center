@@ -518,17 +518,24 @@ TEST(ArtFetcher, AsksTheArtServerForTheSleevesNoFreeSourceHas)
         1);
 
     // A server that does not answer: nothing is remembered as missing, and
-    // after the first game it is not asked again in the run.
+    // after three games in a row it is not asked again in the run.
     server.asked.clear();
     server.offline = true;
     orion::ArtJob other = bay;
     other.id = "rom-00000000002b";
     other.rom_file = "Starfall (USA).iso";
     other.full_target = full + "/" + psp + "/Starfall (USA).png";
-    ASSERT_TRUE(art.start({other, comet}, dir + "/art.txt"));
+    std::vector<orion::ArtJob> many;
+    for (int i = 0; i < 5; ++i)
+    {
+        many.push_back(i % 2 == 0 ? other : comet);
+        many.back().id += std::to_string(i);
+        many.back().full_target += std::to_string(i);
+    }
+    ASSERT_TRUE(art.start(many, dir + "/art.txt"));
     art.wait();
     EXPECT_TRUE(art.take_missing_full().empty());
-    EXPECT_EQ(server.asked.size(), 1u);
+    EXPECT_EQ(server.asked.size(), 3u);
 
     // A back that is a blank sheet is no back: no sleeve is made of it.
     server.offline = false;

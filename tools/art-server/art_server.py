@@ -112,7 +112,9 @@ FALLBACK_REGIONS = ["wor", "us", "eu", "uk", "jp", "ss"]
 
 NOT_FOUND_FOR = 30 * 24 * 3600  # a game or picture ScreenScraper has not: asked again after
 LIST_FOR = 7 * 24 * 3600  # its list of systems
-BROWSE_FOR = 30  # the browser's list of what is kept: counted again after
+SEARCH = 2  # the way games are searched for: a miss by an older way is not believed
+MARKS = re.compile("[™®©]")  # trade mark signs in a console title's name
+BROWSE_FOR = 30 # the browser's list of what is kept: counted again after
 # A kept picture's file name: system, game, ScreenScraper's kind, region.
 PICTURE_NAME = re.compile(r"^(\d+)-([A-Za-z0-9_]+)-(box-2D-back|box-2D-side|box-2D|box-texture)-(\w+)\.png$")
 MAX_PICTURE = 8 << 20
@@ -125,7 +127,7 @@ class TryLater(Exception):
 
 def plain(text: str) -> str:
     """A name as it is compared: no accents, case, tags or punctuation."""
-    text = unicodedata.normalize("NFKD", text)
+    text = unicodedata.normalize("NFKD", MARKS.sub(" ", text))
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
     text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text)
     text = re.sub(r"\.[a-z0-9]{2,4}$", "", text.strip())
@@ -135,9 +137,27 @@ def plain(text: str) -> str:
 
 def search_words(name: str) -> str:
     """What is typed into ScreenScraper's search: the name without its tags."""
-    text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", name)
+    text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", MARKS.sub(" ", name))
     text = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", text.strip())
     return " ".join(text.split())
+
+
+def search_tries(name: str) -> list[str]:
+    """What to search for, in turn, until a game is found: the name, then
+    parts of it. ScreenScraper's search wants its own spelling ("Horizon II:
+    Forbidden West", "UFC 5"), which a part of the name still finds."""
+    whole = search_words(name)
+    words = whole.split()
+    tries = [whole]
+    if len(words) >= 3:
+        tries += [" ".join(words[1:]), " ".join(words[-2:])]
+    if len(words) >= 2:
+        tries.append(words[0])
+    kept: list[str] = []
+    for words_ in tries:
+        if len(words_) >= 4 and words_.lower() not in ("the ", "the") and words_ not in kept:
+            kept.append(words_)
+    return kept or [whole]
 
 
 def regions_for(name: str) -> list[str]:
@@ -189,6 +209,7 @@ class ArtServer:
         self.login = login
         self.get = get
         self.clock = clock
+        self.pause = time.sleep
         # One request to ScreenScraper at a time: a login has few threads.
         self.upstream = threading.Lock()
         self.system_ids: dict[str, int] | None = None
@@ -207,8 +228,19 @@ class ArtServer:
         if not self.login.get("devid"):
             raise TryLater("no ScreenScraper login is set")
         with self.upstream:
-            self.asked += 1
-            status, body = self.get(url, limit)
+            # Busy for a moment (429, a 5xx, the line dropping): once more
+            # after a breath, before a whole run of a console is given up.
+            for attempt in (0, 1):
+                self.asked += 1
+                try:
+                    status, body = self.get(url, limit)
+                except TryLater:
+                    if attempt:
+                        raise
+                    status, body = 599, b""
+                if attempt or not (status == 429 or status >= 500):
+                    break
+                self.pause(4)
         # 404: it has no such game. Everything else that is not 200 is
         # ScreenScraper closed, busy, over its quota or refusing the login.
         if status not in (200, 404):
@@ -270,19 +302,25 @@ class ArtServer:
         path = self.cache / "games" / (key + ".json")
         try:
             kept = json.loads(path.read_text(encoding="utf-8"))
-            if kept.get("id") or self.clock() - kept.get("at", 0) < NOT_FOUND_FOR:
+            # A miss by an older way of searching is searched for again.
+            fresh = kept.get("v") == SEARCH and self.clock() - kept.get("at", 0) < NOT_FOUND_FOR
+            if kept.get("id") or fresh:
                 return kept if kept.get("id") else None
         except (OSError, ValueError):
             pass
-        status, body = self.ask(
-            self.api(
-                "jeuRecherche.php",
-                {"output": "json", "systemeid": str(number), "recherche": search_words(name)},
-            ),
-            32 << 20,
-        )
-        game = pick_game(body, wanted) if status == 200 else None
-        record = {"at": self.clock(), "system": number}
+        game = None
+        for words in search_tries(name):
+            status, body = self.ask(
+                self.api(
+                    "jeuRecherche.php",
+                    {"output": "json", "systemeid": str(number), "recherche": words},
+                ),
+                32 << 20,
+            )
+            game = pick_game(body, wanted) if status == 200 else None
+            if game is not None:
+                break
+        record = {"at": self.clock(), "system": number, "v": SEARCH}
         if game is not None:
             record["id"] = str(game.get("id", ""))
             # For the browser: what the game is called, and the system as
@@ -483,12 +521,25 @@ def pick_game(body: bytes, wanted: str) -> dict | None:
         names = [plain(str(n.get("text", ""))) for n in game.get("noms", [])]
         if wanted in names:
             return game
+    # No game of that very name: one whose name holds every word asked for
+    # ("Horizon II: Forbidden West" for "Horizon Forbidden West"), or whose
+    # every word was asked for ("UFC 5" for "EA Sports UFC 5"), the numbers
+    # in both the same, so that a sequel is never taken for its forebear.
+    # Of several, one that has a back, then the name nearest in length.
     words = set(wanted.split())
+    numbers = {word for word in words if word.isdigit()}
+    best = None
     for game in games:
+        has_back = any(m.get("type") == KINDS["back"] for m in game.get("medias", []))
         for entry in game.get("noms", []):
-            if words <= set(plain(str(entry.get("text", ""))).split()):
-                return game
-    return None
+            theirs = set(plain(str(entry.get("text", ""))).split())
+            if not theirs or {word for word in theirs if word.isdigit()} != numbers:
+                continue
+            if words <= theirs or (len(theirs) >= 2 and theirs <= words):
+                score = (not has_back, len(words ^ theirs))
+                if best is None or score < best[0]:
+                    best = (score, game)
+    return best[1] if best else None
 
 
 def is_blank(png: bytes) -> bool:

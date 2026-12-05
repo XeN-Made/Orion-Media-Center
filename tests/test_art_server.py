@@ -49,6 +49,7 @@ class Upstream:
         self.calls = []
         self.status = 200
         self.blank = set()  # the pictures ("box-2D-back(us)") it sends a green sheet for
+        self.spelled = {}  # searches it answers, by the very words: its own spelling of names
 
     def __call__(self, url, limit):
         parts = urllib.parse.urlsplit(url)
@@ -61,8 +62,10 @@ class Upstream:
             systems = [{"id": 61, "noms": {"nom_eu": "PSP", "noms_commun": "PSP,Playstation Portable"}}]
             return 200, json.dumps({"response": {"systemes": systems}}).encode()
         if page == "jeuRecherche.php":
+            if query["recherche"] in self.spelled:
+                return 200, json.dumps({"response": {"jeux": self.spelled[query["recherche"]]}}).encode()
             if "quiet" not in query["recherche"].lower():
-                return 404, b"Erreur : Jeu non trouvee !"
+                return 200, json.dumps({"response": {"jeux": [{}]}}).encode()  # as it answers a miss
             games = [
                 {
                     "id": "7001",
@@ -96,6 +99,7 @@ class ArtServerTest(unittest.TestCase):
         self.art = art_server.ArtServer(
             Path(self.folder.name), dict(LOGIN), self.upstream, lambda: self.now[0]
         )
+        self.art.pause = lambda seconds: None
 
     def tearDown(self):
         self.folder.cleanup()
@@ -137,13 +141,13 @@ class ArtServerTest(unittest.TestCase):
         system = "Sony - PlayStation Portable"
         self.assertIsNone(self.art.picture(system, "Moon Garden (USA)", "back"))
         self.assertIsNone(self.art.picture(system, "Moon Garden (USA)", "back"))
-        self.assertEqual(self.pages().count("jeuRecherche.php"), 1)
+        self.assertEqual(self.pages().count("jeuRecherche.php"), 2)  # the name, then a part of it
         # A kind of picture the game has none of asks nothing either.
         self.assertIsNone(self.art.picture(system, "Quiet Bay", "texture"))
         self.assertEqual(self.pages().count("mediaJeu.php"), 0)
         self.now[0] += art_server.NOT_FOUND_FOR + 1
         self.assertIsNone(self.art.picture(system, "Moon Garden (USA)", "back"))
-        self.assertEqual(self.pages().count("jeuRecherche.php"), 3)  # Moon Garden again
+        self.assertEqual(self.pages().count("jeuRecherche.php"), 5)  # Moon Garden again
         # A system ORION has no number for, and a kind it does not know.
         self.assertIsNone(self.art.picture("Vectrex", "Quiet Bay", "back"))
         self.assertIsNone(self.art.picture(system, "Quiet Bay", "poster"))
@@ -168,6 +172,55 @@ class ArtServerTest(unittest.TestCase):
         self.assertEqual(self.art.system_id("ps4"), 60)
         self.assertEqual(self.art.system_id("Sony - PlayStation Portable"), 61)
         self.assertIsNone(self.art.system_id("Vectrex"))
+
+    def test_a_game_it_spells_otherwise_is_found_by_a_part_of_its_name(self):
+        back = [{"type": "box-2D-back", "region": "us"}]
+        self.upstream.spelled = {
+            "Forbidden Coast": [
+                {"id": "81", "noms": [{"region": "us", "text": "Skyline II: Forbidden Coast - Complete Edition"}]},
+                {"id": "80", "noms": [{"region": "us", "text": "Skyline II: Forbidden Coast"}], "medias": back},
+            ],
+            "Ring 5": [
+                {"id": "90", "noms": [{"region": "us", "text": "Ring 5"}], "medias": back},
+                {"id": "91", "noms": [{"region": "us", "text": "Ring 4"}], "medias": back},
+            ],
+            "Ember": [
+                {"id": "70", "noms": [{"region": "us", "text": "Ember 2"}], "medias": back},
+            ],
+        }
+        self.assertEqual(
+            art_server.search_tries("Skyline Forbidden Coast"),
+            ["Skyline Forbidden Coast", "Forbidden Coast", "Skyline"],
+        )
+        self.assertEqual(art_server.search_words("RING\u2122 5 (USA)"), "RING 5")
+        self.assertEqual(art_server.plain("AB Sports\u2122 Ring\u00ae 5"), "ab sports ring 5")
+        # Its name holds every word asked for; the one with a back.
+        self.assertEqual(self.art.find_game("ps5", "Skyline Forbidden Coast")["id"], "80")
+        # Every word of its name was asked for, the number the same.
+        self.assertEqual(self.art.find_game("ps5", "AB Sports\u2122 Ring\u00ae 5")["id"], "90")
+        # A sequel is not taken for the game asked for.
+        self.assertIsNone(self.art.find_game("ps5", "Ember Fall"))
+        # A miss kept by an older way of searching is searched for again.
+        searches = self.pages().count("jeuRecherche.php")
+        for path in (Path(self.folder.name) / "games").glob("*.json"):
+            kept = json.loads(path.read_text())
+            if not kept.get("id"):
+                kept.pop("v")
+                path.write_text(json.dumps(kept))
+        self.assertIsNone(self.art.find_game("ps5", "Ember Fall"))
+        self.assertGreater(self.pages().count("jeuRecherche.php"), searches)
+
+    def test_a_busy_screenscraper_is_asked_once_more(self):
+        answers = [500, 200, 200, 200]
+        real = self.upstream.__call__
+
+        def flaky(url, limit):
+            status = answers.pop(0) if answers else 200
+            return (status, b"") if status != 200 else real(url, limit)
+
+        self.art.get = flaky
+        system = "Sony - PlayStation Portable"
+        self.assertEqual(self.art.picture(system, "Quiet Bay", "back"), PNG + b"box-2D-back(us)")
 
     def test_a_blank_sheet_is_not_a_picture(self):
         self.assertTrue(art_server.is_blank(flat_png()))
