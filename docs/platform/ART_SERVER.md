@@ -87,10 +87,9 @@ can be read.
 ## Telling ORION where it is
 
 `<state folder>/art-server.txt` (on the console: `/data/orion/art-server.txt`)
-holds the address on its first line, `https://art.example.org`. With no such
-file ORION uses the address built in (`kArtServer` in
-`src/orion/art_fetcher.cpp`), which is empty until a public one exists: then
-nothing is asked.
+holds the address on its first line, `https://art.example.org`, or the word
+`off` to ask no server at all. With no such file ORION uses the address
+built in (`kArtServer` in `src/orion/art_fetcher.cpp`).
 
 A game the server had nothing for is not asked again
 (`<art folder>/tried-full.txt`); Settings, Look for case backs again asks

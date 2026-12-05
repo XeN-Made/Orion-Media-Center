@@ -426,12 +426,17 @@ TEST(ArtFetcher, AsksTheArtServerForTheSleevesNoFreeSourceHas)
 {
     const std::string dir = ::testing::TempDir() + "hui-art-server";
     ASSERT_TRUE(orion::make_directories(dir));
-    // Its address: the file's first line, no slash at its end; else none.
-    EXPECT_EQ(orion::art_server_address(dir), "");
+    // Its address: the file's first line, no slash at its end; else the one
+    // built in; "off" for none.
+    const std::string built_in = orion::art_server_address("");
+    EXPECT_EQ(built_in.rfind("https://", 0), 0u);
+    EXPECT_EQ(orion::art_server_address(dir), built_in);
     ASSERT_TRUE(
         save::write_atomic(dir + "/art-server.txt", "https://art.example.org/ \nmore\n").empty());
     EXPECT_EQ(orion::art_server_address(dir), "https://art.example.org");
     ASSERT_TRUE(save::write_atomic(dir + "/art-server.txt", "art.example.org\n").empty());
+    EXPECT_EQ(orion::art_server_address(dir), built_in);
+    ASSERT_TRUE(save::write_atomic(dir + "/art-server.txt", "off\n").empty());
     EXPECT_EQ(orion::art_server_address(dir), "");
     std::remove((dir + "/art-server.txt").c_str());
 

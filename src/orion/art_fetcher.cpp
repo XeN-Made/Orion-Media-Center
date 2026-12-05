@@ -78,9 +78,9 @@ bool not_there(const std::string &error)
     return error.rfind("HTTP 4", 0) == 0;
 }
 
-// The art server built in: none yet. A player's own goes in
-// <state_dir>/art-server.txt.
-constexpr const char *kArtServer = "";
+// The art server built in (docs/platform/ART_SERVER.md). A player's own
+// goes in <state_dir>/art-server.txt; "off" there asks none.
+constexpr const char *kArtServer = "https://art.orion.gripe";
 
 } // namespace
 
@@ -95,6 +95,8 @@ std::string art_server_address(const std::string &state_dir)
             address.pop_back();
         if (address.rfind("https://", 0) == 0 || address.rfind("http://", 0) == 0)
             return address;
+        if (address == "off")
+            return {};
     }
     return kArtServer;
 }
