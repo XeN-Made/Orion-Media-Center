@@ -54,6 +54,23 @@ location /v1/ {
 }
 ```
 
+### On a rented machine, in one step
+
+`tools/art-server/setup.sh` does all of the above on a Debian or Ubuntu
+machine (the smallest one any host rents is enough), with Caddy for HTTPS:
+
+1. Point the domain (`art.example.org`) at the machine's address.
+2. Copy `tools/art-server/` to the machine and, as root, run
+   `bash setup.sh art.example.org`. It asks for the login, keeps it in
+   `/etc/orion-art.env` (root only), and starts the server as a service.
+3. `https://art.example.org/v1/health` answers `ok`.
+
+Behind Cloudflare's proxy (which hides the machine's address): let the
+certificate be issued first with the proxy off, then turn the proxy on, set
+SSL to Full (strict), and run `bash setup.sh art.example.org --cloudflare`
+so the hourly limit counts players and not Cloudflare. Running the script
+again also updates `art_server.py`; the login and the pictures are kept.
+
 ## What it answers
 
 | Request | Answer |
@@ -88,4 +105,6 @@ anew.
 - ScreenScraper's terms ask that the app stay free. Read them before running
   a server for others, in particular what they say about keeping copies.
 - `python3 -m unittest tests.test_art_server` tests it with ScreenScraper
-  played by a function; it has not been run against the real service here.
+  played by a function. Against the real service it has answered a handful
+  of PSP, PS4 and PS5 games correctly; `setup.sh` has not been run on a
+  machine yet.
