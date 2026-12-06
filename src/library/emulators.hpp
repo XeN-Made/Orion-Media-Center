@@ -60,6 +60,13 @@ Emulator scan_retroarch(const Title &retroarch, std::vector<Title> *roms);
 //              extracted game's default.xex. Covers: cover.png or .jpg in a
 //              game's folder, or a picture named as the disc beside it.
 //              Starts the game given on its command line (game_arguments).
+//   ps5sx3     PS5SX3 (RPCS3): PS3 games, each a disc's folder (PS3_GAME in
+//              it, named by its PARAM.SFO) or an .iso: the list it keeps
+//              (<root>/rpcs3/config/games.yml), <root>/rpcs3/games, the game
+//              folders its settings name (config/disc-game-folders.txt) and
+//              a drive's PS3/. Told from the other RPCS3 port of the same
+//              title ID by its name or its PS5SX3Helper.elf. It takes no
+//              game yet: it opens on its shelf, where the game is chosen.
 struct KnownEmulator
 {
     const char *key;   // what the prefs name it by

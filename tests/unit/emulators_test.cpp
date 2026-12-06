@@ -1278,6 +1278,115 @@ TEST(Emulators, ListsPS5X360Games)
     fs::remove_all(root);
 }
 
+// A PS3 game's PARAM.SFO with its two strings: TITLE and TITLE_ID.
+std::string ps3_sfo(const std::string &id, const std::string &title)
+{
+    const std::string keys = std::string("TITLE\0TITLE_ID\0\0", 16);
+    std::string bytes(20 + 32, '\0');
+    bytes.replace(0, 4, std::string("\0PSF", 4));
+    put_little(bytes, 8, 52, 4);  // the key table
+    put_little(bytes, 12, 68, 4); // the data table
+    put_little(bytes, 16, 2, 4);
+    // TITLE: key 0, a string of up to 64 bytes at 0.
+    put_little(bytes, 20 + 2, 0x0204, 2);
+    put_little(bytes, 20 + 4, static_cast<std::uint32_t>(title.size() + 1), 4);
+    put_little(bytes, 20 + 8, 64, 4);
+    // TITLE_ID: key 6, 16 bytes at 64.
+    put_little(bytes, 36, 6, 2);
+    put_little(bytes, 36 + 2, 0x0204, 2);
+    put_little(bytes, 36 + 4, static_cast<std::uint32_t>(id.size() + 1), 4);
+    put_little(bytes, 36 + 8, 16, 4);
+    put_little(bytes, 36 + 12, 64, 4);
+    std::string data(80, '\0');
+    data.replace(0, title.size(), title);
+    data.replace(64, id.size(), id);
+    return bytes + keys + data;
+}
+
+// PS5SX3's PS3 games: the list it keeps, its games folder (a disc's folder,
+// named by its PARAM.SFO, or a disc image) and the game folders its settings
+// name. It is told from the other RPCS3 port of the same title ID, and takes
+// no game yet: it opens on its shelf.
+TEST(Emulators, ListsPS5SX3Games)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "hui-ps5sx3";
+    fs::remove_all(root);
+    const fs::path sx3_root = root / "PPSA99303";
+    const fs::path data = sx3_root / "rpcs3";
+    write_file(sx3_root / "PS5SX3Helper.elf", "elf");
+    write_file(data / "games/Glass Harbor Disc/PS3_GAME/PARAM.SFO",
+               ps3_sfo("BLUS99001", "Glass Harbor"));
+    write_file(data / "games/Night Relay (USA).iso", "iso");
+    write_file(data / "games/Night Relay (USA).dkey", "key");
+    write_file(data / "games/Put discs here.txt", "");
+    // A folder its settings name: a game in a folder named for its ID.
+    const fs::path shelf = root / "shelf";
+    write_file(shelf / "BLES99002/Iron_Valley_[BLES99002]/PS3_GAME/PARAM.SFO",
+               ps3_sfo("BLES99002", "Iron Valley"));
+    write_file(shelf / "BLES99002/Iron_Valley_update.pkg", "pkg");
+    write_file(data / "config/disc-game-folders.txt",
+               "# the game folders the shelf looks in\nfolder=" + shelf.string() + "\n");
+    // A game it has seen somewhere no folder of its names.
+    const fs::path elsewhere = root / "elsewhere/Quiet Bay";
+    write_file(elsewhere / "PS3_GAME/PARAM.SFO", ps3_sfo("BCES99003", "Quiet Bay"));
+    write_file(data / "config/games.yml", "BCES99003: " + elsewhere.string() +
+                                              "/\nBLUS99009: " + (root / "gone").string() + "/\n");
+
+    const std::vector<library::Title> titles = {
+        app_title("PPSA99303", "PS5SX3", sx3_root.string()),
+    };
+    EXPECT_EQ(library::emulator_key(titles[0]), "ps5sx3");
+    // A tile renamed still has the helper; the other port has neither.
+    EXPECT_EQ(library::emulator_key(app_title("PPSA99303", "My PS3", sx3_root.string())), "ps5sx3");
+    EXPECT_EQ(library::emulator_key(app_title("PPSA99303", "RPCS3", shelf.string())), "");
+
+    std::vector<library::Title> found;
+    library::Emulator emulator = library::scan_emulators(titles, {}, &found);
+    const library::EmulatorApp *sx3 = emulator.app("ps5sx3");
+    ASSERT_NE(sx3, nullptr);
+    EXPECT_FALSE(sx3->starts_games);
+    EXPECT_EQ(sx3->games, 4);
+    ASSERT_EQ(found.size(), 4u);
+    const auto named = [&](const std::string &name) -> const library::Title *
+    {
+        for (const library::Title &game : found)
+        {
+            if (game.name == name)
+                return &game;
+        }
+        return nullptr;
+    };
+    const library::Title *harbor = named("Glass Harbor");
+    ASSERT_NE(harbor, nullptr);
+    EXPECT_EQ(harbor->system, "Sony - PlayStation 3");
+    EXPECT_EQ(harbor->serial, "BLUS99001");
+    EXPECT_EQ(harbor->rom, (data / "games/Glass Harbor Disc/PS3_GAME/PARAM.SFO").string());
+    EXPECT_EQ(harbor->launcher, "PPSA99303");
+    EXPECT_EQ(library::art_stem(harbor->rom), "Glass Harbor Disc");
+    const library::Title *relay = named("Night Relay");
+    ASSERT_NE(relay, nullptr);
+    EXPECT_EQ(relay->serial, "");
+    const library::Title *valley = named("Iron Valley");
+    ASSERT_NE(valley, nullptr);
+    EXPECT_EQ(valley->serial, "BLES99002");
+    const library::Title *bay = named("Quiet Bay");
+    ASSERT_NE(bay, nullptr);
+    EXPECT_EQ(bay->serial, "BCES99003");
+
+    const std::vector<library::Player> players = library::players_for(emulator, *harbor);
+    ASSERT_EQ(players.size(), 1u);
+    EXPECT_EQ(players[0].key, "ps5sx3");
+    // A folder the player adds for it: the game's own folder will do.
+    std::vector<library::Title> more;
+    const fs::path own = root / "own/Paper Lanterns";
+    write_file(own / "PS3_GAME/PARAM.SFO", ps3_sfo("NPUB99004", "Paper Lanterns"));
+    EXPECT_EQ(library::scan_game_folder(emulator, {own.string(), "", "ps5sx3"}, &more), 1);
+    ASSERT_EQ(more.size(), 1u);
+    EXPECT_EQ(more[0].name, "Paper Lanterns");
+    fs::remove_all(root);
+}
+
 // An invented Games on Demand (0x7000) or Arcade (0xD0000) package: the
 // STFS header's magic, content type, title ID and English display name.
 std::string stfs(std::uint32_t type, std::uint32_t title_id, const std::string &name)

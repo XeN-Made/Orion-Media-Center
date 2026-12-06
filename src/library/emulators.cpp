@@ -606,7 +606,9 @@ constexpr KnownEmulator kKnownEmulators[] = {
     {"eden", "ProsperoEden", i18n::marked("Switch")},
     {"ecam", "PS5-ECAM", i18n::marked("Wii U, 3DS, DS, Switch")},
     {"ps5x360", "PS5X360", i18n::marked("Xbox 360")},
+    {"ps5sx3", "PS5SX3", i18n::marked("PS3")},
 };
+constexpr const char *kPs3 = "Sony - PlayStation 3";
 constexpr const char *kPs1 = "Sony - PlayStation";
 constexpr const char *kGameCube = "Nintendo - GameCube";
 constexpr const char *kWii = "Nintendo - Wii";
@@ -998,6 +1000,19 @@ std::vector<std::string> own_folders(const std::string &key, const std::string &
             folders.push_back(std::string(drive) + "/xbox360");
         return folders;
     }
+    if (key == "ps5sx3")
+    {
+        // Its games folder (where it copies discs to) and the PS3 folder it
+        // looks for at the top of a drive.
+        std::vector<std::string> folders = {root + "/rpcs3/games"};
+        for (const char *drive :
+             {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/ext0", "/mnt/ext1"})
+        {
+            for (const char *name : {"PS3", "ps3"})
+                folders.push_back(std::string(drive) + "/" + name);
+        }
+        return folders;
+    }
     if (key != "ps5sx2")
         return {};
     std::vector<std::string> folders = {"/data/PCSX2/games", "/data/PCSX2"};
@@ -1268,12 +1283,84 @@ int add_x360_folder(Emulator &emulator, std::size_t app_index, const std::string
     return added;
 }
 
+// A PS3 game as PS5SX3 takes one: a disc's folder (PS3_GAME/PARAM.SFO in it,
+// which names and numbers the game) or a disc image. A folder's game is kept
+// by that PARAM.SFO, a file, as every other game here is.
+bool ps3_game(const EmulatorApp &app, const std::string &path, bool folder, Title *rom)
+{
+    const std::size_t slash = path.rfind('/');
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    if (folder)
+    {
+        const std::string sfo = path + "/PS3_GAME/PARAM.SFO";
+        std::string bytes;
+        if (!save::read_file(sfo, &bytes, kMaxInfo))
+            return false;
+        Title info;
+        if (read_param_sfo(bytes, &info))
+        {
+            rom->serial = info.id;
+            name = info.name;
+        }
+        name += "."; // so that all of it is kept as the name
+        rom->rom = sfo;
+    }
+    else if (extension_of(path) == "iso")
+        rom->rom = path;
+    else
+        return false;
+    rom->id = rom_id(rom->rom);
+    rom->system = kPs3;
+    rom->name = rom_display_name(name);
+    rom->launcher = app.title_id;
+    rom->category = Category::game;
+    rom->platform = Platform::unknown;
+    rom->source = Source::image;
+    rom->path = rom->rom;
+    return true;
+}
+
+// One folder's games for PS5SX3: the folder itself when it is a disc's, or
+// the disc folders and disc images in it.
+int add_ps3_folder(Emulator &emulator, std::size_t app_index, const std::string &dir,
+                   const std::string &system, std::vector<Title> *roms)
+{
+    if (!system.empty() && system != kPs3)
+        return 0;
+    const EmulatorApp &app = emulator.apps[app_index];
+    std::unordered_set<std::string> listed;
+    for (const Title &rom : *roms)
+        listed.insert(rom.id);
+    std::vector<Title> found;
+    const auto add = [&](const std::string &path, bool folder)
+    {
+        Title rom;
+        if (ps3_game(app, path, folder, &rom) && listed.insert(rom.id).second)
+            found.push_back(std::move(rom));
+    };
+    if (is_folder(dir + "/PS3_GAME"))
+        add(dir, true);
+    else
+    {
+        for (const save::DirectoryEntry &entry : save::list_directory(dir))
+        {
+            if (entry.name.front() != '.')
+                add(dir + "/" + entry.name, entry.directory);
+        }
+    }
+    const int added = place_games(emulator, found, roms);
+    emulator.apps[app_index].games += added;
+    return added;
+}
+
 int add_app_folder(Emulator &emulator, std::size_t app_index, const std::string &dir,
                    const std::string &system, std::vector<Title> *roms)
 {
     const std::string &key = emulator.apps[app_index].key;
     if (key == "psswanstation" || key == "eden")
         return add_file_folder(emulator, app_index, dir, system, roms);
+    if (key == "ps5sx3")
+        return add_ps3_folder(emulator, app_index, dir, system, roms);
     if (key == "ps5x360")
         return add_x360_folder(emulator, app_index, dir, system, roms);
     const EmulatorApp &app = emulator.apps[app_index];
@@ -1388,6 +1475,61 @@ void add_eden_games(Emulator &emulator, std::size_t index, const std::string &da
     }
 }
 
+// PS5SX3's games: the list it keeps of the games it has seen
+// (config/games.yml, "<ID>: <folder>/" a line), then its games folder, the
+// game folders its settings name (config/disc-game-folders.txt, "folder="
+// lines) and a drive's PS3 folder.
+void add_ps5sx3_games(Emulator &emulator, std::size_t index, const std::string &data,
+                      std::vector<Title> *roms)
+{
+    const auto lines = [](const std::string &text, const auto &each)
+    {
+        std::size_t at = 0;
+        while (at < text.size())
+        {
+            const std::size_t end = std::min(text.find('\n', at), text.size());
+            each(trim(std::string_view(text).substr(at, end - at)));
+            at = end + 1;
+        }
+    };
+    const auto bare = [](std::string path)
+    {
+        while (path.size() > 1 && path.back() == '/')
+            path.pop_back();
+        return path;
+    };
+    std::string text;
+    if (save::read_file(data + "/config/games.yml", &text, kMaxInfo))
+    {
+        lines(text,
+              [&](const std::string &line)
+              {
+                  const std::size_t colon = line.find(": ");
+                  if (colon == std::string::npos || line.front() == '#')
+                      return;
+                  const std::string folder = bare(trim(std::string_view(line).substr(colon + 2)));
+                  if (is_folder(folder + "/PS3_GAME"))
+                      add_ps3_folder(emulator, index, folder, kPs3, roms);
+              });
+    }
+    std::vector<std::string> folders = emulator.apps[index].folders;
+    if (save::read_file(data + "/config/disc-game-folders.txt", &text, kMaxInfo))
+    {
+        lines(text,
+              [&](const std::string &line)
+              {
+                  if (line.rfind("folder=", 0) == 0 && line.size() > 7)
+                      folders.push_back(bare(line.substr(7)));
+              });
+    }
+    emulator.apps[index].folders.clear();
+    for (const std::string &folder : distinct_folders(folders))
+    {
+        emulator.apps[index].folders.push_back(folder);
+        add_app_tree(emulator, index, folder, kPs3, roms);
+    }
+}
+
 void add_ecam_games(Emulator &emulator, std::size_t index, const std::string &data,
                     std::vector<Title> *roms)
 {
@@ -1444,6 +1586,13 @@ std::string emulator_key(const Title &title)
             return key;
     }
     const std::string name = lower(title.name);
+    // PS5SX3 shares its title ID (PPSA99303) with another RPCS3 port, which
+    // keeps its games otherwise: its name or the helper only it ships tells.
+    struct stat helper = {};
+    if (name.find("ps5sx3") != std::string::npos ||
+        (::stat((title.path + "/PS5SX3Helper.elf").c_str(), &helper) == 0 &&
+         S_ISREG(helper.st_mode)))
+        return "ps5sx3";
     if (name.find("porpoise") != std::string::npos || name.find("dolphin") != std::string::npos ||
         is_folder(title.path + "/porpoise"))
         return "porpoise";
@@ -1623,6 +1772,14 @@ std::string art_stem(std::string_view rom)
     const std::string_view stem =
         dot == std::string_view::npos || dot == 0 ? file : file.substr(0, dot);
     const std::string name = lower(file);
+    // A PS3 disc folder's game: <game>/PS3_GAME/PARAM.SFO, kept by <game>.
+    if (constexpr std::string_view inner = "/PS3_GAME/PARAM.SFO";
+        rom.size() > inner.size() && rom.substr(rom.size() - inner.size()) == inner)
+    {
+        const std::string_view game = rom.substr(0, rom.size() - inner.size());
+        const std::size_t before = game.rfind('/');
+        return std::string(before == std::string_view::npos ? game : game.substr(before + 1));
+    }
     if ((name != "title.tmd" && name != "default.xex" && name != "game.iso") ||
         slash == std::string_view::npos || slash == 0)
         return std::string(stem);
@@ -1651,6 +1808,8 @@ std::vector<std::string> known_systems(const Emulator &emulator, std::string_vie
         return {kSwitch};
     if (key == "ps5x360")
         return {kXbox360};
+    if (key == "ps5sx3")
+        return {kPs3};
     return known_systems(emulator);
 }
 
@@ -1978,6 +2137,8 @@ std::vector<Player> players_for(const Emulator &emulator, const Title &game)
     // PS5SX2 reads its launch note after its jailbreak, where /data is /data.
     if (!players.empty() && players.back().key == "ps5sx2")
         players.back().rom = game.path;
+    // A disc folder's game is its PARAM.SFO here.
+    standalone("ps5sx3", "PS5SX3", game.system == kPs3 && (ext == "iso" || ext == "sfo"));
     return players;
 }
 
@@ -2044,10 +2205,17 @@ Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<Game
             app.title_id = title.id;
             app.root = title.path;
             app.systems = known_systems(emulator, known.key);
-            app.starts_games = app.key != "retroarch";
+            // PS5SX3 has no way yet to be handed a game: it opens on its
+            // shelf, where the game is chosen.
+            app.starts_games = app.key != "retroarch" && app.key != "ps5sx3";
             app.folders = distinct_folders(own_folders(app.key, app.root));
             emulator.apps.push_back(std::move(app));
             const std::size_t index = emulator.apps.size() - 1;
+            if (known.key == std::string_view("ps5sx3"))
+            {
+                add_ps5sx3_games(emulator, index, title.path + "/rpcs3", roms);
+                continue;
+            }
             if (known.key == std::string_view("ecam"))
             {
                 add_ecam_games(emulator, index, kEcamData, roms);

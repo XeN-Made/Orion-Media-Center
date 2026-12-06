@@ -284,8 +284,8 @@ themes in this repository's [themes](themes/) folder and tries on the one
 ## Emulators and their games
 
 Settings, Emulators, **Scan for emulators** finds RetroArch, Porpoise,
-PS5SX2, PSwanStation, ProsperoEden, PS5-ECAM and PS5X360 and the games they
-can see:
+PS5SX2, PS5SX3, PSwanStation, ProsperoEden, PS5-ECAM and PS5X360 and the games
+they can see:
 
 - **RetroArch**: games in its own `content/<system>/` folders and every game in
   its playlists, wherever the files are. Zipped games (`.zip`, `.7z`) count.
@@ -309,6 +309,11 @@ can see:
   `xbox360/` on a drive: a folder per extracted game (`default.xex`) and `.iso`
   discs. A `cover.png` or `cover.jpg` in a game's folder, or a picture named as
   the disc beside it, is its cover.
+- **PS5SX3**: PS3 games it has on its shelf, and those in its `rpcs3/games`
+  folder, the game folders set in its settings and `PS3/` on a drive: a
+  folder per disc (`PS3_GAME` in it, named by the game itself) and `.iso`
+  discs. It cannot be handed a game yet: ORION opens PS5SX3 and the game is
+  chosen on its shelf.
 - **Your own folders**: Settings, Emulators, an emulator, **Add a game folder**.
 
 A full ROM set holds many files of one game: bad dumps, hacks, trainers,

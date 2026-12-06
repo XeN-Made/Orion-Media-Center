@@ -3788,6 +3788,7 @@ class Library final : public app::Concept
                                              : folder_emulator_ == "eden"   ? "/mnt/usb0/switch"
                                              : folder_emulator_ == "psswanstation" ? "/mnt/usb0/psx"
                                              : folder_emulator_ == "ps5x360" ? "/mnt/usb0/xbox360"
+                                             : folder_emulator_ == "ps5sx3"  ? "/mnt/usb0/PS3"
                                                                              : "/mnt/usb0/roms");
             feedback.play(audio::Cue::modal_open);
             break;
