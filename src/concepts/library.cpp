@@ -7238,7 +7238,9 @@ class Library final : public app::Concept
         orion::ArtJob job;
         job.id = title.id;
         job.system = title.system;
-        job.rom_file = file;
+        // A PS3 disc folder's game is its PARAM.SFO, a file name every such
+        // game shares: it is looked for by the name that file gave it.
+        job.rom_file = file == "PARAM.SFO" ? title.name + ".sfo" : file;
         job.name = title.name;
         job.serial = library::cover_id(title);
         const std::string folder = orion::art_folder(prefs_, context_.library.state_dir);
