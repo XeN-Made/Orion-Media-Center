@@ -1330,8 +1330,13 @@ TEST(Emulators, ListsPS5SX3Games)
     // A game it has seen somewhere no folder of its names.
     const fs::path elsewhere = root / "elsewhere/Quiet Bay";
     write_file(elsewhere / "PS3_GAME/PARAM.SFO", ps3_sfo("BCES99003", "Quiet Bay"));
+    // And one it names in other letters than the folder scan finds it by, as
+    // a drive that takes PS3/ and ps3/ for one folder has it: listed once.
+    fs::create_directory_symlink(shelf, root / "SHELF");
     write_file(data / "config/games.yml", "BCES99003: " + elsewhere.string() +
-                                              "/\nBLUS99009: " + (root / "gone").string() + "/\n");
+                                              "/\nBLUS99009: " + (root / "gone").string() +
+                                              "/\nBLES99002: " + (root / "SHELF").string() +
+                                              "/BLES99002/Iron_Valley_[BLES99002]/\n");
 
     const std::vector<library::Title> titles = {
         app_title("PPSA99303", "PS5SX3", sx3_root.string()),

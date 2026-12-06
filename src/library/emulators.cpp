@@ -1328,14 +1328,20 @@ int add_ps3_folder(Emulator &emulator, std::size_t app_index, const std::string 
     if (!system.empty() && system != kPs3)
         return 0;
     const EmulatorApp &app = emulator.apps[app_index];
+    // By the path in small letters: a drive's file system takes PS3/ and
+    // ps3/ for one folder (and gives each its own inode number, so the two
+    // do not tell as one), and PS5SX3's list names it either way.
     std::unordered_set<std::string> listed;
     for (const Title &rom : *roms)
-        listed.insert(rom.id);
+    {
+        if (rom.system == kPs3)
+            listed.insert(lower(rom.rom));
+    }
     std::vector<Title> found;
     const auto add = [&](const std::string &path, bool folder)
     {
         Title rom;
-        if (ps3_game(app, path, folder, &rom) && listed.insert(rom.id).second)
+        if (ps3_game(app, path, folder, &rom) && listed.insert(lower(rom.rom)).second)
             found.push_back(std::move(rom));
     };
     if (is_folder(dir + "/PS3_GAME"))
