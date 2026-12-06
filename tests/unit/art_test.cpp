@@ -551,6 +551,31 @@ TEST(ArtFetcher, AsksTheArtServerForTheSleevesNoFreeSourceHas)
     EXPECT_FALSE(save::read_file(field.full_target, &bytes));
     EXPECT_EQ(art.take_missing_full(), std::vector<std::string>{"PPSA90110"});
 
+    // A game whose box art is found in this run gets its back in the same
+    // go ("Download box art again" on one game brings both).
+    const std::string boxes =
+        "https://thumbnails.libretro.com/Sony%20-%20PlayStation%20Portable/Named_Boxarts/";
+    server.pages[boxes] = R"(<a href="Paper%20Lanterns%20%28USA%29.png">)";
+    server.pages[boxes + "Paper%20Lanterns%20%28USA%29.png"] = png;
+    server.pages[page(psp, "Paper Lanterns (USA).iso", "back")] = png;
+    server.pages[page(psp, "Paper Lanterns (USA).iso", "side")] = png;
+    orion::ArtJob lanterns;
+    lanterns.id = "rom-00000000002c";
+    lanterns.system = psp;
+    lanterns.rom_file = "Paper Lanterns (USA).iso";
+    lanterns.name = "Paper Lanterns";
+    lanterns.target = dir + "/art/" + psp + "/Paper Lanterns (USA).png";
+    lanterns.full_target = full + "/" + psp + "/Paper Lanterns (USA).png";
+    lanterns.front_file = lanterns.target;
+    std::remove(lanterns.target.c_str());
+    std::remove(lanterns.full_target.c_str());
+    ASSERT_TRUE(art.start({lanterns}, dir + "/art.txt"));
+    art.wait();
+    EXPECT_EQ(art.progress().found, 1);
+    EXPECT_EQ(art.progress().full, 1);
+    EXPECT_TRUE(save::read_file(lanterns.target, &bytes));
+    EXPECT_TRUE(save::read_file(lanterns.full_target, &bytes));
+
     // With no server nothing is asked of one, and the games are given up.
     server.asked.clear();
     server.offline = false;

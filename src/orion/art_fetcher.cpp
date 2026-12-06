@@ -583,6 +583,15 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
                                   ": " + (error.empty() ? std::string("not a picture") : error));
         return false;
     };
+    // With its box art just found, a game's case back and disc picture are
+    // asked in the same go: "Download box art again" on one game brings all
+    // of it, and a new game does not wait for the next run for its back.
+    const auto after_front = [&](const ArtJob &job)
+    {
+        if (!job.full_target.empty())
+            fetch_full(job);
+        fetch_disc(job);
+    };
     // The last source: SteamGridDB, by the game's name, when the player has
     // a key. True when it had a cover (written and reported by keep).
     const std::string grid_key = grid_key_;
@@ -606,6 +615,7 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             return false;
         }
         keep(job, bytes, "SteamGridDB: " + covers.front().url);
+        after_front(job);
         return true;
     };
     for (const ArtJob &job : jobs)
@@ -771,6 +781,7 @@ void ArtFetcher::run(std::vector<ArtJob> jobs, std::string log_path)
             continue;
         }
         keep(job, bytes, picture);
+        after_front(job);
     }
     {
         const std::lock_guard<std::mutex> lock(mutex_);

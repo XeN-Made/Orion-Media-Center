@@ -6792,7 +6792,11 @@ class Library final : public app::Concept
             if (title->is_rom())
             {
                 if (!art_.running())
+                {
                     arm_grid();
+                    // Its case back comes with it, from the art server too.
+                    art_.set_art_server(art_server_);
+                }
                 if (art_.running() ||
                     !art_.start({art_job(*title)}, context_.library.state_dir + "/art.txt"))
                 {
