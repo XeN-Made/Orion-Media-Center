@@ -1,4 +1,4 @@
-# 01.201.000
+# 01.202.000
 ## New
 PS3 games | PS5SX3's PS3 games stand on a shelf of their own in PS3 cases: the games on its shelf, in its games folder, in the game folders set in its settings and in PS3/ on a drive. Starting one opens PS5SX3, where the game is chosen: it cannot be handed a game yet.
 PS3 case backs | PS3 games get their real backs and spines from ORION's art server.
@@ -17,6 +17,9 @@ Also show in | Options, Also show in: a title on more of your tabs as well, laun
 Square covers | Find other art offers SteamGridDB's square covers too.
 ShadowMountPlus folders | Games are looked for where ShadowMountPlus looks: the scan paths and manual.lst in its config.ini as well as the usual folders.
 ## Fixed
+In a big library, PS5 and PS4 covers no longer vanish a few seconds after ORION opens.
+A picture you chose for a game stays: the home screen's no longer takes its place after ORION opens.
+Box art no longer goes missing after scrolling quickly through a long shelf.
 Big downloads finish however long they take.
 Launching right after closing a game asks the system again while the last one is still closing.
 A tab moves past the next tab on its own row: tabs on the bar step over sub-tabs, and a sub-tab stays inside its tab.
