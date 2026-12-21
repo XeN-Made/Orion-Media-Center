@@ -18,7 +18,7 @@ namespace
 // A cover is a few hundred kilobytes, a full one a megabyte or two.
 constexpr std::size_t kMaxFile = 8u << 20;
 // Asked and never taken (a shelf run through at speed): the oldest wishes
-// are dropped rather than decoded for nobody.
+// are dropped rather than decoded for nobody, unless asked to be kept.
 constexpr std::size_t kMaxWaiting = 96;
 
 } // namespace
@@ -51,9 +51,9 @@ PictureDecoder::Picture PictureDecoder::decode(const Job &job)
     return picture;
 }
 
-void PictureDecoder::ask(const std::string &key, const std::string &path, int max_size)
+void PictureDecoder::ask(const std::string &key, const std::string &path, int max_size, bool keep)
 {
-    Job job{key, path, max_size};
+    Job job{key, path, max_size, keep};
     if (!threaded_)
     {
         if (keys_.insert(key).second)
@@ -67,8 +67,13 @@ void PictureDecoder::ask(const std::string &key, const std::string &path, int ma
         jobs_.push_back(std::move(job));
         if (jobs_.size() > kMaxWaiting)
         {
-            keys_.erase(jobs_.front().key);
-            jobs_.erase(jobs_.begin());
+            const auto oldest = std::find_if(jobs_.begin(), jobs_.end(),
+                                             [](const Job &waiting) { return !waiting.keep; });
+            if (oldest != jobs_.end())
+            {
+                keys_.erase(oldest->key);
+                jobs_.erase(oldest);
+            }
         }
     }
     wake_.notify_one();

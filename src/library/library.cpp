@@ -609,6 +609,25 @@ int prefer_saved_icons(Library &library, const std::string &folder)
     return found;
 }
 
+std::vector<std::string> icons_to_reload(const Library &library,
+                                         const std::vector<std::string> &ids,
+                                         const std::vector<std::string> &copied,
+                                         const std::string &folder)
+{
+    const std::unordered_set<std::string> asked(ids.begin(), ids.end());
+    const std::unordered_set<std::string> fresh(copied.begin(), copied.end());
+    std::vector<std::string> reload;
+    for (const Title &title : library.titles)
+    {
+        const std::string saved = folder + "/" + title.id + ".png";
+        if (title.is_rom() || !title.own_icon.empty() || asked.count(title.id) == 0 ||
+            (title.icon == saved && fresh.count(title.id) == 0) || !file_exists(saved))
+            continue;
+        reload.push_back(title.id);
+    }
+    return reload;
+}
+
 ScanOptions console_defaults()
 {
     // ShadowMountPlus's built-in list: its README, "Game locations and

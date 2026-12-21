@@ -969,19 +969,20 @@ class Library final : public app::Concept
     }
 
     // Starts the waiting run when the FTP server is free; reports what a run
-    // copied, so the covers show it at once.
+    // copied, so the covers show it at once. Only that: every launch goes
+    // over the copies made before, and loading them all again took covers
+    // away that were already right.
     void poll_icon_copies()
     {
         if (!icons_waiting_.empty() && start_icon_copies(icons_waiting_))
             icons_waiting_.clear();
         if (icon_ids_.empty() || icon_copies_.running())
             return;
-        for (const std::string &id : icon_ids_)
+        for (const std::string &id : library::icons_to_reload(
+                 context_.library, icon_ids_, icon_copies_.result().copied_ids, icon_folder()))
         {
-            const std::string path = icon_folder() + "/" + id + ".png";
-            struct stat info = {};
-            if (::stat(path.c_str(), &info) == 0)
-                context_.new_icons.emplace_back(id, path);
+            if (id != preview_id_) // its tile is trying covers on (poll_preview)
+                context_.new_icons.emplace_back(id, icon_folder() + "/" + id + ".png");
         }
         icon_ids_.clear();
     }

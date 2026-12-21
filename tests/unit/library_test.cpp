@@ -538,5 +538,40 @@ TEST(Library, FindsFullCoversScannedAndDownloaded)
     EXPECT_EQ(shelf.titles[2].full_cover, ds + "/Moon Garden (USA).png");
 }
 
+// Every launch goes over the copies of the home screen's pictures: only what
+// changed is loaded again, and the player's own picture stays.
+TEST(Library, ReloadsOnlyTheIconsACopyingRunChanged)
+{
+    const std::string folder = ::testing::TempDir() + "orion-icons-to-reload";
+    ASSERT_TRUE(save::ensure_directory(folder));
+    std::remove((folder + "/PPSA90005.png").c_str());
+    library::Library shelf;
+    const auto add = [&](const std::string &id, const std::string &icon, bool copy)
+    {
+        library::Title title;
+        title.id = id;
+        title.name = id;
+        title.icon = icon;
+        shelf.titles.push_back(title);
+        if (copy)
+            EXPECT_TRUE(save::write_atomic(folder + "/" + id + ".png", "png").empty());
+    };
+    add("PPSA90001", folder + "/PPSA90001.png", true); // shown from its copy, unchanged
+    add("PPSA90002", folder + "/PPSA90002.png", true); // copied again
+    add("PPSA90003", "/icon-cache/PPSA90003-128.png",
+        true);                                           // first copy, still shows the small one
+    add("PPSA90004", "/custom-art/PPSA90004.png", true); // the player's picture
+    shelf.titles.back().own_icon = folder + "/PPSA90004.png";
+    add("PPSA90005", "/icon-cache/PPSA90005-128.png", false); // the system had none
+    add("PPSA90006", "/icon-cache/PPSA90006-128.png", true);  // not in this run
+    const std::vector<std::string> ids = {"PPSA90001", "PPSA90002", "PPSA90003", "PPSA90004",
+                                          "PPSA90005"};
+    EXPECT_EQ(library::icons_to_reload(shelf, ids, {"PPSA90002", "PPSA90003", "PPSA90004"}, folder),
+              (std::vector<std::string>{"PPSA90002", "PPSA90003"}));
+    // Nothing copied, as on most launches: covers already right stay.
+    EXPECT_EQ(library::icons_to_reload(shelf, ids, {}, folder),
+              (std::vector<std::string>{"PPSA90003"}));
+}
+
 } // namespace
 } // namespace hui

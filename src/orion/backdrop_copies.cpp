@@ -99,7 +99,10 @@ void BackdropCopies::run(std::vector<std::string> ids, std::string folder, int p
                 got = save::write_atomic(copy, bytes).empty();
         }
         if (got)
+        {
             ++result.copied;
+            result.copied_ids.push_back(id);
+        }
         else if (save::write_atomic(folder + "/" + id + ".none", "").empty())
             ++result.none;
     }

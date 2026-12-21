@@ -338,7 +338,7 @@ void ask_wanted_icons(Library &library, std::vector<std::string> *ids, PictureDe
         if (decoder.busy(key))
             waiting.push_back(id);
         else
-            decoder.ask(key, title->icon, kIconSize);
+            decoder.ask(key, title->icon, kIconSize, true); // it leaves *ids: asked once
     }
     *ids = std::move(waiting);
 }

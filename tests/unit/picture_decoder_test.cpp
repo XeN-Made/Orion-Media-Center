@@ -110,6 +110,29 @@ TEST_P(PictureDecoderTest, HandsOverNoMoreThanTheBudget)
     EXPECT_TRUE(decoder.take(0).empty());
 }
 
+// A library of hundreds asks for its covers at once and only once: more
+// than may wait, and each still comes.
+TEST_P(PictureDecoderTest, NeverDropsAPictureAskedToBeKept)
+{
+    const std::string file = write_picture(root_ / "c.tga");
+    library::PictureDecoder decoder(GetParam());
+    for (int i = 0; i < 400; ++i)
+        decoder.ask("i:" + std::to_string(i), file, 256, true);
+    // A shelf run through at speed on top of them drops only its own.
+    for (int i = 0; i < 400; ++i)
+        decoder.ask("s:" + std::to_string(i), file, 256);
+    std::size_t kept = 0;
+    for (int i = 0; i < 4000 && kept < 400; ++i)
+    {
+        const auto some = decoder.take(8);
+        for (const auto &picture : some)
+            kept += picture.ok && picture.key[0] == 'i' ? 1 : 0;
+        if (some.empty())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(kept, 400u);
+}
+
 INSTANTIATE_TEST_SUITE_P(ThreadedAndNot, PictureDecoderTest, testing::Bool());
 
 TEST(EdgeColour, IsTheMeanOfTheLeftEdgeWithoutWhatIsTransparent)

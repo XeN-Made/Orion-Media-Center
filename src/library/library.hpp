@@ -276,6 +276,14 @@ std::vector<Title> scan(const ScanOptions &options);
 // the home screen's 512-pixel icon0.png; ShadowMountPlus caches 128 pixels)
 // show that instead. Returns how many.
 int prefer_saved_icons(Library &library, const std::string &folder);
+// Of the titles a copying run into <folder> went over (ids), those whose
+// cover must be loaded again: the ones it copied anew (copied), and the ones
+// with a copy that show something else. A title shown from an unchanged copy
+// keeps its texture, and one with the player's own picture keeps that.
+std::vector<std::string> icons_to_reload(const Library &library,
+                                         const std::vector<std::string> &ids,
+                                         const std::vector<std::string> &copied,
+                                         const std::string &folder);
 // The player's names for titles (id, name); an empty name gives a title the
 // name it came with back. Returns how many titles changed.
 int apply_names(Library &library, const std::vector<std::pair<std::string, std::string>> &names);

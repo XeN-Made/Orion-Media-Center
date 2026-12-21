@@ -28,6 +28,7 @@ class BackdropCopies
     struct Result
     {
         int copied = 0;
+        std::vector<std::string> copied_ids; // the titles those were for
         int none = 0;
         bool server = false; // an FTP server answered
         bool finished = false;

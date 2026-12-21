@@ -47,8 +47,10 @@ class PictureDecoder
     // The file at `path`, box-filtered down until neither side exceeds
     // max_size. Nothing while `key` is being decoded or waits to be taken.
     // The newest asked is decoded first: what is on screen now, before what
-    // was passed on the way.
-    void ask(const std::string &key, const std::string &path, int max_size);
+    // was passed on the way. When too many wait the oldest is dropped, for a
+    // caller that asks again on every frame it still wants the picture; one
+    // that asks once says keep, and its picture always comes.
+    void ask(const std::string &key, const std::string &path, int max_size, bool keep = false);
     bool busy(const std::string &key) const;
     // At most `budget` decoded pictures, oldest first.
     std::vector<Picture> take(int budget);
@@ -59,6 +61,7 @@ class PictureDecoder
         std::string key;
         std::string path;
         int max_size = 0;
+        bool keep = false;
     };
     static Picture decode(const Job &job);
     void run();
