@@ -7,6 +7,7 @@
 #include "ui/components/sheet.hpp"
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,6 +38,60 @@ struct ActivityJob
 // started and the time that leaves at it (no estimate without a total).
 // Empty in its first seconds, before there is a speed to tell.
 std::string transfer_speed(std::uint64_t done, std::uint64_t total, double seconds);
+
+// A size as people read it: "850 MB", "12.4 GB"; and to the nearest megabyte
+// whatever its size: "12 MB".
+std::string size_text(std::uint64_t bytes);
+std::string megabytes(std::uint64_t bytes);
+
+// What ORION is doing in the background, as the screen reads it off its
+// services each frame: names and numbers only, so what Activity says of them
+// is decided in one place (activity_jobs) and tested with no service running.
+struct ActivityNow
+{
+    // A PS5 game going in from a network drive.
+    bool installing = false;
+    std::string install_name;
+    std::uint64_t install_done = 0;
+    std::uint64_t install_total = 0; // 0: not known yet
+    double install_seconds = 0.0;    // since it started
+    // A package going to the console's installer.
+    bool sending = false;
+    std::string package_name;
+    std::uint64_t package_sent = 0;
+    std::uint64_t package_size = 0;
+    // A game coming from RomM.
+    bool romm_downloading = false;
+    std::string romm_name;
+    std::uint64_t romm_written = 0;
+    // An ORION update: its ZIP comes, then it is checked and unpacked.
+    bool updating = false;
+    bool unpacking = false;
+    std::string update_version;
+    std::uint64_t update_done = 0;
+    std::uint64_t update_size = 0; // 0: GitHub did not say
+    // Box art: the games done of those the run looks at, and the names of
+    // the next few (the first is the one looked for now).
+    bool art = false;
+    int art_done = 0;
+    int art_jobs = 0;
+    std::vector<std::string> art_waiting;
+    // RomM's games being listed.
+    bool romm_listing = false;
+    int romm_games = 0;
+    int romm_total = 0;                        // 0: RomM has not said yet
+    bool scanning = false;                     // emulators and their games are looked for
+    bool backgrounds = false;                  // game backgrounds are copied
+    bool pictures = false;                     // HD pictures are copied
+    std::vector<std::string> packages_waiting; // their paths, in turn
+    std::vector<std::string> romm_waiting;     // their names, in turn
+    // What ended, the latest first: read during the call, not kept.
+    std::span<const ActivityJob> finished;
+};
+
+// The jobs Activity lists for it, the most wanted first: what runs, then
+// what waits its turn, then what ended. The status line shows the first.
+std::vector<ActivityJob> activity_jobs(const ActivityNow &now);
 
 // A sheet in the middle of the screen with every job, a bar under each, the
 // way the console's Downloads lists them: the running ones, then the ones

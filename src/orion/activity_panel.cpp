@@ -61,6 +61,126 @@ std::string transfer_speed(std::uint64_t done, std::uint64_t total, double secon
                             {std::to_string(minutes / 60), std::to_string(minutes % 60)});
 }
 
+std::string megabytes(std::uint64_t bytes)
+{
+    return std::to_string((bytes + 512u * 1024u) / (1024u * 1024u)) + " MB";
+}
+
+std::string size_text(std::uint64_t bytes)
+{
+    constexpr std::uint64_t kGb = 1024ull * 1024ull * 1024ull;
+    if (bytes < kGb)
+        return megabytes(bytes);
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f GB",
+                  static_cast<double>(bytes) / static_cast<double>(kGb));
+    return text;
+}
+
+std::vector<ActivityJob> activity_jobs(const ActivityNow &now)
+{
+    using i18n::tr;
+    using i18n::trf;
+    std::vector<ActivityJob> out;
+    const auto add = [&out](std::string text, float progress = -1.0f)
+    {
+        ActivityJob job;
+        job.text = std::move(text);
+        job.progress = progress;
+        out.push_back(std::move(job));
+    };
+    if (now.installing)
+    {
+        // A 7z is read in more than one pass: never more than all of it.
+        const std::uint64_t total = now.install_total;
+        const std::uint64_t done = total > 0 ? std::min(now.install_done, total) : now.install_done;
+        add(total > 0 ? trf("Installing {0}  ·  {1} of {2}",
+                            {now.install_name, size_text(done), size_text(total)})
+                      : trf("Installing {0}…", {now.install_name}),
+            total > 0 ? std::min(1.0f, static_cast<float>(done) / static_cast<float>(total))
+                      : -1.0f);
+        out.back().detail = transfer_speed(done, total, now.install_seconds);
+    }
+    if (now.sending)
+    {
+        const std::uint64_t size = now.package_size;
+        const std::uint64_t sent = std::min(now.package_sent, size);
+        add(trf("Sending {0} to the console's installer  ·  {1} of {2}",
+                {now.package_name, size_text(sent), size_text(size)}),
+            size > 0 ? static_cast<float>(sent) / static_cast<float>(size) : -1.0f);
+    }
+    if (now.romm_downloading)
+        add(trf("Downloading {0} from RomM  ·  {1}", {now.romm_name, megabytes(now.romm_written)}));
+    if (now.updating && now.unpacking)
+        add(trf("Checking and unpacking ORION {0}…", {now.update_version}));
+    else if (now.updating)
+    {
+        // The file as it grows, against the size GitHub lists.
+        add(now.update_size > 0
+                ? trf("Downloading ORION {0}  ·  {1} of {2}",
+                      {now.update_version, megabytes(now.update_done), megabytes(now.update_size)})
+                : trf("Downloading ORION {0}  ·  {1}",
+                      {now.update_version, megabytes(now.update_done)}),
+            now.update_size > 0
+                ? static_cast<float>(now.update_done) / static_cast<float>(now.update_size)
+                : -1.0f);
+    }
+    if (now.art)
+    {
+        // The game looked for now, and under the bar the next few. Of every
+        // game the run looks at: a game asked only its case's back or its
+        // disc's picture is counted like the rest.
+        const std::vector<std::string> &waiting = now.art_waiting;
+        add(waiting.empty()
+                ? trf("Downloading box art  ·  {0} of {1}",
+                      {std::to_string(now.art_done), std::to_string(now.art_jobs)})
+                : trf("Downloading box art for {0}  ·  {1} of {2}",
+                      {waiting.front(), std::to_string(std::min(now.art_done + 1, now.art_jobs)),
+                       std::to_string(now.art_jobs)}),
+            now.art_jobs > 0 ? static_cast<float>(now.art_done) / static_cast<float>(now.art_jobs)
+                             : -1.0f);
+        if (waiting.size() > 1)
+        {
+            std::string next = waiting[1];
+            for (std::size_t i = 2; i < waiting.size(); ++i)
+                next += ", " + waiting[i];
+            const int more = now.art_jobs - now.art_done - static_cast<int>(waiting.size());
+            out.back().detail = more > 0
+                                    ? trf("Next: {0} and {1} more", {next, std::to_string(more)})
+                                    : trf("Next: {0}", {next});
+        }
+    }
+    if (now.romm_listing)
+    {
+        add(now.romm_total > 0
+                ? trf("Listing RomM's games  ·  {0} of {1}",
+                      {std::to_string(now.romm_games), std::to_string(now.romm_total)})
+                : tr("Asking RomM for its games…"),
+            now.romm_total > 0 ? std::min(1.0f, static_cast<float>(now.romm_games) /
+                                                    static_cast<float>(now.romm_total))
+                               : -1.0f);
+    }
+    if (now.scanning)
+        add(tr("Looking for emulators and their games…"));
+    if (now.backgrounds)
+        add(tr("Copying game backgrounds…"));
+    if (now.pictures)
+        add(tr("Copying HD pictures…"));
+    // Then what waits its turn, then what ended, the latest first.
+    for (const std::string &path : now.packages_waiting)
+    {
+        add(trf("Install {0}", {path}));
+        out.back().state = ActivityState::waiting;
+    }
+    for (const std::string &name : now.romm_waiting)
+    {
+        add(trf("Download {0} from RomM", {name}));
+        out.back().state = ActivityState::waiting;
+    }
+    out.insert(out.end(), now.finished.begin(), now.finished.end());
+    return out;
+}
+
 ActivityPanel::ActivityPanel()
 {
     sheet_.style.edge = ui::SheetEdge::center;

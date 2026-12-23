@@ -186,6 +186,10 @@ enum class Sort : int
     custom,
 };
 
+// Sizes as Activity words them (orion/activity_panel.hpp).
+using orion::megabytes;
+using orion::size_text;
+
 // What the on-screen keyboard is typing into (orion/text_entry.hpp).
 using orion::Typing;
 
@@ -1786,134 +1790,69 @@ class Library final : public app::Concept
                installer_.state() == orion::UpdateInstaller::State::unpacking;
     }
 
-    // A size as people read it: "850 MB", "12.4 GB".
-    static std::string size_text(std::uint64_t bytes)
-    {
-        constexpr std::uint64_t kGb = 1024ull * 1024ull * 1024ull;
-        if (bytes < kGb)
-            return megabytes(static_cast<std::size_t>(bytes));
-        char text[32];
-        std::snprintf(text, sizeof(text), "%.1f GB",
-                      static_cast<double>(bytes) / static_cast<double>(kGb));
-        return text;
-    }
-
-    static std::string megabytes(std::size_t bytes)
-    {
-        return std::to_string((bytes + 512u * 1024u) / (1024u * 1024u)) + " MB";
-    }
-
     // Everything running in the background, the most wanted first: the
-    // status line shows the first, Activity (L3) all of them.
+    // status line shows the first, Activity (L3) all of them. The services
+    // are read here; what is said of them is orion::activity_jobs'.
     std::vector<orion::ActivityJob> jobs() const
     {
-        std::vector<orion::ActivityJob> out;
-        const auto add = [&out](std::string text, float progress = -1.0f)
+        orion::ActivityNow now;
+        now.installing = game_install_.running();
+        if (now.installing)
         {
-            orion::ActivityJob job;
-            job.text = std::move(text);
-            job.progress = progress;
-            out.push_back(std::move(job));
-        };
-        if (game_install_.running())
-        {
-            // A 7z is read in more than one pass: never more than all of it.
-            const std::uint64_t total = game_install_.total();
-            const std::uint64_t done =
-                total > 0 ? std::min(game_install_.done(), total) : game_install_.done();
-            add(total > 0 ? trf("Installing {0}  ·  {1} of {2}",
-                                {game_install_.name(), size_text(done), size_text(total)})
-                          : trf("Installing {0}…", {game_install_.name()}),
-                total > 0 ? std::min(1.0f, static_cast<float>(done) / static_cast<float>(total))
-                          : -1.0f);
-            out.back().detail = orion::transfer_speed(done, total, game_install_.seconds());
+            now.install_name = game_install_.name();
+            now.install_done = game_install_.done();
+            now.install_total = game_install_.total();
+            now.install_seconds = game_install_.seconds();
         }
-        if (package_server_.running())
+        now.sending = package_server_.running();
+        if (now.sending)
         {
-            const std::uint64_t size = package_server_.size();
-            const std::uint64_t sent = std::min(package_server_.sent(), size);
-            add(trf("Sending {0} to the console's installer  ·  {1} of {2}",
-                    {package_name_, size_text(sent), size_text(size)}),
-                size > 0 ? static_cast<float>(sent) / static_cast<float>(size) : -1.0f);
+            now.package_name = package_name_;
+            now.package_sent = package_server_.sent();
+            now.package_size = package_server_.size();
         }
-        if (romm_download_.running())
-            add(trf("Downloading {0} from RomM  ·  {1}",
-                    {romm_downloading_name_, megabytes(romm_download_.written())}));
-        if (updating())
+        now.romm_downloading = romm_download_.running();
+        if (now.romm_downloading)
+        {
+            now.romm_name = romm_downloading_name_;
+            now.romm_written = romm_download_.written();
+        }
+        now.updating = updating();
+        if (now.updating)
         {
             const orion::Release release = installer_.release();
-            if (installer_.state() == orion::UpdateInstaller::State::unpacking)
-                add(trf("Checking and unpacking ORION {0}…", {release.version}));
-            else
-            {
-                // The file as it grows, against the size GitHub lists.
-                struct stat part = {};
-                const std::size_t done = ::stat(installer_.download_path().c_str(), &part) == 0
-                                             ? static_cast<std::size_t>(part.st_size)
-                                             : 0;
-                add(release.zip_size > 0
-                        ? trf("Downloading ORION {0}  ·  {1} of {2}",
-                              {release.version, megabytes(done), megabytes(release.zip_size)})
-                        : trf("Downloading ORION {0}  ·  {1}", {release.version, megabytes(done)}),
-                    release.zip_size > 0
-                        ? static_cast<float>(done) / static_cast<float>(release.zip_size)
-                        : -1.0f);
-            }
+            now.unpacking = installer_.state() == orion::UpdateInstaller::State::unpacking;
+            now.update_version = release.version;
+            now.update_size = release.zip_size;
+            // The file as it grows.
+            struct stat part = {};
+            if (!now.unpacking && ::stat(installer_.download_path().c_str(), &part) == 0)
+                now.update_done = static_cast<std::uint64_t>(part.st_size);
         }
-        if (art_.running())
+        now.art = art_.running();
+        if (now.art)
         {
-            // The game looked for now, and under the bar the next few.
-            const orion::ArtFetcher::Progress now = art_.progress();
-            const std::vector<std::string> waiting = art_.waiting(4);
-            // Of every game the run looks at (jobs): a game asked only its
-            // case's back or its disc's picture is counted like the rest.
-            add(waiting.empty()
-                    ? trf("Downloading box art  ·  {0} of {1}",
-                          {std::to_string(now.done), std::to_string(now.jobs)})
-                    : trf("Downloading box art for {0}  ·  {1} of {2}",
-                          {waiting.front(), std::to_string(std::min(now.done + 1, now.jobs)),
-                           std::to_string(now.jobs)}),
-                now.jobs > 0 ? static_cast<float>(now.done) / static_cast<float>(now.jobs) : -1.0f);
-            if (waiting.size() > 1)
-            {
-                std::string next = waiting[1];
-                for (std::size_t i = 2; i < waiting.size(); ++i)
-                    next += ", " + waiting[i];
-                const int more = now.jobs - now.done - static_cast<int>(waiting.size());
-                out.back().detail =
-                    more > 0 ? trf("Next: {0} and {1} more", {next, std::to_string(more)})
-                             : trf("Next: {0}", {next});
-            }
+            const orion::ArtFetcher::Progress progress = art_.progress();
+            now.art_done = progress.done;
+            now.art_jobs = progress.jobs;
+            now.art_waiting = art_.waiting(4);
         }
-        if (romm_sync_.running())
+        now.romm_listing = romm_sync_.running();
+        if (now.romm_listing)
         {
-            const orion::RommSync::Progress now = romm_sync_.progress();
-            add(now.total > 0 ? trf("Listing RomM's games  ·  {0} of {1}",
-                                    {std::to_string(now.games), std::to_string(now.total)})
-                              : tr("Asking RomM for its games…"),
-                now.total > 0
-                    ? std::min(1.0f, static_cast<float>(now.games) / static_cast<float>(now.total))
-                    : -1.0f);
+            const orion::RommSync::Progress progress = romm_sync_.progress();
+            now.romm_games = progress.games;
+            now.romm_total = progress.total;
         }
-        if (context_.rescan_requested || context_.rescan_running)
-            add(tr("Looking for emulators and their games…"));
-        if (backdrop_copies_.running())
-            add(tr("Copying game backgrounds…"));
-        if (icon_copies_.running())
-            add(tr("Copying HD pictures…"));
-        // Then what waits its turn, then what ended, the latest first.
+        now.scanning = context_.rescan_requested || context_.rescan_running;
+        now.backgrounds = backdrop_copies_.running();
+        now.pictures = icon_copies_.running();
         for (const PackageJob &job : package_queue_)
-        {
-            add(trf("Install {0}", {job.entry.path}));
-            out.back().state = orion::ActivityState::waiting;
-        }
+            now.packages_waiting.push_back(job.entry.path);
         for (const orion::RommEntry &entry : romm_queue_)
-        {
-            add(trf("Download {0} from RomM", {entry.game.name}));
-            out.back().state = orion::ActivityState::waiting;
-        }
-        out.insert(out.end(), finished_.begin(), finished_.end());
-        return out;
+            now.romm_waiting.push_back(entry.game.name);
+        now.finished = finished_;
+        return orion::activity_jobs(now);
     }
 
     // A job that ended, kept for Activity until Square clears it.
