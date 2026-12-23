@@ -553,6 +553,7 @@ typedef struct
     int is_dir;
     int is_pipe;
     int fd;
+    int reads_only; // fd is open to read: no more was asked, or the drive allowed no more
     int delete_pending;
     char path[MAX_PATH_BYTES];
     // A folder's listing, read when it is first asked for.
@@ -1403,8 +1404,12 @@ static uint32_t do_create(conn_t *c, const request_t *r, int share, uint32_t tre
                           : writes                     ? O_RDWR
                                                        : O_RDONLY;
         h->fd = open(h->path, flags);
+        h->reads_only = flags == O_RDONLY;
         if (h->fd < 0 && flags == O_RDWR && (errno == EACCES || errno == EROFS))
+        {
             h->fd = open(h->path, O_RDONLY); // asked for more than it needs, often
+            h->reads_only = 1;
+        }
         if (h->fd < 0)
             return from_errno(errno);
     }
@@ -1673,6 +1678,10 @@ static uint32_t do_write(conn_t *c, const request_t *r)
             return ST_ACCESS_DENIED;
         if (h->is_dir || h->fd < 0)
             return ST_INVALID_DEVICE_REQUEST;
+        // The drive would refuse it as a bad descriptor, which reaches the PC
+        // as "an unexpected network error": say what it is.
+        if (h->reads_only)
+            return ST_ACCESS_DENIED;
         size_t put = 0;
         while (put < length)
         {
@@ -2236,6 +2245,8 @@ static uint32_t do_set_info(conn_t *c, const request_t *r)
     case 20: // EndOfFile
         if (length < 8 || h->fd < 0)
             return ST_INVALID_PARAMETER;
+        if (h->reads_only)
+            return ST_ACCESS_DENIED;
         if (ftruncate(h->fd, (off_t)rd64(in)) != 0)
             return from_errno(errno);
         break;

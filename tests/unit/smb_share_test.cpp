@@ -81,6 +81,40 @@ TEST(SmbShareCrypto, MatchesThePublishedVectors)
     EXPECT_EQ(hex(text, sizeof(text)), "bbf316e8d940af0ad3");
 }
 
+// Nothing at all is a message too, and may come without a pointer: an empty
+// vector has none. (The same RFCs give these.)
+TEST(SmbShareCrypto, HashesNothingAtAll)
+{
+    const std::vector<std::uint8_t> nothing;
+    ASSERT_EQ(nothing.data(), nullptr);
+    std::uint8_t out[32];
+    smb_md4(nothing.data(), 0, out);
+    EXPECT_EQ(hex(out, 16), "31d6cfe0d16ae931b73c59d7e0c089c0");
+    smb_md5(nothing.data(), 0, out);
+    EXPECT_EQ(hex(out, 16), "d41d8cd98f00b204e9800998ecf8427e");
+    smb_sha256_t sha;
+    smb_sha256_init(&sha);
+    smb_sha256_update(&sha, nothing.data(), 0);
+    smb_sha256_final(&sha, out);
+    EXPECT_EQ(hex(out, 32), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    const std::vector<std::uint8_t> key16(16, 0x0b);
+    smb_hmac_md5(key16.data(), key16.size(), nothing.data(), 0, out);
+    EXPECT_EQ(hex(out, 16), "c9e99a43cd8fa24a840aa85c7cca0061");
+    smb_hmac_md5(nothing.data(), 0, nothing.data(), 0, out);
+    EXPECT_EQ(hex(out, 16), "74e6f7298a9c2d168935f58c001bad88");
+    smb_hmac_sha256_t mac;
+    smb_hmac_sha256_init(&mac, nothing.data(), 0);
+    smb_hmac_sha256_update(&mac, nothing.data(), 0);
+    smb_hmac_sha256_final(&mac, out);
+    EXPECT_EQ(hex(out, 32), "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad");
+
+    // RC4 has no empty key: the text stays as it was.
+    std::uint8_t text[] = {'P', 'l', 'a', 'i', 'n'};
+    smb_rc4(nothing.data(), 0, text, sizeof(text));
+    EXPECT_EQ(hex(text, sizeof(text)), "506c61696e");
+}
+
 // [MS-NLMP] 4.2.2.1.2 and 4.2.4: user "User", domain "Domain", password
 // "Password", the server's challenge 0123456789abcdef.
 TEST(SmbShareCrypto, ChecksMicrosoftsNtlmv2Example)

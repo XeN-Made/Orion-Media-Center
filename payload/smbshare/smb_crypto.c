@@ -46,7 +46,10 @@ static void md_digest(md_block_fn block_fn, const void *data, size_t size, uint8
     }
     uint8_t tail[128];
     memset(tail, 0, sizeof(tail));
-    memcpy(tail, bytes, left);
+    // Nothing to hash may come with no pointer at all, and memcpy may not be
+    // handed one even for no bytes.
+    if (left != 0)
+        memcpy(tail, bytes, left);
     tail[left] = 0x80;
     const size_t blocks = left + 9 > 64 ? 2 : 1;
     const uint64_t bits = (uint64_t)size * 8u;
@@ -178,7 +181,8 @@ void smb_hmac_md5(const void *key, size_t key_size, const void *data, size_t siz
     // but a long one is cut rather than overrun.
     uint8_t pad[64];
     memset(pad, 0, sizeof(pad));
-    memcpy(pad, key, key_size > 64 ? 64 : key_size);
+    if (key_size != 0)
+        memcpy(pad, key, key_size > 64 ? 64 : key_size);
     // MD5 here is one-shot, so the inner message is built whole: (key ^
     // ipad) || data. The caller caps data at kMaxHmacData.
     static const size_t kMaxHmacData = 4096;
@@ -191,7 +195,8 @@ void smb_hmac_md5(const void *key, size_t key_size, const void *data, size_t siz
         inner[i] = pad[i] ^ 0x36;
         outer[i] = pad[i] ^ 0x5c;
     }
-    memcpy(inner + 64, data, size);
+    if (size != 0)
+        memcpy(inner + 64, data, size);
     uint8_t inner_hash[16];
     smb_md5(inner, 64 + size, inner_hash);
     memcpy(outer + 64, inner_hash, 16);
@@ -313,7 +318,7 @@ void smb_hmac_sha256_init(smb_hmac_sha256_t *mac, const void *key, size_t key_si
         smb_sha256_update(&sha, key, key_size);
         smb_sha256_final(&sha, pad);
     }
-    else
+    else if (key_size != 0)
         memcpy(pad, key, key_size);
     uint8_t inner[64];
     for (int i = 0; i < 64; ++i)
@@ -343,6 +348,10 @@ void smb_hmac_sha256_final(smb_hmac_sha256_t *mac, uint8_t out[32])
 
 void smb_rc4(const uint8_t *key, size_t key_size, uint8_t *data, size_t size)
 {
+    // RC4 has no empty key (the schedule below would divide by its length):
+    // with none, the data is left as it is.
+    if (key_size == 0)
+        return;
     uint8_t s[256];
     for (int i = 0; i < 256; ++i)
         s[i] = (uint8_t)i;
