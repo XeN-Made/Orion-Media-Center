@@ -4,10 +4,17 @@
 
 #include "core/i18n.hpp"
 #include "core/save_file.hpp"
+#include "font_loader.hpp"
 #include "orion/languages.hpp"
 #include "orion/playtime.hpp"
 
 #include <gtest/gtest.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
 
 #ifndef HUI_SOURCE_DIR
 #define HUI_SOURCE_DIR "."
@@ -124,6 +131,71 @@ TEST_F(I18n, TheBuiltInLanguagesCoverTheTemplate)
         ASSERT_NE(language, nullptr) << code;
         for (const std::string &key : english)
             EXPECT_EQ(language->strings.count(key), 1u) << code << ": " << key;
+    }
+}
+
+// Every letter of every language ORION ships is in every face a theme can set
+// it in. The Pixel, Sketch and mono faces were once baked with ASCII alone,
+// and German in the Pixel theme read "L?schen".
+TEST_F(I18n, EveryFaceHasTheLettersOfEveryLanguage)
+{
+    orion::LanguageLibrary languages;
+    languages.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
+    ASSERT_TRUE(languages.problems().empty());
+    // The code points of a text: the files are checked UTF-8 when they are
+    // read, so the lead byte says how many follow.
+    std::set<std::uint32_t> letters;
+    const auto collect = [&letters](const std::string &text)
+    {
+        for (std::size_t i = 0; i < text.size();)
+        {
+            const auto lead = static_cast<unsigned char>(text[i]);
+            const int more = lead >= 0xf0 ? 3 : lead >= 0xe0 ? 2 : lead >= 0xc0 ? 1 : 0;
+            std::uint32_t letter = more == 3   ? lead & 0x07u
+                                   : more == 2 ? lead & 0x0fu
+                                   : more == 1 ? lead & 0x1fu
+                                               : lead;
+            for (int k = 1; k <= more && i + static_cast<std::size_t>(k) < text.size(); ++k)
+                letter = (letter << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3fu);
+            if (letter >= 0x20)
+                letters.insert(letter);
+            i += static_cast<std::size_t>(more) + 1;
+        }
+    };
+    int spoken = 0;
+    for (const orion::LanguageChoice &choice : languages.choices(""))
+    {
+        collect(choice.name);
+        const i18n::Language *language = languages.pick(choice.code, "");
+        if (language == nullptr)
+            continue; // the console's own, and English
+        ++spoken;
+        // The English is a text too: it is what an untranslated line shows.
+        for (const auto &[english, translated] : language->strings)
+        {
+            collect(english);
+            collect(translated);
+        }
+    }
+    ASSERT_GE(spoken, 5);
+    ASSERT_GT(letters.size(), 100u);
+    ASSERT_EQ(letters.count(0x00f6), 1u); // the "ö" of "Löschen"
+    ASSERT_EQ(letters.count(0x0151), 1u); // the Hungarian "ő"
+
+    for (const char *face : {"inter-regular", "inter-semibold", "montserrat-medium",
+                             "dejavu-sans-mono", "press-start-2p", "patrick-hand"})
+    {
+        const gfx::Font font = testing::load_font(face);
+        std::string missing;
+        for (const std::uint32_t letter : letters)
+        {
+            if (font.has_glyph(letter))
+                continue;
+            char code[16];
+            std::snprintf(code, sizeof code, "U+%04X ", static_cast<unsigned>(letter));
+            missing += code;
+        }
+        EXPECT_EQ(missing, "") << face << " draws these as \"?\"";
     }
 }
 

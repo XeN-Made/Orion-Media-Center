@@ -120,13 +120,18 @@ fields: any size is sharp, and one atlas per face is all the memory they use.
 The atlases sit on texture units of their own (up to `gfx::kFontSlots`, six), so text never interrupts
 a run of shapes: a screen full of mixed text and shapes is one draw call.
 The glyph set is printable ASCII plus `· × © ° – — • … ← ↑ → ↓ ✓` (and, in
-DejaVu Sans Mono, `█ ● ▲ ▶ ▼ ◀`); a face that lacks a symbol simply skips it,
-and curly quotes are not baked at all. Check `font->has_glyph(codepoint)` before
-relying on a symbol; draw icons from shapes instead of hunting for glyphs.
+DejaVu Sans Mono, `█ ● ▲ ▶ ▼ ◀`), and on top of it the `european` set of
+`tools/font-baker`: accented Latin, Greek, Cyrillic, typographic quotes and
+the trademark sign, as far as a face has the letters (Patrick Hand has no
+Greek and no Cyrillic). All six faces carry it, so a translation reads the
+same in the Pixel theme as in any other; `tests/unit/i18n_test.cpp` checks
+every letter of every shipped language against every face. A face that lacks
+a glyph simply skips it at baking and draws `?` in its place. Check
+`font->has_glyph(codepoint)` before relying on a symbol; draw icons from
+shapes instead of hunting for glyphs.
 
-Text you did not write (names, messages, answers) needs more than that.
-`tools/font-baker` bakes a `european` set (accented Latin, Greek, Cyrillic) into
-the same faces, and a font can be given **fallback faces** for everything else:
+Text you did not write (names, messages, answers) may need more than that:
+a font can be given **fallback faces** for everything else:
 
 ```cpp
 gfx::Font cjk;                                  // baked from another typeface

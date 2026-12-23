@@ -4,10 +4,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Each line of the table is: source TTF, output name, pixel size, SDF range,
-# atlas size and glyph set. ORION shows title names it did not write, so the
-# faces it sets them in bake `2048 european` (accented Latin, Greek,
-# Cyrillic, typographic quotes and the trademark sign); the others keep the
-# `1024 basic` set.
+# atlas size and glyph set. ORION shows title names it did not write and
+# speaks languages with accents, in whichever theme the player wears, so
+# every face bakes the `european` set (accented Latin, Greek, Cyrillic,
+# typographic quotes and the trademark sign) as far as it has the letters:
+# with the `basic` set the Pixel, Sketch and mono faces drew "L?schen". A
+# face of another product that needs ASCII alone can ask for `basic`.
 # To add a typeface, drop its TTF and licence into third_party/fonts, add a
 # line here, run `make fonts`, and load the new .huifont where the others are
 # loaded (src/main.cpp and host/snapshot_main.cpp).
@@ -25,8 +27,8 @@ done <<'FONTS'
 Inter-Regular.ttf inter-regular 56 8 2048 european
 Inter-SemiBold.ttf inter-semibold 56 8 2048 european
 Montserrat-Medium.ttf montserrat-medium 56 8 2048 european
-DejaVuSansMono.ttf dejavu-sans-mono 52 8 1024 basic
-PressStart2P-Regular.ttf press-start-2p 32 4 1024 basic
-PatrickHand-Regular.ttf patrick-hand 56 8 1024 basic
+DejaVuSansMono.ttf dejavu-sans-mono 52 8 2048 european
+PressStart2P-Regular.ttf press-start-2p 32 4 1024 european
+PatrickHand-Regular.ttf patrick-hand 56 8 2048 european
 FONTS
 cp "$root"/third_party/fonts/*-LICENSE.txt "$root/assets/fonts/"
