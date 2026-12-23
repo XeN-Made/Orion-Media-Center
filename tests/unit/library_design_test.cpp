@@ -7,6 +7,7 @@
 #include "core/save_file.hpp"
 #include "library/favourites.hpp"
 #include "library/emulators.hpp"
+#include "core/i18n.hpp"
 #include "orion/prefs.hpp"
 
 #include <algorithm>
@@ -25,8 +26,19 @@ using hui::audio::Cue;
 class LibraryDesign : public hui::testing::ConceptFixture
 {
   protected:
+    // A language a test chose was its design's: none is left behind.
+    void TearDown() override
+    {
+        hui::i18n::use(nullptr);
+    }
+
     // The invented library of tests/fixtures/library: seven titles, one row.
     std::unique_ptr<hui::app::Concept> with_fixture()
+    {
+        scan_fixture();
+        return hui::concepts::make_library(context_);
+    }
+    void scan_fixture()
     {
         const std::string base = std::string(HUI_SOURCE_DIR) + "/tests/fixtures/library";
         hui::library::ScanOptions options;
@@ -34,7 +46,108 @@ class LibraryDesign : public hui::testing::ConceptFixture
         options.icon_cache = base + "/icon-cache";
         library_.titles = hui::library::scan(options);
         library_.scanned = true;
+    }
+
+    // A folder of a test's own, with nothing in it from the last run.
+    static std::string own_folder(const std::string &name)
+    {
+        const std::string dir = ::testing::TempDir() + name;
+        std::filesystem::remove_all(dir);
+        EXPECT_TRUE(hui::save::ensure_directory(dir));
+        return dir;
+    }
+
+    // The fixture's titles, and games for an emulator beside them, one for
+    // each file and named after it: the Emulators tab then holds just these.
+    std::unique_ptr<hui::app::Concept> with_games(const std::vector<std::string> &files)
+    {
+        scan_fixture();
+        int number = 0;
+        for (const std::string &file : files)
+        {
+            const std::size_t slash = file.rfind('/');
+            hui::library::Title rom;
+            rom.id = "rom-00000000000" + std::to_string(++number);
+            rom.name = file.substr(slash + 1, file.rfind('.') - slash - 1);
+            rom.system = "Nintendo - Game Boy Advance";
+            rom.rom = file;
+            rom.path = file;
+            rom.source = hui::library::Source::image;
+            library_.titles.push_back(rom);
+        }
+        hui::library::System gba;
+        gba.name = "Nintendo - Game Boy Advance";
+        gba.short_name = "GBA";
+        gba.games = number;
+        library_.emulator = {};
+        library_.emulator.systems.push_back(gba);
         return hui::concepts::make_library(context_);
+    }
+    // All, Games, Homebrew, Media, Favourites, then Emulators.
+    void to_emulators(hui::app::Concept &design)
+    {
+        for (int i = 0; i < 5; ++i)
+            send(design, press(hui::Action::page_next));
+    }
+    // The question before the focused game's file is deleted. Options:
+    // Launch, Details, Open case, Favourite, Hide, Rename, Label, Choose
+    // picture, Find other art, Find art by name, Choose music, Download box
+    // art again, Move to a new tab, Select several, Move within this tab,
+    // Remove…; then Delete the game file….
+    void ask_to_delete(hui::app::Concept &design)
+    {
+        send(design, press(hui::Action::menu));
+        for (int i = 0; i < 15; ++i)
+            send(design, nav(Direction::down));
+        send(design, press(hui::Action::confirm));
+        send(design, press(hui::Action::confirm));
+    }
+    // The question before every game of the tab is deleted: Select several…,
+    // Square for all of them, then Delete… in what the ticked ones can do.
+    void ask_to_delete_all(hui::app::Concept &design)
+    {
+        send(design, press(hui::Action::menu));
+        for (int i = 0; i < 13; ++i)
+            send(design, nav(Direction::down));
+        send(design, press(hui::Action::confirm));
+        send(design, press(hui::Action::west));
+        // Move to a new tab…, Add to Favourites, Hide titles, Label…,
+        // Untick all, Delete….
+        send(design, press(hui::Action::menu));
+        for (int i = 0; i < 5; ++i)
+            send(design, nav(Direction::down));
+        send(design, press(hui::Action::confirm));
+    }
+
+    // Where each of these is among the texts on screen, the screen's own
+    // first, or -1: `wanted` are in the order they must be read in when the
+    // places rise.
+    std::vector<int> places_of(const hui::app::Concept &design,
+                               const std::vector<std::string> &wanted)
+    {
+        const std::vector<std::string> all = said(design);
+        std::vector<int> places;
+        for (const std::string &text : wanted)
+        {
+            const auto found = std::find(all.begin(), all.end(), text);
+            places.push_back(found == all.end() ? -1 : static_cast<int>(found - all.begin()));
+        }
+        return places;
+    }
+    // The first text of the question on screen that was cut to fit (it ends
+    // in three dots), or none. A dialog is drawn over everything: its texts
+    // are the last ones, from its title on.
+    std::string cut_in_question(const hui::app::Concept &design, const std::string &title)
+    {
+        const std::vector<std::string> all = said(design);
+        auto text = std::find(all.begin(), all.end(), title);
+        EXPECT_NE(text, all.end()) << "no question \"" << title << "\" on screen";
+        for (; text != all.end(); ++text)
+        {
+            if (text->size() >= 3 && text->compare(text->size() - 3, 3, "...") == 0)
+                return *text;
+        }
+        return {};
     }
 };
 
@@ -799,6 +912,92 @@ TEST_F(LibraryDesign, DeletingAGameFileWantsCrossHeld)
     EXPECT_FALSE(std::filesystem::exists(file));
     send(*design, nav(Direction::right));
     expect_drawable(*design);
+}
+
+// What the player reads before a disc goes: that its files are erased and
+// that it cannot be undone, then the sheet and its tracks. ORION's dialog has
+// nine lines for it; in the six a dialog comes with, the third track was the
+// last thing shown, cut, and nothing said there were more.
+TEST_F(LibraryDesign, ADiscsDeleteQuestionShowsTheWarningThenItsTracks)
+{
+    const std::string dir = own_folder("orion-design-disc");
+    const std::string roms = dir + "/roms";
+    ASSERT_TRUE(hui::save::ensure_directory(roms));
+    library_.state_dir = dir;
+    std::string sheet;
+    for (int track = 1; track <= 7; ++track)
+    {
+        const std::string name = "Doomed (Track " + std::to_string(track) + ").bin";
+        ASSERT_TRUE(hui::save::write_atomic(roms + "/" + name, "track").empty());
+        sheet += "FILE \"" + name + "\" BINARY\n  TRACK 0" + std::to_string(track) +
+                 " MODE2/2352\n    INDEX 01 00:00:00\n";
+    }
+    ASSERT_TRUE(hui::save::write_atomic(roms + "/Doomed.cue", sheet).empty());
+    auto design = with_games({roms + "/Doomed.cue"});
+    to_emulators(*design);
+    ask_to_delete(*design);
+
+    const std::vector<int> places =
+        places_of(*design, {"Delete Doomed?", "Its game files are erased for good.",
+                            "This cannot be undone.", roms + "/Doomed.cue", "Doomed (Track 1).bin",
+                            "Doomed (Track 2).bin", "Doomed (Track 3).bin", "Doomed (Track 4).bin",
+                            "Doomed (Track 5).bin", "…", "Cancel", "Hold Cross to delete"});
+    for (std::size_t i = 0; i < places.size(); ++i)
+    {
+        EXPECT_GE(places[i], 0) << "text " << i << " is not on screen";
+        if (i > 0)
+            EXPECT_GT(places[i], places[i - 1]) << "text " << i << " comes too early";
+    }
+    // Five tracks are named and no more, and nothing of it all is cut.
+    EXPECT_FALSE(says(*design, "Doomed (Track 6).bin"));
+    EXPECT_EQ(cut_in_question(*design, "Delete Doomed?"), "");
+    expect_drawable(*design);
+}
+
+// Ticked games are asked about together: how many, what happens to them and
+// that it cannot be undone, then their names; and the button says how far
+// the hold has come without ever being cut.
+TEST_F(LibraryDesign, TickedGamesAreNamedLastInTheirDeleteQuestion)
+{
+    const std::string dir = own_folder("orion-design-delete-ticked");
+    const std::string roms = dir + "/roms";
+    ASSERT_TRUE(hui::save::ensure_directory(roms));
+    library_.state_dir = dir;
+    for (const char *name : {"Kiln", "Reef"})
+        ASSERT_TRUE(hui::save::write_atomic(roms + "/" + name + ".gba", "rom").empty());
+    auto design = with_games({roms + "/Kiln.gba", roms + "/Reef.gba"});
+    to_emulators(*design);
+    ask_to_delete_all(*design);
+
+    const std::vector<int> places =
+        places_of(*design, {"Delete 2 titles?", "This cannot be undone.", "Kiln, Reef", "Cancel",
+                            "Hold Cross to delete"});
+    for (std::size_t i = 0; i < places.size(); ++i)
+    {
+        EXPECT_GE(places[i], 0) << "text " << i << " is not on screen";
+        if (i > 0)
+            EXPECT_GT(places[i], places[i - 1]) << "text " << i << " comes too early";
+    }
+    EXPECT_EQ(cut_in_question(*design, "Delete 2 titles?"), "");
+
+    // Onto Delete and Cross held for a third of the time: the button counts.
+    send(*design, nav(Direction::right));
+    send(*design, press(hui::Action::confirm), 0.0f);
+    hui::InputFrame held = idle();
+    held.held = hui::action_bit(hui::Action::confirm);
+    for (int frame = 0; frame < 30; ++frame)
+        send(*design, held, 0.0f);
+    bool counting = false;
+    for (const std::string &text : said(*design))
+        counting = counting || (text.rfind("Keep holding… ", 0) == 0 && text.back() == '%');
+    EXPECT_TRUE(counting);
+    EXPECT_FALSE(says(*design, "Hold Cross to delete"));
+    EXPECT_EQ(cut_in_question(*design, "Delete 2 titles?"), "");
+    // Let go: nothing is deleted, and the button asks again.
+    send(*design, idle());
+    EXPECT_TRUE(says(*design, "Hold Cross to delete"));
+    EXPECT_TRUE(std::filesystem::exists(roms + "/Kiln.gba"));
+    EXPECT_TRUE(std::filesystem::exists(roms + "/Reef.gba"));
 }
 
 // The launch helper removes a game while ORION is closed and leaves word in
