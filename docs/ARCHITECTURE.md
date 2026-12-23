@@ -117,6 +117,8 @@ their own, so a rule can be read and checked without starting the screen:
 | `orion/picture_wishes` | Which cells are in view, how a wide picture is cropped into a tile, which titles' pictures are asked of the system |
 | `orion/title_menu` | What the menus of a title and of the ticked titles offer, and what Remove… is offered for |
 | `orion/removal` | The question before a removal, the hold on Delete, the launch helper's request and its answer |
+| `orion/launch_request` | What the launch helper is asked for a start: each emulator the way it takes a game, coming back to ORION, the play time |
+| `orion/activity_panel` | What Activity says of each job (`activity_jobs`): sizes, speeds, what is left, in which order |
 | `orion/text_entry` | What the keyboard types into: limits, hints, passwords, whole characters |
 
 A new rule goes the same way: a function of plain values in `src/orion/`, a

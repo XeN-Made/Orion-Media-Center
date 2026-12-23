@@ -26,6 +26,7 @@
 #include "core/i18n.hpp"
 #include "orion/backdrop_copies.hpp"
 #include "orion/languages.hpp"
+#include "orion/launch_request.hpp"
 #include "orion/launch_scene.hpp"
 #include "orion/registered_titles.hpp"
 #include "orion/removal.hpp"
@@ -6635,52 +6636,30 @@ class Library final : public app::Concept
         }
         // RetroArch, as its own ES-DE does: -L <core> <game>.
         const std::string core = retroarch ? player.core : std::string();
-        const std::string launcher = app != nullptr ? app->title_id : std::string();
         // Its launcher is told through args.txt and test-run.txt. ORION
         // stages them in its own folder; the helper, outside any sandbox,
         // puts them in RetroArch's and the originals back afterwards
         // (payload/launcher). Files ORION writes there itself the launcher
         // cannot read before it decides.
-        const std::string root = app != nullptr ? app->root : std::string();
-        const std::string args = root + "/args.txt";
-        const std::string test_run = root + "/test-run.txt";
-        const std::string staged_args = dir + "/retroarch-args.txt";
-        const std::string staged_test_run = dir + "/retroarch-test-run.txt";
+        const std::string staged_args = orion::staged_retroarch_args(dir);
+        const std::string staged_test_run = orion::staged_retroarch_test_run(dir);
         const bool ps5sx2 = app != nullptr && app->key == "ps5sx2";
-        const std::string staged_note = dir + "/ps5sx2-launch.txt";
+        const std::string staged_note = orion::staged_ps5sx2_note(dir);
         // Unique to this start: the helper tells its files from a later start's.
         const std::string token = std::to_string(std::time(nullptr)) + "-" +
                                   std::to_string(sys::monotonic_us() % 1000000);
-        std::string request = title->id + "\n";
-        if (retroarch)
-            request = launcher + "\n@install " + staged_args + "\t" + args + "\n@install " +
-                      staged_test_run + "\t" + test_run + "\n";
-        else if (app != nullptr && (app->key == "porpoise" || app->key == "ecam" ||
-                                    app->key == "psswanstation" || app->key == "eden"))
-            // These start a game from their command line, as their own home-screen
-            // tiles do, and close when it ends, so ORION comes back.
-            request = launcher + "\n" +
-                      library::porpoise_arguments(launcher, player.rom, prefs_.return_on_close);
-        else if (app != nullptr && app->key == "ps5x360")
-            // The game is its first argument, as a file it can open.
-            request = launcher + "\n" + library::game_arguments(player.rom);
-        else if (ps5sx2)
-            // The note PS5SX2's disc helper leaves it, written by the helper:
-            // /data/PCSX2 is out of ORION's reach.
-            request =
-                launcher + "\n@install " + staged_note + "\t" + library::kPs5sx2LaunchNote + "\n";
-        else if (app != nullptr)
-            request = launcher + "\n"; // opens it; the game is picked there
-        // Coming back: the helper waits for the game to close, then starts ORION.
-        const std::string self = own_title_id();
-        if (prefs_.return_on_close && !self.empty())
-            request += "@return " + self + "\n@notify Close " + orion::one_line(title->name) +
-                       " from the PS button menu to return to ORION\n";
-        // How long it is played goes in ORION's own folder, which the helper
-        // can write to (orion/playtime.hpp).
-        const std::string &self_path = context_.library.self_path;
-        if (!self_path.empty())
-            request += "@record " + title->id + "\t" + self_path + "/play-log.txt\n";
+        // What the helper is asked: the emulator the way it takes a game,
+        // coming back, the play time (orion/launch_request.hpp).
+        orion::LaunchWish wish;
+        wish.title_id = title->id;
+        wish.title_name = title->name;
+        wish.app = app;
+        wish.rom = player.rom;
+        wish.state_dir = dir;
+        wish.return_on_close = prefs_.return_on_close;
+        wish.self = own_title_id();
+        wish.self_path = context_.library.self_path;
+        std::string request = orion::launch_request(wish);
         if (title->is_rom() && app == nullptr)
             why = tr("the emulator for it is not installed (Settings, Emulators: Scan)");
         else if (retroarch && core.empty())
