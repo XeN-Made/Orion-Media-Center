@@ -63,10 +63,11 @@ Copyright (C) 2026 BlackBearReloaded and distributed under the project licence.
 
 ## Music decoding
 
-Music is decoded by [stb_vorbis](https://github.com/nothings/stb) (public
-domain or MIT; see `src/third_party/stb/LICENSE`), vendored at the commit in
-`src/third_party/stb/UPSTREAM` by `tools/update-stb.sh`. It is linked into the
-PS5 application.
+Music is decoded by [stb_vorbis](https://github.com/nothings/stb) v1.25
+(public domain or MIT; see `src/third_party/stb/LICENSE`), vendored unchanged
+as `src/third_party/stb/stb_vorbis.inc` by `tools/update-stb.sh`, at the commit
+`src/third_party/stb/UPSTREAM` names for it. It is linked into the PS5
+application.
 
 A title's own music (its `snd0.at9`, ATRAC9) is decoded by
 [LibAtrac9](https://github.com/Thealexbarney/LibAtrac9), Copyright (c) 2018
@@ -79,8 +80,9 @@ no longer happen. It is linked into the PS5 application.
 
 Title icons (PNG) are decoded by [stb_image](https://github.com/nothings/stb)
 v2.30 (public domain or MIT; see `src/third_party/stb/LICENSE`), vendored as
-`src/third_party/stb/stb_image.inc` at the same commit and by the same script
-as stb_vorbis. It is linked into the PS5 application.
+`src/third_party/stb/stb_image.inc` by the same script as stb_vorbis, at the
+commit `UPSTREAM` names for it (the two are updated apart). It is linked into
+the PS5 application.
 
 ## Shader distance functions
 

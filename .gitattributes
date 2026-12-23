@@ -20,3 +20,5 @@ tooling/prospero-clang18 text eol=lf
 *.at9 binary
 *.prx binary
 *.bin binary
+# Vendored upstream code is kept byte for byte, the blank line at its end too.
+src/third_party/** -whitespace

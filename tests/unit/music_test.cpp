@@ -6,10 +6,13 @@
 #include "audio/music.hpp"
 #include "audio/stream_ring.hpp"
 #include "core/save_file.hpp"
+#include "third_party/stb/vorbis.h"
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -29,6 +32,42 @@ std::string fixture(const char *name)
     std::string data;
     EXPECT_TRUE(hui::save::read_file(kMusic + "/" + name, &data)) << name;
     return data;
+}
+
+// A song's comment header: where the length of its vendor text is, just
+// past "\x03vorbis". After it come that text, the number of comments, and
+// each comment behind its length.
+std::size_t comment_header(const std::string &ogg)
+{
+    const std::size_t at = ogg.find(std::string("\x03vorbis", 7));
+    EXPECT_NE(at, std::string::npos);
+    return at == std::string::npos ? 0 : at + 7;
+}
+
+std::uint32_t get32(const std::string &bytes, std::size_t at)
+{
+    std::uint32_t value = 0;
+    for (int i = 0; i < 4; ++i)
+        value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + i])) << (8 * i);
+    return value;
+}
+
+void put32(std::string &bytes, std::size_t at, std::uint32_t value)
+{
+    for (int i = 0; i < 4; ++i)
+        bytes[at + i] = static_cast<char>(value >> (8 * i));
+}
+
+// Opens it, and plays a little of what opens. The sanitizers are the judge.
+bool plays(std::string data)
+{
+    MusicTrack track;
+    if (!track.open(std::move(data)).empty())
+        return false;
+    track.set_looping(false);
+    std::vector<float> out(4096 * 2);
+    track.decode(out.data(), 4096);
+    return true;
 }
 
 double peak(const std::vector<std::int16_t> &samples)
@@ -86,6 +125,105 @@ TEST(MusicTrack, DuplicatesMonoAndRejectsOtherRates)
     EXPECT_NE(wrong.open(fixture("wrong_rate.ogg")).find("48000"), std::string::npos);
     MusicTrack junk;
     EXPECT_NE(junk.open("not an ogg file"), "");
+}
+
+// A damaged song must not take ORION down with it. On headers like these
+// the decoder ORION shipped until now (stb_vorbis 1.22) wrote past its
+// buffers and freed what it never had; a song is whatever file the player
+// puts in the music folder.
+TEST(MusicTrack, RefusesASongWithDamagedHeaders)
+{
+    const std::string good = fixture("puzzle_calm_02.ogg");
+    ASSERT_TRUE(plays(good));
+    const std::size_t vendor = comment_header(good);
+    ASSERT_LT(vendor + 4, good.size());
+    const std::size_t count = vendor + 4 + get32(good, vendor);
+    ASSERT_LT(count + 8, good.size());
+    const auto with = [&good](std::size_t at, std::uint32_t value)
+    {
+        std::string bad = good;
+        put32(bad, at, value);
+        return bad;
+    };
+    // Lengths no memory holds, as a negative number or one that overflows
+    // once it is made room for: refused.
+    for (const std::uint32_t length :
+         {0xffffffffu, 0xfffffff9u, 0x80000000u, 0x7fffffffu, 0x7ffffff9u})
+    {
+        EXPECT_FALSE(plays(with(vendor, length))) << "vendor text of " << length;
+        EXPECT_FALSE(plays(with(count + 4, length))) << "comment of " << length;
+    }
+    EXPECT_FALSE(plays(with(count, 0x7fffffffu)));
+    EXPECT_FALSE(plays(with(count, 0x7ffffff9u)));
+    EXPECT_FALSE(plays(with(count, 0x000fffffu))); // more comments than the song has bytes
+    // A text of a gigabyte in a song of seven kilobytes: the decoder would
+    // make room for all of it and fill it in byte by byte (seconds, on the
+    // thread that draws). It is given no more than the song's own size and
+    // a few megabytes over (vorbis.c), and says so: 3 is its "out of memory".
+    for (const std::size_t at : {vendor, count + 4})
+    {
+        for (const std::uint32_t length : {0x3a000012u, 0x02000000u, 0x01000000u, 0x00900000u})
+        {
+            MusicTrack track;
+            EXPECT_NE(track.open(with(at, length)).find("error 3"), std::string::npos)
+                << "a text of " << length << " at " << at;
+        }
+    }
+    // A count below zero is taken for none, and a text longer than the song
+    // ends where the song's header does: played or refused, as the decoder
+    // sees fit, and safe either way.
+    plays(with(count, 0xffffffffu));
+    plays(with(count, 0x80000000u));
+    plays(with(vendor, 0x000fffffu));
+    plays(with(count + 4, 0x000fffffu));
+    plays(with(count, 0));
+}
+
+// A byte of a song gone wrong, or a song cut short: refused or played,
+// never a crash. A sample of the places (every byte of two songs, tried
+// while this was written, takes ten seconds and found nothing more).
+TEST(MusicTrack, TheDecoderIsGivenOnlySoMuchToOpenASong)
+{
+    // Every song tried took about 200 KiB to open, whatever its length: far
+    // under what a track allows. With less than it needs the decoder gives
+    // up as it does without memory, and gives back what it had (the leak
+    // check sees to that).
+    for (const char *name : {"puzzle_calm_02.ogg", "game_net.ogg", "menu_main.ogg"})
+    {
+        const std::string song = fixture(name);
+        const auto *bytes = reinterpret_cast<const unsigned char *>(song.data());
+        const int size = static_cast<int>(song.size());
+        for (const std::size_t most : {std::size_t{0}, std::size_t{4096}, std::size_t{64} << 10})
+        {
+            int error = 0;
+            EXPECT_EQ(hui_vorbis_open(bytes, size, most, &error), nullptr)
+                << name << " in " << most;
+            EXPECT_EQ(error, VORBIS_outofmem) << name << " in " << most;
+        }
+        int error = 0;
+        stb_vorbis *roomy = hui_vorbis_open(bytes, size, std::size_t{512} << 10, &error);
+        ASSERT_NE(roomy, nullptr) << name << ": error " << error;
+        // Playing takes no more: a limit long used up is no hindrance to it.
+        std::vector<float> out(4096 * 2);
+        EXPECT_GT(stb_vorbis_get_samples_float_interleaved(roomy, 2, out.data(), 4096 * 2), 0);
+        int spent = 0;
+        EXPECT_EQ(hui_vorbis_open(bytes, size, 0, &spent), nullptr);
+        EXPECT_GT(stb_vorbis_get_samples_float_interleaved(roomy, 2, out.data(), 4096 * 2), 0);
+        stb_vorbis_close(roomy);
+    }
+}
+
+TEST(MusicTrack, SurvivesASongDamagedAnywhere)
+{
+    const std::string good = fixture("puzzle_calm_02.ogg");
+    for (std::size_t at = 0; at < good.size(); at += 23)
+    {
+        std::string bad = good;
+        bad[at] = static_cast<char>(~static_cast<unsigned char>(bad[at]));
+        plays(std::move(bad));
+    }
+    for (std::size_t size = 0; size < good.size(); size += 97)
+        plays(good.substr(0, size));
 }
 
 TEST(Mixer, StreamsPlayOnTheMusicBusAndRampGain)
@@ -185,6 +323,53 @@ TEST(MusicPlayer, SeveralFoldersShareOnePlaylist)
     EXPECT_EQ(both.init(mixer, std::vector<std::string>{kMusic, kMusic, "/nonexistent"}, 5), 8);
     MusicPlayer one;
     EXPECT_EQ(one.init(mixer, std::vector<std::string>{"/nonexistent", kMusic}, 5), 4);
+}
+
+// A song that cannot be played leaves the playlist when its turn comes: it
+// used to be loaded again at every turn, on the thread that draws.
+TEST(MusicPlayer, ASongThatCannotBePlayedLeavesThePlaylist)
+{
+    Mixer mixer;
+    MusicPlayer player;
+    ASSERT_EQ(player.init(mixer, kMusic, 7), 4);
+    std::vector<std::string> playable;
+    for (const std::string &song : player.playlist())
+        if (song != "wrong_rate")
+            playable.push_back(song);
+    std::vector<std::string> heard;
+    std::vector<std::int16_t> out(800 * 2);
+    for (int frame = 0; frame < 60 * 20; ++frame)
+    {
+        player.pump(1.0f / 60.0f);
+        mixer.render(out.data(), 800);
+        if (!player.current().empty() && (heard.empty() || heard.back() != player.current()))
+            heard.push_back(player.current());
+    }
+    EXPECT_EQ(player.songs(), 3);
+    EXPECT_EQ(player.playlist(), playable); // the others, in the order they had
+    ASSERT_GE(heard.size(), 5u);
+    for (std::size_t i = 0; i < heard.size(); ++i)
+        EXPECT_EQ(heard[i], playable[i % playable.size()]) << "song " << i;
+}
+
+// With nothing playable the list empties, and the player falls silent
+// without reading the folder over and over.
+TEST(MusicPlayer, AFolderOfUnplayableSongsEndsInSilence)
+{
+    const std::string folder = ::testing::TempDir() + "hui-music-unplayable";
+    ASSERT_TRUE(hui::save::ensure_directory(folder));
+    ASSERT_TRUE(hui::save::write_atomic(folder + "/noise.ogg", "not an ogg file").empty());
+    ASSERT_TRUE(hui::save::write_atomic(folder + "/cut.ogg", fixture("game_net.ogg").substr(0, 900))
+                    .empty());
+    Mixer mixer;
+    MusicPlayer player;
+    ASSERT_EQ(player.init(mixer, folder, 3), 2);
+    for (int frame = 0; frame < 30; ++frame)
+        player.pump(1.0f / 60.0f);
+    EXPECT_EQ(player.songs(), 0);
+    EXPECT_EQ(player.current(), "");
+    std::remove((folder + "/noise.ogg").c_str());
+    std::remove((folder + "/cut.ogg").c_str());
 }
 
 // Skip ends the song playing now and the next in the playlist follows.

@@ -30,6 +30,11 @@ constexpr float kGapSeconds = 1.5f;   // quiet breath between songs
 constexpr std::size_t kAhead = 32768; // frames kept buffered (~0.7 s)
 constexpr int kChunk = 2048;          // frames decoded per step
 constexpr std::size_t kMaxSongs = 64;
+// What the decoder may be given to open a song, over the song's own size. Its
+// texts are in the file, so they are no longer than it, and its tables took
+// about 200 KiB for every song tried (third_party/stb/vorbis.c has the reason
+// for an end to it).
+constexpr std::size_t kDecoderRoom = 8u << 20;
 
 bool comment_value(const stb_vorbis_comment &comments, const char *key, unsigned *value)
 {
@@ -67,8 +72,8 @@ std::string MusicTrack::open(std::string data)
 {
     data_ = std::move(data);
     int error = 0;
-    vorbis_ = stb_vorbis_open_memory(reinterpret_cast<const unsigned char *>(data_.data()),
-                                     static_cast<int>(data_.size()), &error, nullptr);
+    vorbis_ = hui_vorbis_open(reinterpret_cast<const unsigned char *>(data_.data()),
+                              static_cast<int>(data_.size()), data_.size() + kDecoderRoom, &error);
     if (vorbis_ == nullptr)
         return "not a Vorbis stream (error " + std::to_string(error) + ")";
     const stb_vorbis_info info = stb_vorbis_get_info(vorbis_);
@@ -195,26 +200,31 @@ bool MusicPlayer::next_song()
 {
     track_.reset();
     current_.clear();
-    while (!playlist_.empty() && failures_ < static_cast<int>(playlist_.size()))
+    while (!playlist_.empty())
     {
-        const std::string name = playlist_[next_];
-        const std::string file = files_[next_];
-        next_ = (next_ + 1) % playlist_.size();
+        if (next_ >= playlist_.size())
+            next_ = 0;
         std::string data;
         auto track = std::make_unique<MusicTrack>();
         std::string error = "unreadable";
-        if (save::read_file(file, &data, 32u << 20))
+        if (save::read_file(files_[next_], &data, 32u << 20))
             error = track->open(std::move(data));
         if (error.empty())
         {
             track->set_looping(false);
             track_ = std::move(track);
-            current_ = name;
-            failures_ = 0;
+            current_ = playlist_[next_];
+            ++next_;
             return true;
         }
-        std::fprintf(stderr, "[HUI] music %s skipped: %s\n", name.c_str(), error.c_str());
-        ++failures_;
+        std::fprintf(stderr, "[HUI] music %s skipped: %s\n", playlist_[next_].c_str(),
+                     error.c_str());
+        // It will read no better the next time round, so it leaves the list:
+        // kept, it was loaded again (up to 32 MiB, on the thread that draws)
+        // at every turn of the playlist. The song after it is at next_ now.
+        const auto at = static_cast<std::ptrdiff_t>(next_);
+        playlist_.erase(playlist_.begin() + at);
+        files_.erase(files_.begin() + at);
     }
     return false;
 }
