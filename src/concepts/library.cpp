@@ -719,7 +719,7 @@ class Library final : public app::Concept
         keys_.on_backspace = [this] { erase(); };
 
         menu_.set_bounds({kMargin, 120.0f, gfx::kVirtualWidth - 2.0f * kMargin, 900.0f});
-        menu_.style.width = 420.0f;  // room for "Remove from home screen…"
+        menu_.style.width = kMenuWidth;
         menu_.style.backing = 0.86f; // readable over bright covers
         menu_.style.scrim = 0.25f;
         // The questions before a removal name what goes, after the warning,
@@ -2213,13 +2213,30 @@ class Library final : public app::Concept
                                    : grid_.cell_rect(grid_.focus());
     }
 
+    // A title's menu is as wide as its longest entry ("Remove from home
+    // screen…"). The menus Settings open say longer things (what is waited
+    // for, a drive's address, a folder's name), which that width cut short:
+    // they are as wide as the place they open over.
+    static constexpr float kMenuWidth = 420.0f;
+    static constexpr float kWideMenuWidth = 600.0f;
+    void open_menu(app::Feedback &feedback)
+    {
+        menu_.style.width = kMenuWidth;
+        menu_.open(grid_.cell_rect(grid_.focus()), feedback);
+    }
+    void open_wide_menu(app::Feedback &feedback)
+    {
+        menu_.style.width = settings_.is_open() ? kWideMenuWidth : kMenuWidth;
+        menu_.open(drive_menu_anchor(), feedback);
+    }
+
     // A menu that says what is being waited for.
     void waiting_menu(std::string text, app::Feedback &feedback)
     {
         ui::MenuItem waiting = menu_item(std::move(text));
         waiting.disabled = true;
         menu_.set_items({waiting});
-        menu_.open(drive_menu_anchor(), feedback);
+        open_wide_menu(feedback);
     }
 
     // The machines found, then the folders one shares.
@@ -2300,7 +2317,7 @@ class Library final : public app::Concept
         }
         menu_.set_items(std::move(items));
         if (!menu_.is_open())
-            menu_.open(drive_menu_anchor(), feedback);
+            open_wide_menu(feedback);
     }
 
     // A tag of those menus: true when it was one.
@@ -2365,7 +2382,7 @@ class Library final : public app::Concept
         looking.disabled = true;
         items.push_back(looking);
         menu_.set_items(std::move(items));
-        menu_.open(drive_menu_anchor(), feedback);
+        open_wide_menu(feedback);
     }
 
     std::string install_folder_name() const
@@ -2429,7 +2446,7 @@ class Library final : public app::Concept
         if (total == 0 && !game)
             add(tr("Nothing to install here"), 0);
         menu_.set_items(std::move(items));
-        menu_.open(drive_menu_anchor(), feedback);
+        open_wide_menu(feedback);
     }
 
     // Where it goes: each drive ORION may install to, with its free space;
@@ -2462,7 +2479,7 @@ class Library final : public app::Concept
             items.push_back(item);
         }
         menu_.set_items(std::move(items));
-        menu_.open(drive_menu_anchor(), feedback);
+        open_wide_menu(feedback);
     }
 
     std::string drive_name(const std::string &drive) const
@@ -4021,7 +4038,7 @@ class Library final : public app::Concept
         }
         page_end(items, end, total);
         menu_.set_items(std::move(items));
-        menu_.open(drive_menu_anchor(), feedback);
+        open_wide_menu(feedback);
         menu_.set_focus(turning ? page_focus_ : 1);
         if (!turning)
             feedback.play(audio::Cue::saved);
@@ -4991,7 +5008,7 @@ class Library final : public app::Concept
                     0, true);
         }
         menu_.set_items(std::move(items));
-        menu_.open(grid_.cell_rect(grid_.focus()), feedback);
+        open_menu(feedback);
     }
 
     // ---- a title's music, as it plays while the title is focused ----
@@ -5376,7 +5393,7 @@ class Library final : public app::Concept
             facts.copy_here = shown->name;
         facts.removable = removable(title);
         menu_.set_items(orion::title_menu(facts));
-        menu_.open(grid_.cell_rect(grid_.focus()), feedback);
+        open_menu(feedback);
     }
 
     // The orders for the active tab: its own choice, or the Library's.
@@ -5394,7 +5411,7 @@ class Library final : public app::Concept
         if (title == nullptr)
             return;
         menu_.set_items(orion::remove_menu(*title));
-        menu_.open(grid_.cell_rect(grid_.focus()), feedback);
+        open_menu(feedback);
     }
 
     // The question before a removal. A delete asks for Cross held down on
@@ -5606,7 +5623,7 @@ class Library final : public app::Concept
         facts.every_ticked = every_ticked();
         facts.removable = removable_count() > 0;
         menu_.set_items(orion::selection_menu(facts));
-        menu_.open(grid_.cell_rect(grid_.focus()), feedback);
+        open_menu(feedback);
         menu_.set_focus(1); // the first action, under the heading
     }
 
@@ -5862,7 +5879,7 @@ class Library final : public app::Concept
     // its first entry there.
     void show_page(bool turning, int focus, app::Feedback &feedback)
     {
-        menu_.open(grid_.cell_rect(grid_.focus()), feedback);
+        open_menu(feedback);
         if (turning)
             menu_.set_focus(page_focus_);
         else if (focus > 0)
@@ -6041,7 +6058,7 @@ class Library final : public app::Concept
                 items.push_back(item);
             }
             menu_.set_items(std::move(items));
-            menu_.open(grid_.cell_rect(grid_.focus()), feedback);
+            open_menu(feedback);
             show_note(true,
                       trf("Which emulator for {0}? ORION remembers; Options, Play with… changes it",
                           {title->name}));
@@ -6072,7 +6089,7 @@ class Library final : public app::Concept
             items.push_back(item);
         }
         menu_.set_items(std::move(items));
-        menu_.open(grid_.cell_rect(grid_.focus()), feedback);
+        open_menu(feedback);
     }
 
     void update_menu(const InputFrame &input, app::Feedback &feedback)
