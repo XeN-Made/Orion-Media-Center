@@ -13,6 +13,7 @@
 #include <filesystem>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <string>
 #include <unistd.h>
@@ -175,6 +176,14 @@ TEST(Settings, ClampsOutOfRangeValuesAndRejectsGarbage)
     data[0] = 77; // unknown version
     EXPECT_FALSE(hui::decode_settings(data, &untouched));
     EXPECT_EQ(untouched.music_volume, 2);
+}
+
+TEST(SaveFile, PutsAnErrorIntoWords)
+{
+    EXPECT_FALSE(hui::save::error_text(ENOENT).empty());
+    EXPECT_NE(hui::save::error_text(ENOENT), hui::save::error_text(EACCES));
+    // A number that is no error still gets words, not a crash.
+    EXPECT_FALSE(hui::save::error_text(987654).empty());
 }
 
 TEST(SaveFile, RemovesATreeButNothingOutsideIt)

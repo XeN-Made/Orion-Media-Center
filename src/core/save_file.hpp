@@ -44,6 +44,10 @@ std::uint32_t crc32(std::string_view data);
 // retrying if the rename fails). Returns an error or "".
 std::string write_atomic(const std::string &path, std::string_view data);
 
+// The system's words for an errno value. Safe on any thread: strerror keeps
+// one buffer for all of them, and files are written on worker threads.
+std::string error_text(int code);
+
 // Reads a whole file of at most max_bytes. Returns false if it is missing or
 // unreadable.
 bool read_file(const std::string &path, std::string *data, std::size_t max_bytes = 4u << 20);

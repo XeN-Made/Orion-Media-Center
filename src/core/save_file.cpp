@@ -49,12 +49,31 @@ std::uint16_t get_u16(std::string_view data, std::size_t offset)
                                       (static_cast<unsigned char>(data[offset + 1]) << 8));
 }
 
+// strerror_r comes in two shapes: glibc's returns the text (and may leave the
+// buffer alone), the console's fills the buffer and returns 0. The overloads
+// take whichever the C library has; the other one goes unused.
+[[maybe_unused]] const char *message_of(int failed, const char *buffer)
+{
+    return failed == 0 ? buffer : "unknown error";
+}
+
+[[maybe_unused]] const char *message_of(const char *text, const char * /*buffer*/)
+{
+    return text != nullptr ? text : "unknown error";
+}
+
 std::string errno_text(const char *operation)
 {
-    return std::string(operation) + ": " + std::strerror(errno);
+    return std::string(operation) + ": " + error_text(errno);
 }
 
 } // namespace
+
+std::string error_text(int code)
+{
+    char buffer[128] = "";
+    return message_of(::strerror_r(code, buffer, sizeof(buffer)), buffer);
+}
 
 std::uint32_t crc32(std::string_view data)
 {
