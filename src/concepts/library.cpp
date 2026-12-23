@@ -8103,9 +8103,17 @@ class Library final : public app::Concept
         return player;
     }
 
-    // The app a game for an emulator starts in, by name.
+    // The app a game for an emulator starts in, by name. Every cover of a
+    // tab asks: a game with no player of its own is played by the emulator
+    // that found it, and the rest of how (player_of: the core, the file) is
+    // not put together for the name.
     std::string emulator_name(const Title &title) const
     {
+        if (prefs_.game_player(title.id).empty())
+        {
+            const library::EmulatorApp *app = context_.library.emulator.app_of(title);
+            return app != nullptr ? app->name : tr("not installed");
+        }
         const library::Player player = player_of(title);
         return player.app != nullptr ? player.app->name : tr("not installed");
     }

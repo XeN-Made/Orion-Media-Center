@@ -8,10 +8,12 @@
 #include "library_scenes.hpp"
 #include "orion/prefs.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -23,6 +25,29 @@ using hui::testing::SceneGame;
 
 class LibraryViews : public hui::testing::LibraryScenes
 {
+  protected:
+    // The line under a title's name in the list: what it is and where it
+    // is kept. The list writes it under the name's first letter.
+    std::string line_under(const hui::app::Concept &design, const std::string &name)
+    {
+        const std::vector<Placed> all = placed(design);
+        const Placed *title = nullptr;
+        for (const Placed &one : all)
+        {
+            if (one.text == name)
+                title = &one;
+        }
+        if (title == nullptr)
+            return "(no row of that name)";
+        const Placed *line = nullptr;
+        for (const Placed &one : all)
+        {
+            if (std::fabs(one.x - title->x) < 1.0f && one.y > title->y &&
+                one.y < title->y + 60.0f && (line == nullptr || one.y < line->y))
+                line = &one;
+        }
+        return line != nullptr ? line->text : std::string();
+    }
 };
 
 // The list: a row a title, with its name, a tag for what it is and a line
@@ -99,6 +124,64 @@ TEST_F(LibraryViews, TheListSaysWhatEveryTitleIs)
         next_system(*design);
     }
     EXPECT_TRUE(played(Cue::error)); // past the last system
+}
+
+// The line under a game for an emulator names the app that plays it: the
+// one that found it, or the one the player chose for this game (Play
+// with…). Every cover of a tab asks, at every visit to the tab.
+TEST_F(LibraryViews, AGameSaysWhichEmulatorPlaysIt)
+{
+    hui::library::EmulatorApp found; // the one whose cores play every system here
+    found.key = "retroarch";
+    found.name = "Arcade Deck";
+    found.title_id = "PPSA90120";
+    found.starts_games = true;
+    library_.emulator.apps.push_back(found);
+    hui::library::EmulatorApp other; // plays one system by itself
+    other.key = "psswanstation";
+    other.name = "Disc Player";
+    other.title_id = "PPSA90121";
+    other.starts_games = true;
+    library_.emulator.apps.push_back(other);
+    game("Amber Vault").launcher = "PPSA90120";
+    hui::library::Title &cinder = game("Cinder Atlas");
+    cinder.launcher = "PPSA90120";
+    cinder.path = dir_ + "/Cinder Atlas.chd"; // a disc's picture, which the other one takes
+    cinder.rom = cinder.path;
+    const std::string id = cinder.id;
+
+    const auto third_system = [this](hui::app::Concept &design)
+    {
+        to_emulators(design);
+        next_system(design);
+        next_system(design);
+    };
+    auto design = show(in_view("list"));
+    to_emulators(*design);
+    EXPECT_EQ(line_under(*design, "Amber Vault"), "GBA  \xc2\xb7  Arcade Deck");
+    next_system(*design); // its system has no emulator
+    EXPECT_EQ(line_under(*design, "Brass Meridian"), "SNES  \xc2\xb7  not installed");
+    next_system(*design);
+    EXPECT_EQ(line_under(*design, "Cinder Atlas"), "PS1  \xc2\xb7  Arcade Deck");
+
+    // The player chose the other one for this game.
+    hui::orion::LibraryPrefs chosen = in_view("list");
+    chosen.set_game_player(id, "psswanstation");
+    design = show(chosen);
+    third_system(*design);
+    EXPECT_EQ(line_under(*design, "Cinder Atlas"), "PS1  \xc2\xb7  Disc Player");
+    // And only for this game.
+    send(*design, press(hui::Action::jump_prev));
+    send(*design, press(hui::Action::jump_prev));
+    EXPECT_EQ(line_under(*design, "Amber Vault"), "GBA  \xc2\xb7  Arcade Deck");
+
+    // A choice that plays it no more (the emulator was removed) is passed
+    // over for the one that found the game.
+    hui::orion::LibraryPrefs gone = in_view("list");
+    gone.set_game_player(id, "ps5sx2");
+    design = show(gone);
+    third_system(*design);
+    EXPECT_EQ(line_under(*design, "Cinder Atlas"), "PS1  \xc2\xb7  Arcade Deck");
 }
 
 // Cases: a game stands in its system's case, and Down turns the one in
