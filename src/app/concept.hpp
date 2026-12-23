@@ -105,9 +105,14 @@ struct Context
     // clock on a console, only when asked on a PC, so pictures stay the same.
     bool christmas = false;
     // A design that wants the emulators and their games found again (Settings,
-    // Scan for emulators) sets this; the app scans between frames and bumps
-    // library.generation.
+    // Scan for emulators) sets this; the app takes the request before the
+    // next update, searches (a console on a thread of its own, over many
+    // frames) and bumps library.generation when the games are in.
     bool rescan_requested = false;
+    // The app's word on that: a search it was asked for is still to be done
+    // or under way. A new generation meanwhile is something else's (a title
+    // renamed, a game downloaded), not yet the search's.
+    bool rescan_running = false;
     // A design that found the system's registered titles changed
     // (orion/registered_titles.hpp) sets this; the app merges them between
     // frames and bumps library.generation.

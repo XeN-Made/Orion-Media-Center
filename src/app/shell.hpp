@@ -91,6 +91,12 @@ class Shell
     {
         return std::exchange(context_.rescan_requested, false);
     }
+    // Whether a search that was asked for is still to be done or under way
+    // (Context::rescan_running), told before each update while one is.
+    void set_rescan_running(bool running)
+    {
+        context_.rescan_running = running;
+    }
     bool take_registered_change()
     {
         return std::exchange(context_.registered_changed, false);

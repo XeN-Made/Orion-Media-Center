@@ -1008,13 +1008,18 @@ class Library final : public app::Concept
 
     void update(const InputFrame &input, float dt, app::Feedback &feedback) override
     {
-        // The app scanned the emulators again: indices into the titles are
-        // stale until everything is rebuilt.
+        // The library changed: indices into the titles are stale until
+        // everything is rebuilt. It is the scan someone asked for once the
+        // app has none left to do; a console searches over many frames, and
+        // a new generation meanwhile is a title renamed or a game downloaded.
         if (context_.library.generation != generation_)
         {
             generation_ = context_.library.generation;
-            if (std::exchange(scan_asked_, false))
+            if (scan_asked_ && !context_.rescan_requested && !context_.rescan_running)
+            {
+                scan_asked_ = false;
                 emulators_scanned(feedback);
+            }
             else
                 library_changed();
         }
@@ -1890,7 +1895,7 @@ class Library final : public app::Concept
                     ? std::min(1.0f, static_cast<float>(now.games) / static_cast<float>(now.total))
                     : -1.0f);
         }
-        if (context_.rescan_requested)
+        if (context_.rescan_requested || context_.rescan_running)
             add(tr("Looking for emulators and their games…"));
         if (backdrop_copies_.running())
             add(tr("Copying game backgrounds…"));
@@ -3254,8 +3259,8 @@ class Library final : public app::Concept
                            [&](const Title &t) { return prefs_.title_hidden(t.id); });
     }
 
-    // Scan for emulators: the app does it between frames (it owns the
-    // titles and their pictures), then update() sees a new generation.
+    // Scan for emulators: the app does it (it owns the titles and their
+    // pictures), then update() sees a new generation with no scan left.
     void scan_emulators(app::Feedback &feedback)
     {
         context_.rescan_requested = true;
@@ -11139,7 +11144,7 @@ class Library final : public app::Concept
     orion::BackdropCopies backdrop_copies_;
     bool backdrops_traced_ = false;          // a run whose numbers are yet to be written down
     orion::RegisteredTitles registered_;     // the system's titles beyond the homebrew folders
-    bool scan_asked_ = false;                // the next generation is a scan someone asked for
+    bool scan_asked_ = false;                // someone asked for a scan: its end is told
     orion::BackdropCopies icon_copies_;      // the home screen's icon0.png (request_icons)
     std::vector<std::string> icons_waiting_; // to copy once the FTP server is free
     std::vector<std::string> icon_ids_;      // what the running copy is for

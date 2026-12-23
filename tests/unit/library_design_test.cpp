@@ -439,6 +439,85 @@ TEST_F(LibraryDesign, R3OpensSettingsAndBackClosesThem)
     EXPECT_TRUE(played(Cue::focus));
 }
 
+// Scan for emulators: the design asks, the app searches and says while it
+// does. A console searches on a thread of its own, over many frames: what
+// was found is told when the app has no search left, not at the first change
+// to the library meanwhile (once any new generation was taken for the scan's).
+TEST_F(LibraryDesign, TellsWhatAScanFoundOnceTheAppHasDoneIt)
+{
+    const std::string looking = "Looking for emulators and their games\xe2\x80\xa6";
+    auto design = with_fixture();
+    send(*design, press(hui::Action::r3));
+    for (int i = 0; i < 3; ++i)
+        send(*design, press(hui::Action::page_next)); // Library, Tabs, Labels, Emulators
+    send(*design, nav(Direction::right));             // its rows: Scan for emulators
+    ASSERT_TRUE(says(*design, "Scan for emulators"));
+    EXPECT_FALSE(says(*design, looking));
+    send(*design, press(hui::Action::confirm));
+    ASSERT_TRUE(context_.rescan_requested);
+    EXPECT_TRUE(played(Cue::select));
+    EXPECT_TRUE(says(*design, looking));
+
+    // The app takes the request and searches.
+    context_.rescan_requested = false;
+    context_.rescan_running = true;
+    send(*design, idle());
+    EXPECT_TRUE(says(*design, looking));
+    // The library changes meanwhile, a title renamed: not the scan's end.
+    library_.titles.front().name = "Renamed";
+    ++library_.generation;
+    send(*design, idle());
+    EXPECT_FALSE(played(Cue::complete));
+    EXPECT_TRUE(says(*design, looking));
+    EXPECT_FALSE(says(*design, "Found 1 emulator, 3 games"));
+    // With Settings closed the library's status line says it too, and shows
+    // the change.
+    send(*design, press(hui::Action::back));
+    send(*design, press(hui::Action::back));
+    EXPECT_TRUE(says(*design, looking));
+    EXPECT_TRUE(says(*design, "Renamed"));
+
+    // The games are in, and the app has no search left: now it is told.
+    hui::library::EmulatorApp app;
+    app.key = "retroarch";
+    app.name = "RetroArch";
+    app.games = 3;
+    library_.emulator.apps.push_back(app);
+    context_.rescan_running = false;
+    ++library_.generation;
+    send(*design, idle());
+    EXPECT_TRUE(played(Cue::complete));
+    EXPECT_TRUE(says(*design, "Found 1 emulator, 3 games"));
+    send(*design, idle(), 1.0f); // the status line has faded to what it says now
+    EXPECT_FALSE(says(*design, looking));
+    // Told once: the next change is a change like any other.
+    ++library_.generation;
+    send(*design, idle());
+    EXPECT_FALSE(played(Cue::complete));
+}
+
+// An app that searches between two frames (the PC preview) never says it is
+// searching: the generation after the request is the scan's.
+TEST_F(LibraryDesign, AScanDoneBetweenTwoFramesIsToldAtOnce)
+{
+    auto design = with_fixture();
+    send(*design, press(hui::Action::r3));
+    for (int i = 0; i < 3; ++i)
+        send(*design, press(hui::Action::page_next));
+    send(*design, nav(Direction::right));
+    send(*design, press(hui::Action::confirm));
+    ASSERT_TRUE(context_.rescan_requested);
+    // Not taken yet: a new generation is not the scan's.
+    ++library_.generation;
+    send(*design, idle());
+    EXPECT_FALSE(played(Cue::complete));
+    context_.rescan_requested = false;
+    ++library_.generation;
+    send(*design, idle());
+    EXPECT_TRUE(played(Cue::complete));
+    EXPECT_TRUE(says(*design, "Found 0 emulators, 0 games"));
+}
+
 TEST_F(LibraryDesign, EveryTabHasAPageInSettings)
 {
     auto design = with_fixture();
