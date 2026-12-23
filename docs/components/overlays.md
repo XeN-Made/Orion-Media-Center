@@ -73,19 +73,32 @@ dialog.draw(canvas);
 ```
 
 `DialogContent`: `icon`, `title`, `body` (`'\n'` forces a line break),
-`buttons` (each a `label`, a `ui::ButtonKind` and `destructive`) and
-`default_button`. An empty button list gets one "OK" button; more than three
-are cut to three.
+`buttons` (each a `label`, a `ui::ButtonKind`, `destructive` and `room_for`)
+and `default_button`. An empty button list gets one "OK" button; more than
+three are cut to three.
 
 **Default focus.** The focus opens on `default_button`. If that button is
 destructive and another one is not, it opens on the first button that is not:
 a destructive dialog never opens on the destructive answer. A destructive
 button is drawn filled in `theme.danger`.
 
+**Answers that do not fit.** A row gives two buttons 300 pixels of label
+each, which "Hold Cross to delete" overruns in German, in capitals set wide
+and in the Pixel theme's face; a label that does not fit is cut ("...").
+`DialogButtons::fit` lays the answers side by side while every label fits
+and one under the other, each as wide as the dialog, when one would be cut.
+It is decided as the dialog opens and holds while it is open: answers that
+went under one another stay there, so a label that changes under a held
+button never moves that button. Give such a button `room_for`, the longest
+text it will show, and it has its room from the start. Measuring takes fonts:
+a dialog uses those of its last draw (draw it every frame, open or not), and
+`measure(fonts)` hands them to one that opens before it was ever drawn; until
+then its answers are a row.
+
 Other calls: `set_content()`, `open(feedback)` (reopens the last content),
 `close(feedback)`, `dismiss()` (closes at once, no sound, for screen changes),
 `is_open()`, `visible()` (true while it is still animating out), `focus()`,
-`set_focus()`, `choice()`, `panel_rect(canvas)`.
+`set_focus()`, `choice()`, `panel_rect(canvas)`, `measure(fonts)`.
 
 | Knob | Default | Effect |
 | --- | --- | --- |
@@ -102,7 +115,7 @@ Other calls: `set_content()`, `open(feedback)` (reopens the last content),
 | `body_line` | 1.45 | Body line height, in body sizes |
 | `title_lines` | 2 | The title wraps to this many lines, then ends in "..." |
 | `body_lines` | 6 | The same for the body |
-| `buttons` | `row` | `DialogButtons::row` or `stacked` |
+| `buttons` | `row` | `DialogButtons::row`, `stacked`, or `fit` (a row while every label fits, else stacked) |
 | `align` | `center` | `DialogAlign::center` or `bottom` (near the lower edge, like a sheet) |
 | `centered` | true | Icon on top and text centred; false puts the icon before the text, left aligned, and ends a row of buttons on the right |
 | `frosted` | true | Frosted panel when possible, else solid |
@@ -119,7 +132,7 @@ Slots: none.
 
 | Input | Event | Cue |
 | --- | --- | --- |
-| Left / right (row) or up / down (stacked) | `moved` | `sounds.move`, panned to the button |
+| Left / right (a row) or up / down (stacked, or `fit` with its answers under one another) | `moved` | `sounds.move`, panned to the button |
 | The same at either end | `refused` | `sounds.refuse` and a short rumble; silent on a held direction |
 | Confirm | `activated`; read `choice()` | `sounds.activate` and a short rumble |
 | Back | `cancelled`; `choice()` is -1 | `sounds.close` |

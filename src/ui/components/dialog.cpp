@@ -20,6 +20,8 @@ namespace
 constexpr int kMaxButtons = 3;
 constexpr float kTitleLine = 1.22f; // line height of the title, in title sizes
 constexpr float kSideMargin = 48.0f;
+constexpr float kLabelSize = 24.0f;  // Painter::button sets its label at this
+constexpr float kLabelInset = 28.0f; // of a button's width its label leaves free
 
 } // namespace
 
@@ -31,6 +33,9 @@ void Dialog::set_content(DialogContent content)
     if (content_.buttons.size() > static_cast<std::size_t>(kMaxButtons))
         content_.buttons.resize(static_cast<std::size_t>(kMaxButtons));
     focus_ = std::clamp(focus_, 0, count() - 1);
+    if (!open_)
+        stack_ = false;
+    fit_answers();
     retarget(true);
 }
 
@@ -59,7 +64,7 @@ Rect Dialog::button_rect(int index) const
     const float inner = inner_width();
     const float n = static_cast<float>(count());
     const float at = static_cast<float>(index);
-    if (style.buttons == DialogButtons::stacked)
+    if (stacked())
     {
         const float width = style.button_width > 0.0f ? std::min(style.button_width, inner) : inner;
         const float x = style.centered ? (inner - width) * 0.5f : inner - width;
@@ -76,10 +81,55 @@ Rect Dialog::button_rect(int index) const
 
 float Dialog::buttons_height() const
 {
-    if (style.buttons == DialogButtons::row)
+    if (!stacked())
         return style.button_height;
     const float n = static_cast<float>(count());
     return n * style.button_height + (n - 1.0f) * style.button_gap;
+}
+
+bool Dialog::stacked() const
+{
+    return style.buttons == DialogButtons::stacked ||
+           (style.buttons == DialogButtons::fit && stack_);
+}
+
+// Every label, and what its button must have room for besides, fits a button
+// of a row.
+bool Dialog::row_fits(const Painter &paint) const
+{
+    const float n = static_cast<float>(count());
+    const float share = (inner_width() - (n - 1.0f) * style.button_gap) / n;
+    const float room =
+        (style.button_width > 0.0f ? std::min(style.button_width, share) : share) - kLabelInset;
+    for (const DialogButton &button : content_.buttons)
+    {
+        if (paint.label_width(button.label, kLabelSize) > room ||
+            paint.label_width(button.room_for, kLabelSize) > room)
+            return false;
+    }
+    return true;
+}
+
+// DialogButtons::fit: from side by side to one under the other, and never
+// back while the dialog is open. A label that changes as the player holds a
+// button down (how far the hold has come) would otherwise move that button
+// away from under the hold.
+void Dialog::fit_answers() const
+{
+    if (style.buttons != DialogButtons::fit || fonts_ == nullptr || stack_)
+        return;
+    gfx::DrawList scratch; // a Painter needs a list, even to measure
+    stack_ = !row_fits(Painter(scratch, *fonts_, style.theme, 0));
+}
+
+void Dialog::measure(const Fonts &fonts)
+{
+    const bool was = stacked();
+    fonts_ = &fonts;
+    fit_answers();
+    // Where the ring is now belongs to the other arrangement.
+    if (stacked() != was)
+        retarget(true);
 }
 
 // The default button, unless it destroys something and another does not.
@@ -132,6 +182,8 @@ void Dialog::open(Feedback &feedback)
     choice_ = -1;
     press_.value = 0.0f;
     focus_ = first_focus();
+    stack_ = false;
+    fit_answers();
     retarget(true);
     play_cue(feedback, style, style.sounds.open, bounds_.cx());
 }
@@ -160,7 +212,7 @@ Event Dialog::handle(const InputFrame &input, Feedback &feedback)
 {
     if (!open_)
         return Event::none;
-    const bool row = style.buttons == DialogButtons::row;
+    const bool row = !stacked();
     const Direction before = row ? Direction::left : Direction::up;
     const Direction after = row ? Direction::right : Direction::down;
     const float left = bounds_.cx() - panel_width() * 0.5f + style.padding;
@@ -226,6 +278,8 @@ void Dialog::update(float dt)
 
 Dialog::Layout Dialog::layout(const Canvas &canvas) const
 {
+    fonts_ = &canvas.fonts;
+    fit_answers();
     const Theme &theme = style.theme;
     const Painter paint(canvas.list, canvas.fonts, theme, 0);
     Layout out;
@@ -285,6 +339,9 @@ Rect Dialog::panel_rect(const Canvas &canvas) const
 
 void Dialog::draw(Canvas &canvas) const
 {
+    // Kept from a draw of the closed dialog too: the next one to open is
+    // laid out for its labels before its first frame.
+    fonts_ = &canvas.fonts;
     if (!visible())
         return;
     const Theme &theme = style.theme;
@@ -350,7 +407,7 @@ void Dialog::draw(Canvas &canvas) const
         const Rect r{block_x + local.x, block_y + local.y, local.w, local.h};
         Look look;
         look.press = i == choice_ ? tween::clamp01(press_.value) : 0.0f;
-        const std::string label = fit_label(paint, button.label, 24.0f, r.w - 28.0f);
+        const std::string label = fit_label(paint, button.label, kLabelSize, r.w - kLabelInset);
         if (button.destructive)
             alarm_paint.button(r, label, ButtonKind::primary, look);
         else

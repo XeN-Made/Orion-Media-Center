@@ -10,6 +10,10 @@
 
 #include <gtest/gtest.h>
 
+#include <iterator>
+#include <string>
+#include <vector>
+
 namespace
 {
 
@@ -41,6 +45,13 @@ class ComponentsOverlays : public hui::testing::ComponentFixture
         content.buttons = {{"Cancel", ButtonKind::secondary, false},
                            {"Delete", ButtonKind::primary, true}};
         content.default_button = 1; // asks for the destructive one
+        return content;
+    }
+    // The same question with an answer no button of a row can hold.
+    static DialogContent wordy()
+    {
+        DialogContent content = destructive();
+        content.buttons[1].label = "Hold the button down until every one of them is gone";
         return content;
     }
 
@@ -184,6 +195,223 @@ TEST_F(ComponentsOverlays, DialogPanelFollowsItsTextAndAlignment)
     settle(dialog);
     EXPECT_TRUE(dialog.is_open());
     EXPECT_EQ(dialog.focus(), 1);
+}
+
+// DialogButtons::fit: side by side while every label fits its button, one
+// under the other when one would be cut.
+TEST_F(ComponentsOverlays, DialogFitStacksItsAnswersWhenALabelDoesNotFit)
+{
+    Dialog dialog;
+    dialog.style.buttons = hui::ui::DialogButtons::fit;
+    hui::ui::Canvas target = canvas();
+    dialog.draw(target); // closed, it draws nothing: it has seen the fonts
+
+    dialog.open(destructive(), feedback_);
+    const Rect row = dialog.panel_rect(target);
+    EXPECT_EQ(send(dialog, nav(Direction::right)), Event::moved);
+    EXPECT_EQ(send(dialog, nav(Direction::up)), Event::none);
+
+    dialog.open(wordy(), feedback_);
+    const Rect stack = dialog.panel_rect(target);
+    // One more button's height, and the gap above it.
+    EXPECT_FLOAT_EQ(stack.h, row.h + dialog.style.button_height + dialog.style.button_gap);
+    EXPECT_EQ(dialog.focus(), 0);
+    EXPECT_EQ(send(dialog, nav(Direction::right)), Event::none);
+    EXPECT_EQ(send(dialog, nav(Direction::down)), Event::moved);
+    EXPECT_EQ(dialog.focus(), 1);
+    dialog.draw(target);
+    expect_drawn("a dialog whose answers went under one another");
+
+    // The other two take no notice of the labels: a row with one cut, a
+    // stack of two that would fit.
+    dialog.style.buttons = hui::ui::DialogButtons::row;
+    EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, row.h);
+    dialog.open(destructive(), feedback_);
+    dialog.style.buttons = hui::ui::DialogButtons::stacked;
+    EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, stack.h);
+}
+
+// What is decided as the dialog opens holds while it is open. A label that
+// gets shorter under a held button does not bring the answers back side by
+// side, and one that will get longer is given its room from the start.
+TEST_F(ComponentsOverlays, DialogFitKeepsItsAnswersInPlaceWhileOpen)
+{
+    Dialog dialog;
+    dialog.style.buttons = hui::ui::DialogButtons::fit;
+    hui::ui::Canvas target = canvas();
+    dialog.draw(target);
+    dialog.open(destructive(), feedback_);
+    const Rect row = dialog.panel_rect(target);
+    dialog.open(wordy(), feedback_);
+    const Rect stack = dialog.panel_rect(target);
+    ASSERT_GT(stack.h, row.h);
+
+    // Shorter while open: still one under the other.
+    dialog.set_content(destructive());
+    EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, stack.h);
+    // Closed and opened with the short labels: a row again.
+    dialog.close(feedback_);
+    dialog.open(destructive(), feedback_);
+    EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, row.h);
+    // Longer while open: under one another, since a label would be cut, and
+    // at once: the next press already finds Delete below.
+    dialog.set_content(wordy());
+    EXPECT_EQ(send(dialog, nav(Direction::right)), Event::none);
+    EXPECT_EQ(send(dialog, nav(Direction::down)), Event::moved);
+    EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, stack.h);
+    // New content for a closed dialog is laid out afresh.
+    dialog.close(feedback_);
+    dialog.set_content(destructive());
+    EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, row.h);
+
+    // Another question asked while one is still open is laid out for its own
+    // labels: what held was the open question's, not the dialog's.
+    dialog.open(wordy(), feedback_);
+    ASSERT_FLOAT_EQ(dialog.panel_rect(target).h, stack.h);
+    dialog.open(destructive(), feedback_);
+    EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, row.h);
+
+    // Room asked for from the start: under one another before the label grows.
+    DialogContent holds = destructive();
+    holds.buttons[1].room_for = wordy().buttons[1].label;
+    dialog.open(holds, feedback_);
+    EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, stack.h);
+    EXPECT_EQ(dialog.content().buttons[1].label, "Delete");
+}
+
+// A dialog that was never drawn has no fonts to measure with: its answers are
+// a row until its first draw, or until it is told the fonts.
+TEST_F(ComponentsOverlays, DialogFitNeedsFontsToKnow)
+{
+    Dialog dialog;
+    dialog.style.buttons = hui::ui::DialogButtons::fit;
+    dialog.open(wordy(), feedback_);
+    EXPECT_EQ(send(dialog, nav(Direction::down)), Event::none);
+    EXPECT_EQ(send(dialog, nav(Direction::right)), Event::moved); // a row, for want of fonts
+    dialog.set_focus(0);
+    dialog.measure(fonts_);
+    EXPECT_EQ(send(dialog, nav(Direction::right)), Event::none);
+    EXPECT_EQ(send(dialog, nav(Direction::down)), Event::moved);
+    // Told again, nothing moves: the ring stays where it glides to.
+    dialog.measure(fonts_);
+    EXPECT_EQ(dialog.focus(), 1);
+
+    // The first draw tells as much.
+    Dialog drawn;
+    drawn.style.buttons = hui::ui::DialogButtons::fit;
+    drawn.open(wordy(), feedback_);
+    hui::ui::Canvas target = canvas();
+    drawn.draw(target);
+    EXPECT_EQ(send(drawn, nav(Direction::down)), Event::moved);
+
+    // So does a draw of the closed dialog, for the next time it opens: one
+    // drawn every frame is laid out before its first frame on screen.
+    Dialog seen;
+    seen.style.buttons = hui::ui::DialogButtons::fit;
+    seen.draw(target);
+    seen.open(wordy(), feedback_);
+    EXPECT_EQ(send(seen, nav(Direction::right)), Event::none);
+    EXPECT_EQ(send(seen, nav(Direction::down)), Event::moved);
+
+    // And the fonts mean nothing to the other two.
+    Dialog plain;
+    plain.open(wordy(), feedback_);
+    plain.measure(fonts_);
+    EXPECT_EQ(send(plain, nav(Direction::right)), Event::moved);
+}
+
+// Told its fonts only after it opened, a dialog is at once the one that knew
+// them from the start: the ring lies on its button's new place, and does not
+// glide there from where the row had it.
+TEST_F(ComponentsOverlays, DialogToldItsFontsLateIsDrawnAsOneToldEarly)
+{
+    const auto drawn = [this](Dialog &dialog)
+    {
+        for (int frame = 0; frame < 3; ++frame)
+            dialog.update(kFrame);
+        list_.clear();
+        hui::ui::Canvas target = canvas();
+        dialog.draw(target);
+        std::vector<std::vector<float>> rects;
+        for (const hui::gfx::Instance &instance : list_.instances())
+            rects.emplace_back(std::begin(instance.rect), std::end(instance.rect));
+        return rects;
+    };
+    Dialog early;
+    early.style.buttons = hui::ui::DialogButtons::fit;
+    early.measure(fonts_);
+    early.open(wordy(), feedback_);
+    Dialog late;
+    late.style.buttons = hui::ui::DialogButtons::fit;
+    late.open(wordy(), feedback_);
+    late.measure(fonts_);
+    const std::vector<std::vector<float>> first = drawn(early);
+    ASSERT_FALSE(first.empty());
+    EXPECT_EQ(drawn(late), first);
+
+    // One that never learned them differs: this is not a comparison of two
+    // rows.
+    Dialog row;
+    row.open(wordy(), feedback_);
+    EXPECT_NE(drawn(row), first);
+}
+
+// What fits in one face does not in another: capitals set wide and the Pixel
+// theme's letters take far more room. In each theme the answers go under one
+// another exactly where a row would cut one of them, and then none is cut.
+TEST_F(ComponentsOverlays, DialogFitFollowsTheThemesFace)
+{
+    DialogContent ask = destructive();
+    ask.buttons[1].label = "Hold Cross to delete";
+    list_.keep_text(true);
+    hui::ui::Canvas target = canvas();
+    // Some text of the last draw ends in the dots of a cut.
+    const auto cut = [this]()
+    {
+        for (const std::string &text : list_.kept_text())
+        {
+            if (text.size() >= 3 && text.compare(text.size() - 3, 3, "...") == 0)
+                return true;
+        }
+        return false;
+    };
+    int rows = 0;
+    int stacks = 0;
+    for (const hui::ui::Theme &theme : hui::ui::themes())
+    {
+        float heights[3] = {};
+        bool cuts[3] = {};
+        const hui::ui::DialogButtons kinds[] = {hui::ui::DialogButtons::row,
+                                                hui::ui::DialogButtons::stacked,
+                                                hui::ui::DialogButtons::fit};
+        for (int i = 0; i < 3; ++i)
+        {
+            Dialog dialog;
+            dialog.style.theme = theme;
+            dialog.style.buttons = kinds[i];
+            dialog.draw(target);
+            dialog.open(ask, feedback_);
+            heights[i] = dialog.panel_rect(target).h;
+            list_.clear();
+            dialog.draw(target);
+            EXPECT_FALSE(list_.kept_text().empty());
+            cuts[i] = cut();
+        }
+        ASSERT_GT(heights[1], heights[0]) << theme.id;
+        EXPECT_FALSE(cuts[1]) << theme.id; // as wide as the dialog, it fits everywhere
+        const bool stacked = heights[2] == heights[1];
+        EXPECT_TRUE(stacked || heights[2] == heights[0]) << theme.id;
+        EXPECT_EQ(stacked, cuts[0]) << theme.id;
+        EXPECT_FALSE(cuts[2]) << theme.id;
+        if (std::string(theme.id) == "pixel")
+            EXPECT_TRUE(stacked);
+        if (std::string(theme.id) == "orion")
+            EXPECT_FALSE(stacked);
+        rows += stacked ? 0 : 1;
+        stacks += stacked ? 1 : 0;
+    }
+    EXPECT_GT(stacks, 0);
+    EXPECT_GT(rows, stacks);
 }
 
 TEST_F(ComponentsOverlays, SheetSlidesFromItsEdgeAndOnlyWantsBack)
@@ -407,8 +635,10 @@ TEST_F(ComponentsOverlays, DrawInEveryThemeAndVariant)
             dialog.style.reduced_motion = high;
             dialog.style.frosted = odd;
             dialog.style.centered = !high;
-            dialog.style.buttons =
-                odd ? hui::ui::DialogButtons::stacked : hui::ui::DialogButtons::row;
+            const hui::ui::DialogButtons answers[] = {hui::ui::DialogButtons::row,
+                                                      hui::ui::DialogButtons::stacked,
+                                                      hui::ui::DialogButtons::fit};
+            dialog.style.buttons = answers[round % 3];
             dialog.style.align = high ? hui::ui::DialogAlign::bottom : hui::ui::DialogAlign::center;
             DialogContent content = destructive();
             content.icon = kinds[round % 6];

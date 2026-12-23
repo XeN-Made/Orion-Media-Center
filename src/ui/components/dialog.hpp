@@ -19,6 +19,11 @@ struct DialogButton
     // Drawn filled in the theme's danger colour, and never where the focus
     // opens while the dialog has another button.
     bool destructive = false;
+    // DialogButtons::fit: a text the button must have room for besides its
+    // label, for a label that changes while the dialog is open (a count, how
+    // far a hold has come). The answers are then laid out for the longer of
+    // the two from the start, and do not move under the player's thumb.
+    std::string room_for{};
 };
 
 struct DialogContent
@@ -34,6 +39,12 @@ enum class DialogButtons : std::uint8_t
 {
     row,     // side by side
     stacked, // one under the other, each as wide as the dialog
+    // Side by side while every label fits its button, else one under the
+    // other: a label is cut ("...") only when a button as wide as the dialog
+    // cannot hold it. Decided as the dialog opens, from the fonts of its last
+    // draw (measure() gives them to one never drawn; until then it is a row),
+    // and kept while it is open: answers that went under one another stay.
+    fit,
 };
 
 enum class DialogAlign : std::uint8_t
@@ -143,6 +154,9 @@ class Dialog
 
     // Where the panel rests. Its height follows the text, so it needs fonts.
     gfx::Rect panel_rect(const Canvas &canvas) const;
+    // DialogButtons::fit asks whether the labels fit, which takes fonts: the
+    // ones of the last draw, or these, for a dialog that opens before any.
+    void measure(const Fonts &fonts);
 
   private:
     struct Layout
@@ -164,6 +178,10 @@ class Dialog
     // A button's rectangle relative to the top-left of the button block.
     gfx::Rect button_rect(int index) const;
     float buttons_height() const;
+    // The answers lie one under the other now.
+    bool stacked() const;
+    bool row_fits(const Painter &paint) const;
+    void fit_answers() const;
     int first_focus() const;
     void retarget(bool snap);
     Layout layout(const Canvas &canvas) const;
@@ -177,6 +195,9 @@ class Dialog
     tween::Bounce pop_;
     Highlight highlight_;
     Pulse press_;
+    // DialogButtons::fit. Both are found out in draw(), which is const.
+    mutable const Fonts *fonts_ = nullptr; // those of the last draw or measure()
+    mutable bool stack_ = false;           // a label did not fit side by side
 };
 
 } // namespace hui::ui
