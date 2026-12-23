@@ -40,6 +40,7 @@
 #include "orion/wide_copies.hpp"
 #include "orion/game_install.hpp"
 #include "orion/look.hpp"
+#include "orion/picture_wishes.hpp"
 #include "orion/playtime.hpp"
 #include "orion/prefs.hpp"
 #include "orion/settings_panel.hpp"
@@ -942,23 +943,7 @@ class Library final : public app::Concept
     {
         if (context_.library.state_dir.empty())
             return;
-        const std::string folder = icon_folder();
-        std::vector<std::string> ids;
-        for (const Title &title : titles())
-        {
-            struct stat info = {};
-            // A copy made before is in the run too: it is fetched again when
-            // the system's picture changed (orion/backdrop_copies.hpp).
-            const bool copied = ::stat((folder + "/" + title.id + ".png").c_str(), &info) == 0;
-            // "The system has none" holds for a while only, as it does for
-            // the backgrounds: held for good, a game marked so in a bad
-            // moment never got its picture.
-            if (title.is_rom() ||
-                (!copied && title.icon.find("/icon-cache/") == std::string::npos) ||
-                orion::still_none(folder + "/" + title.id + ".none"))
-                continue;
-            ids.push_back(title.id);
-        }
+        std::vector<std::string> ids = orion::icons_wanted(titles(), icon_folder());
         if (!ids.empty())
             icons_waiting_ = std::move(ids); // after the backgrounds: one FTP run at a time
     }
@@ -1055,22 +1040,7 @@ class Library final : public app::Concept
         if (context_.library.state_dir.empty() || backdrop_copies_.running())
             return;
         const std::string folder = backdrop_folder();
-        std::vector<std::string> ids;
-        for (const Title &title : titles())
-        {
-            if (title.is_rom())
-                continue;
-            struct stat info = {};
-            const auto exists = [&](const std::string &file)
-            { return ::stat(file.c_str(), &info) == 0; };
-            if (title.source == library::Source::folder &&
-                (exists(title.path + "/sce_sys/pic0.png") ||
-                 exists(title.path + "/sce_sys/pic1.png")))
-                continue;
-            if (orion::still_none(folder + "/" + title.id + ".none"))
-                continue;
-            ids.push_back(title.id);
-        }
+        std::vector<std::string> ids = orion::backdrops_wanted(titles(), folder);
         // A run that never ended (ORION closed, or worse, during it) leaves
         // its marker: then this start does without, so a failing fetch can
         // never keep ORION from opening.
@@ -1662,11 +1632,9 @@ class Library final : public app::Concept
         if (wide_tab() && grid_.count() > 0)
         {
             const std::string folder = context_.library.state_dir + "/wide";
-            const int columns = std::max(1, grid_.style.columns);
-            const int focus = grid_.focus();
-            const int first = std::max(0, focus - focus % columns - 2 * columns);
-            const int last = std::min(grid_.count(), focus + 4 * columns);
-            for (int i = first; i < last; ++i)
+            const orion::Cells near = orion::cells_near(
+                grid_.focus(), std::max(1, grid_.style.columns), grid_.count(), 2, 4);
+            for (int i = near.first; i < near.last; ++i)
             {
                 ui::CardItem &item = grid_.item(i);
                 const Title &title = titles()[static_cast<std::size_t>(item.tag)];
@@ -1675,20 +1643,11 @@ class Library final : public app::Concept
                 wanted.push_back(title.id);
                 if (title.wide_texture != 0 && item.texture != title.wide_texture)
                 {
-                    // Cropped to the tile's shape from the middle, so it fills it
-                    // (16:9 in a 7:5 tile loses a tenth at each side).
-                    const float picture = static_cast<float>(title.wide_width) /
-                                          static_cast<float>(std::max(1, title.wide_height));
-                    const float tile = std::max(0.2f, grid_.style.card.art_aspect);
+                    const orion::TileCrop crop = orion::crop_to_tile(
+                        title.wide_width, title.wide_height, grid_.style.card.art_aspect);
                     item.texture = title.wide_texture;
-                    item.uv = gfx::kFullUv;
-                    if (picture > tile)
-                    {
-                        const float keep = tile / picture;
-                        item.uv.x = (1.0f - keep) * 0.5f;
-                        item.uv.w = keep;
-                    }
-                    item.image_aspect = std::min(picture, tile);
+                    item.uv = crop.uv;
+                    item.image_aspect = crop.aspect;
                     item.bare = false;
                 }
             }
@@ -1700,19 +1659,9 @@ class Library final : public app::Concept
                 const Title &title = titles()[static_cast<std::size_t>(grid_.item(i).tag)];
                 if (title.is_rom() || !wide_asked_.insert(title.id).second)
                     continue;
-                struct stat info = {};
-                if (::stat((folder + "/" + title.id + ".tga").c_str(), &info) == 0 ||
-                    orion::still_none(folder + "/" + title.id + ".none"))
-                    continue;
-                for (const std::string &file : {title.path + "/sce_sys/pic0.png",
-                                                backdrop_folder() + "/" + title.id + ".png"})
-                {
-                    if (::stat(file.c_str(), &info) == 0)
-                    {
-                        make.emplace_back(title.id, file);
-                        break;
-                    }
-                }
+                const std::string from = orion::wide_source(title, folder, backdrop_folder());
+                if (!from.empty())
+                    make.emplace_back(title.id, from);
             }
             if (!make.empty())
                 wide_copies_.start(std::move(make), folder);
@@ -7403,8 +7352,11 @@ class Library final : public app::Concept
             wanted_icons_.clear();
         }
         const int focus = focus_index();
-        const int first = std::max(0, focus - focus % kColumns - 2 * kColumns);
-        const int last = std::min(static_cast<int>(view_.size()), focus + 5 * kColumns);
+        // In rows of the grid's own width where tall covers make it wider:
+        // counted in the usual width, the first cover of the row above was
+        // left out with the focus at the end of some rows.
+        const orion::Cells near = orion::cells_near(focus, std::max(kColumns, grid_.style.columns),
+                                                    static_cast<int>(view_.size()), 2, 5);
         bool asked = false;
         std::vector<orion::ArtJob> remote;
         // The games in this range are the ones in view: the app keeps their
@@ -7428,7 +7380,7 @@ class Library final : public app::Concept
             context_.wanted_icons.push_back(title.id);
             asked = true;
         };
-        for (int i = first; i < last; ++i)
+        for (int i = near.first; i < near.last; ++i)
             want(view_[static_cast<std::size_t>(i)]);
         // The Continue playing row is in view whenever it shows.
         if (continue_shown())

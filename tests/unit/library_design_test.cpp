@@ -1002,6 +1002,53 @@ TEST_F(LibraryWithRetroArch, SaysWhichCoversAreInViewAndAsksForEachOnce)
     EXPECT_TRUE(take_wanted().empty());
 }
 
+// Tall covers make the grid a column wider. The covers in view are counted in
+// rows of that width: counted in the usual seven, the first cover of the row
+// above the focus was left out with the focus at the end of some rows, and its
+// card stayed empty.
+TEST_F(LibraryWithRetroArch, CoversInViewAreCountedInRowsOfTheGridsOwnWidth)
+{
+    scan_with_retroarch();
+    const std::vector<int> found = games_of(kGba);
+    ASSERT_FALSE(found.empty());
+    const hui::library::Title sample = library_.titles[static_cast<std::size_t>(found[0])];
+    std::erase_if(library_.titles,
+                  [](const hui::library::Title &title) { return title.system == kGba; });
+    // Seventy GBA games with tall covers, named in their order.
+    for (int i = 0; i < 70; ++i)
+    {
+        hui::library::Title game = sample;
+        game.id = "tall-" + std::to_string(10 + i);
+        game.name = "Tall game " + std::to_string(10 + i);
+        game.rom = sample.rom + "." + std::to_string(10 + i);
+        game.path = game.rom;
+        game.icon_width = 5;
+        game.icon_height = 7;
+        library_.titles.push_back(game);
+    }
+    const std::vector<int> gba = games_of(kGba);
+    ASSERT_EQ(gba.size(), 70u);
+    auto design = hui::concepts::make_library(context_);
+    for (int i = 0; i < 5; ++i)
+        send(*design, press(hui::Action::page_next));
+    send(*design, press(hui::Action::jump_next));
+    // Eight in a row: seven rows down and seven games along is the 64th,
+    // the last of its row.
+    for (int i = 0; i < 7; ++i)
+    {
+        send(*design, nav(Direction::down));
+        EXPECT_TRUE(played(Cue::focus)) << i;
+    }
+    for (int i = 0; i < 7; ++i)
+    {
+        send(*design, nav(Direction::right));
+        EXPECT_TRUE(played(Cue::focus)) << i;
+    }
+    // From two rows above the focus's row to the end of the shelf.
+    const std::vector<int> expected(gba.begin() + 40, gba.end());
+    EXPECT_EQ(context_.covers_in_view, expected);
+}
+
 TEST_F(LibraryWithRetroArch, TheSystemsShareTheEmulatorsTab)
 {
     auto design = with_retroarch();
