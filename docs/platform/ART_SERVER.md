@@ -91,7 +91,7 @@ showing them to the world.
 | Request | Answer |
 | --- | --- |
 | `GET /v1/cover?system=<system>&name=<game>&kind=back` | The picture (PNG; JPEG from TheGamesDB). `kind` is `back`, `side` (the spine), `front` or `texture` |
-| | `404` none; `400` a system or kind it does not know; `429` asked too often; `503` ScreenScraper is closed, busy or refused the login |
+| | `404` none; `400` a system or kind it does not know; `429` asked too often; `503` ScreenScraper is closed, busy or refused the login, its answer broke off, or too many requests are waiting for it (one is asked at a time; a request waits twenty seconds for its turn, and thirty-two may wait) |
 | `GET /v1/health` | `ok`, how many pictures are kept, how often ScreenScraper was asked |
 
 `system` is the name ORION knows a system by (`Sony - PlayStation Portable`),

@@ -31,7 +31,9 @@ Needs Python 3.9 or newer, nothing else.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -144,6 +146,12 @@ LIST_FOR = 7 * 24 * 3600  # its list of systems
 SEARCH = 2  # the way games are searched for: a miss by an older way is not believed
 MARKS = re.compile("[™®©]")  # trade mark signs in a console title's name
 BROWSE_FOR = 30 # the browser's list of what is kept: counted again after
+HEALTH_FOR = 30  # the health page's count of pictures: counted again after
+# A request's wait for its turn to ask a source, in seconds, then "try
+# later": ORION gives an answer a minute, and a picture not kept yet takes up
+# to three turns.
+WAIT_FOR = 20
+MAX_WAITING = 32  # requests that may wait so at once: one more is told "try later" at once
 # A kept picture's file name: system, game, ScreenScraper's kind, region.
 PICTURE_NAME = re.compile(
     r"^(t?\d+)-([A-Za-z0-9_]+)-(box-2D-back|box-2D-side|box-2D|box-texture)-(\w+)\.(?:png|jpg)$"
@@ -199,15 +207,30 @@ def regions_for(name: str) -> list[str]:
 
 
 def http_get(url: str, limit: int) -> tuple[int, bytes]:
-    """A page's status and body; ScreenScraper's refusals come back as statuses."""
+    """A page's status and body; ScreenScraper's refusals come back as statuses.
+    An answer that broke off on the way is no answer (TryLater)."""
     request = urllib.request.Request(url, headers={"User-Agent": SOFTWARE})
     try:
         with urllib.request.urlopen(request, timeout=40) as answer:
-            return answer.status, answer.read(limit + 1)
+            body = answer.read(limit + 1)
+            # Read up to a limit, a body shorter than the length it came with
+            # is handed over with nothing said: a picture cut off by a dropped
+            # line would be kept for good as if it were whole.
+            promised = answer.headers.get("Content-Length", "")
+            if promised.isdigit() and len(body) < min(int(promised), limit + 1):
+                raise TryLater("the answer broke off at %d of %s bytes" % (len(body), promised))
+            return answer.status, body
     except urllib.error.HTTPError as error:
-        return error.code, error.read(4096)
-    except (urllib.error.URLError, OSError) as error:
-        raise TryLater(str(error)) from error
+        with error:  # it holds the connection
+            try:
+                return error.code, error.read(4096)
+            except (http.client.HTTPException, OSError):
+                return error.code, b""  # the status says enough
+    # HTTPException: a line that dropped in the middle of the status or of a
+    # chunked body is none of the others, and left uncaught it ended the
+    # player's connection with no answer at all.
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+        raise TryLater(str(error) or type(error).__name__) from error
 
 
 class Limiter:
@@ -248,9 +271,14 @@ class ArtServer:
         self.pause = time.sleep
         # One request to ScreenScraper at a time: a login has few threads.
         self.upstream = threading.Lock()
+        self.wait_for = WAIT_FOR
+        self.max_waiting = MAX_WAITING
+        self.waiting = 0  # requests waiting for that turn now
+        self.waiting_lock = threading.Lock()
         self.system_ids: dict[str, int] | None = None
         self.asked = 0
         self.listed: tuple[float, bytes] | None = None  # the browser's list, and when
+        self.counted: tuple[float, int] | None = None  # the pictures kept, and when
         (cache / "games").mkdir(parents=True, exist_ok=True)
         (cache / "pictures").mkdir(parents=True, exist_ok=True)
 
@@ -260,10 +288,33 @@ class ArtServer:
         query = {"softname": SOFTWARE, **self.login, **fields}
         return API + page + "?" + urllib.parse.urlencode(query)
 
+    @contextlib.contextmanager
+    def turn(self):
+        """A turn at asking a source, one request at a time. The wait for it
+        has an end, in seconds and in how many wait: a source may take forty
+        seconds to answer, twice, and every request that came meanwhile once
+        waited behind it with a thread and a connection of its own, however
+        many came. Raises TryLater in place of a turn that did not come."""
+        with self.waiting_lock:
+            if self.waiting >= self.max_waiting:
+                raise TryLater("too many are waiting already")
+            self.waiting += 1
+        try:
+            mine = self.upstream.acquire(timeout=self.wait_for)
+        finally:
+            with self.waiting_lock:
+                self.waiting -= 1
+        if not mine:
+            raise TryLater("waited too long for a turn")
+        try:
+            yield
+        finally:
+            self.upstream.release()
+
     def ask(self, url: str, limit: int) -> tuple[int, bytes]:
         if not self.login.get("devid"):
             raise TryLater("no ScreenScraper login is set")
-        with self.upstream:
+        with self.turn():
             # Busy for a moment (429, a 5xx, the line dropping): once more
             # after a breath, before a whole run of a console is given up.
             for attempt in (0, 1):
@@ -387,7 +438,7 @@ class ArtServer:
         left alone for an hour, and nothing is kept as missing."""
         if self.clock() < self.games_rest_until:
             return None
-        with self.upstream:
+        with self.turn():  # no turn is this server's doing, not TheGamesDB's: TryLater, no rest
             self.games_asked += 1
             try:
                 status, body = self.get(url, limit)
@@ -483,6 +534,7 @@ class ArtServer:
             return None
         write_atomic(path, body)
         self.listed = None
+        self.counted = None
         return body
 
     # -- ScreenScraper's pictures ------------------------------------------
@@ -515,6 +567,7 @@ class ArtServer:
                 write_atomic(none, b"")
                 path.unlink()
                 self.listed = None
+                self.counted = None
                 continue
             except OSError:
                 pass
@@ -540,6 +593,7 @@ class ArtServer:
                 write_atomic(none, b"")
                 continue
             write_atomic(path, body)
+            self.counted = None
             return body
         return None
 
@@ -556,7 +610,28 @@ class ArtServer:
                 dropped += 1
             except OSError:
                 continue
+        self.counted = None
         return dropped
+
+    def pictures_kept(self) -> int:
+        """How many pictures are kept, for the health page. Counted when a
+        picture came or went, else at most every half minute: the page is
+        asked for by whatever watches the server, as often as it likes and by
+        anyone, and the folder holds tens of thousands of files (it was read
+        through twice for every such request)."""
+        counted = self.counted
+        if counted is not None and 0 <= self.clock() - counted[0] < HEALTH_FOR:
+            return counted[1]
+        pictures = 0
+        try:
+            with os.scandir(self.cache / "pictures") as entries:
+                for entry in entries:
+                    if entry.name.endswith((".png", ".jpg")):
+                        pictures += 1
+        except OSError:
+            pass  # a folder that cannot be read holds nothing to serve
+        self.counted = (self.clock(), pictures)
+        return pictures
 
     # -- The browser -------------------------------------------------------
 
@@ -778,9 +853,8 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse:
         def do_GET(self):  # noqa: N802 (the name http.server asks for)
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/v1/health":
-                pictures = sum(1 for _ in (server.cache / "pictures").glob("*.png"))
-                pictures += sum(1 for _ in (server.cache / "pictures").glob("*.jpg"))
-                words = "ok\npictures kept: %d\nasked ScreenScraper: %d\n" % (pictures, server.asked)
+                words = "ok\npictures kept: %d\nasked ScreenScraper: %d\n" % (
+                    server.pictures_kept(), server.asked)
                 if server.games_key:
                     words += "asked TheGamesDB: %d\n" % server.games_asked
                     if server.games_left is not None:

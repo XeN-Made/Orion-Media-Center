@@ -6,9 +6,13 @@
 
 import importlib.util
 import json
+import os
+import socket
 import tempfile
 import threading
+import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -326,6 +330,108 @@ class ArtServerTest(unittest.TestCase):
         # Browsing asked ScreenScraper nothing more.
         self.assertEqual(self.pages().count("mediaJeu.php"), 2)
 
+    def test_an_answer_that_broke_off_is_no_answer(self):
+        def source(answer):
+            "A server that sends just that to whoever comes first, and hangs up."
+            listener = socket.socket()
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+
+            def run():
+                with listener:
+                    peer, _ = listener.accept()
+                    with peer:
+                        peer.recv(65536)
+                        peer.sendall(answer)
+
+            threading.Thread(target=run, daemon=True).start()
+            return "http://127.0.0.1:%d/picture" % listener.getsockname()[1]
+
+        ok = b"HTTP/1.1 200 OK\r\n"
+        self.assertEqual(
+            art_server.http_get(source(ok + b"Content-Length: 5\r\n\r\nwhole"), 1000), (200, b"whole"))
+        # What ScreenScraper refuses with still comes back as its status.
+        self.assertEqual(
+            art_server.http_get(source(b"HTTP/1.1 430 Quota\r\nContent-Length: 90\r\n\r\ncut"), 1000)[0],
+            430)
+        cut_short = [
+            ok + b"Content-Length: 100\r\n\r\n" + PNG,  # a picture, and not all of it
+            ok + b"Transfer-Encoding: chunked\r\n\r\n64\r\n" + PNG,
+            b"HTTP/1.1 2",
+            b"",
+        ]
+        for answer in cut_short:
+            with self.assertRaises(art_server.TryLater, msg=answer):
+                art_server.http_get(source(answer), 1000)
+        # More than the limit is for the caller to refuse, as before.
+        long = art_server.http_get(source(ok + b"Content-Length: 40\r\n\r\n" + b"x" * 40), 10)
+        self.assertEqual(long, (200, b"x" * 11))
+
+    def test_a_request_waits_only_so_long_for_its_turn(self):
+        system = "Sony - PlayStation Portable"
+        self.art.wait_for = 0.05
+        self.art.upstream.acquire()  # a source that takes its time has the turn
+        try:
+            with self.assertRaises(art_server.TryLater):
+                self.art.picture(system, "Quiet Bay", "back")
+        finally:
+            self.art.upstream.release()
+        # Nothing was asked, and nothing is remembered of it.
+        self.assertEqual(self.upstream.calls, [])
+        self.assertEqual(os.listdir(Path(self.folder.name) / "pictures"), [])
+        self.assertEqual(os.listdir(Path(self.folder.name) / "games"), [])
+        self.assertEqual(self.art.waiting, 0)
+        self.assertEqual(self.art.picture(system, "Quiet Bay", "back"), PNG + b"box-2D-back(us)")
+
+    def test_only_so_many_wait_at_once(self):
+        system = "Sony - PlayStation Portable"
+        self.art.max_waiting = 2
+        self.art.wait_for = 30
+        got = []
+        self.art.upstream.acquire()
+        waiters = [
+            threading.Thread(target=lambda: got.append(self.art.picture(system, "Quiet Bay", "back")))
+            for _ in range(2)
+        ]
+        try:
+            for waiter in waiters:
+                waiter.start()
+            until = time.monotonic() + 10
+            while self.art.waiting < 2 and time.monotonic() < until:
+                time.sleep(0.005)
+            self.assertEqual(self.art.waiting, 2)
+            # The third is told at once, not after the thirty seconds.
+            start = time.monotonic()
+            with self.assertRaises(art_server.TryLater):
+                self.art.picture(system, "Quiet Bay", "back")
+            self.assertLess(time.monotonic() - start, 5)
+        finally:
+            self.art.upstream.release()
+            for waiter in waiters:
+                waiter.join(10)
+        # Those that waited had their turn, one after the other.
+        self.assertEqual(got, [PNG + b"box-2D-back(us)"] * 2)
+        self.assertEqual(self.art.waiting, 0)
+
+    def test_the_pictures_kept_are_not_counted_for_every_request(self):
+        system = "Sony - PlayStation Portable"
+        self.assertEqual(self.art.pictures_kept(), 0)
+        # One that came is counted at once.
+        self.art.picture(system, "Quiet Bay", "back")
+        self.assertEqual(self.art.pictures_kept(), 1)
+        with unittest.mock.patch.object(art_server.os, "scandir", wraps=os.scandir) as scan:
+            for _ in range(20):
+                self.assertEqual(self.art.pictures_kept(), 1)
+            self.assertEqual(scan.call_count, 0)
+            # One put there by hand is seen within half a minute.
+            (Path(self.folder.name) / "pictures" / "61-7000-box-2D-side-eu.png").write_bytes(PNG)
+            (Path(self.folder.name) / "pictures" / "61-7000-box-2D-back-eu.none").write_bytes(b"")
+            self.assertEqual(self.art.pictures_kept(), 1)
+            self.now[0] += art_server.HEALTH_FOR + 1
+            self.assertEqual(self.art.pictures_kept(), 2)
+            self.assertEqual(self.art.pictures_kept(), 2)
+            self.assertEqual(scan.call_count, 1)
+
     def test_an_address_is_limited_by_the_hour(self):
         limiter = art_server.Limiter(2)
         self.assertTrue(limiter.allow("a", 0.0))
@@ -351,11 +457,12 @@ class ArtServerTest(unittest.TestCase):
 
         try:
             psp = urllib.parse.quote("Sony - PlayStation Portable")
-            self.assertEqual(get("/v1/health")[0], 200)
+            self.assertEqual(get("/v1/health")[:2], (200, b"ok\npictures kept: 0\nasked ScreenScraper: 0\n"))
             self.assertEqual(get("/v1/cover?system=Vectrex&name=Quiet+Bay")[0], 400)
             status, body, kind = get("/v1/cover?system=%s&name=Quiet+Bay&kind=back" % psp)
             self.assertEqual((status, body, kind), (200, PNG + b"box-2D-back(us)", "image/png"))
             self.assertEqual(get("/v1/cover?system=%s&name=Moon+Garden" % psp)[0], 404)
+            self.assertEqual(get("/v1/health")[1].split(b"\n")[1], b"pictures kept: 1")
             self.upstream.status = 430
             self.assertEqual(get("/v1/cover?system=%s&name=Comet+Post" % psp)[0], 503)
             self.assertEqual(get("/v1/cover?system=%s&name=Quiet+Bay" % psp)[0], 429)
