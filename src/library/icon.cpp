@@ -7,6 +7,7 @@
 #include "third_party/stb/image.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -21,19 +22,52 @@
 namespace hui::library
 {
 
-const char *png_failure()
-{
-    const char *reason = stbi_failure_reason();
-    return reason != nullptr ? reason : "unknown";
-}
-
 namespace
 {
+
+// The last decode's own refusal, which stb_image knows nothing of. Pictures
+// are decoded on more than one thread: like stb_image's reason, this is the
+// last one's, whichever thread asks.
+std::atomic<const char *> refusal{nullptr};
 
 bool is_webp(std::string_view bytes)
 {
     return bytes.size() > 12 && bytes.compare(0, 4, "RIFF") == 0 &&
            bytes.compare(8, 4, "WEBP") == 0;
+}
+
+bool is_gif(std::string_view bytes)
+{
+    return bytes.size() > 6 && bytes.compare(0, 4, "GIF8") == 0;
+}
+
+// Whether the header claims more pixels than any real picture has. Read
+// before the decoder is let at it: that one allocates for the claim.
+bool claims_too_much(std::string_view bytes)
+{
+    int width = 0;
+    int height = 0;
+    if (is_webp(bytes))
+    {
+#if defined(HUI_WEBP)
+        if (WebPGetInfo(reinterpret_cast<const std::uint8_t *>(bytes.data()), bytes.size(), &width,
+                        &height) == 0)
+            return false; // no WebP after all: its decoder says so
+#else
+        return false;
+#endif
+    }
+    else
+    {
+        // A header stb_image cannot read claims nothing: the decoder refuses
+        // such a file too, before it allocates for it.
+        int channels = 0;
+        if (stbi_info_from_memory(reinterpret_cast<const stbi_uc *>(bytes.data()),
+                                  static_cast<int>(bytes.size()), &width, &height, &channels) == 0)
+            return false;
+    }
+    const long long pixels = static_cast<long long>(width) * height;
+    return pixels > (is_gif(bytes) ? kMaxGifPixels : kMaxPixels);
 }
 
 // The decoded pixels (RGBA8), freed the way their decoder wants.
@@ -61,11 +95,25 @@ struct Pixels
 
 } // namespace
 
+const char *png_failure()
+{
+    if (const char *refused = refusal.load())
+        return refused;
+    const char *reason = stbi_failure_reason();
+    return reason != nullptr ? reason : "unknown";
+}
+
 bool decode_png(std::string_view bytes, int max_size, Image *out)
 {
     *out = Image();
+    refusal = nullptr;
     if (bytes.empty() || bytes.size() > static_cast<std::size_t>(INT32_MAX) || max_size < 1)
         return false;
+    if (claims_too_much(bytes))
+    {
+        refusal = "claims too many pixels";
+        return false;
+    }
     int width = 0;
     int height = 0;
     int channels = 0;

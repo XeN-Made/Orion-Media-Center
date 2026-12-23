@@ -163,6 +163,25 @@ TEST(Animation, DecoderRefusesWhatIsNotAMovingPicture)
     EXPECT_FALSE(decoder.next(&frame, &delay));
 }
 
+// A header may claim any canvas, and the decoder keeps five of them.
+TEST(Animation, DecoderRefusesACanvasPastTheCap)
+{
+    std::string huge = traffic_gif();
+    for (const std::size_t at : {std::size_t{6}, std::size_t{8}}) // 12000 x 12000
+    {
+        huge[at] = static_cast<char>(0xe0);
+        huge[at + 1] = 0x2e;
+    }
+    library::AnimationDecoder decoder;
+    EXPECT_FALSE(decoder.open(huge, 1));
+    library::Image frame;
+    int delay = 0;
+    EXPECT_FALSE(decoder.next(&frame, &delay));
+    const std::string moving = traffic_gif(); // the decoder reads from it as it goes
+    EXPECT_TRUE(decoder.open(moving, 1));
+    EXPECT_TRUE(decoder.next(&frame, &delay));
+}
+
 TEST(Animation, ClockLoopsOnceEveryFrameIsThere)
 {
     library::AnimationClock clock;

@@ -30,9 +30,18 @@ struct Image
     std::vector<std::uint8_t> rgba; // width * height * 4, top row first
 };
 
+// A picture's header may claim any size, and the decoders allocate for the
+// claim before they read a pixel: a 29-byte GIF "of" 12000 x 12000 took
+// 1.2 GB, a 37-byte JPEG 0.76 GB. A picture that claims more than this is
+// refused unread. 8K is 33 million pixels and a 50-megapixel photograph
+// fits; a GIF costs about twice a JPEG per pixel, and none is past 4K.
+constexpr long long kMaxPixels = 64'000'000;
+constexpr long long kMaxGifPixels = 16'000'000;
+
 // Decodes a PNG (any bit depth or colour type) to RGBA8 and box-filters it
 // down by a whole factor until neither side exceeds max_size. False, with
-// *out emptied, for anything that is not a readable PNG.
+// *out emptied, for anything that is not a readable PNG, and for a picture
+// that claims more than kMaxPixels.
 bool decode_png(std::string_view bytes, int max_size, Image *out);
 // The colour a picture has along its left edge, 0xRRGGBB: the mean of its
 // leftmost twelfth, transparent pixels left out. 0 for an empty picture.
@@ -41,7 +50,8 @@ bool decode_png(std::string_view bytes, int max_size, Image *out);
 std::uint32_t edge_colour(const Image &image);
 // Box-filters RGBA8 pixels down by a whole factor (1: a plain copy) into *out.
 void shrink_rgba(const std::uint8_t *pixels, int width, int height, int factor, Image *out);
-// Why the last decode_png failed, as stb_image says it ("outofmem", ...).
+// Why the last decode_png failed, as stb_image says it ("outofmem", ...), or
+// "claims too many pixels".
 const char *png_failure();
 
 // Reads, decodes and uploads every title's icon (needs a GL context); titles

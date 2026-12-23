@@ -204,8 +204,22 @@ bool AnimationDecoder::open(std::string_view bytes, int factor)
     auto state = std::make_unique<State>();
     state->factor = std::max(factor, 1);
     if (is_gif(bytes))
+    {
+        // The decoder keeps five canvases of the size the header claims,
+        // whatever the file holds, so plan_animation's cap is checked here
+        // too: a plan made from other numbers than this file's must not
+        // decide how much is allocated.
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        if (stbi_info_from_memory(reinterpret_cast<const stbi_uc *>(bytes.data()),
+                                  static_cast<int>(bytes.size()), &width, &height,
+                                  &channels) == 0 ||
+            static_cast<long long>(width) * height > kAnimationCanvas)
+            return false;
         state->gif = hui_gif_open(reinterpret_cast<const unsigned char *>(bytes.data()),
                                   static_cast<int>(bytes.size()));
+    }
 #if defined(HUI_WEBP_ANIMATION)
     else if (is_webp(bytes))
     {
