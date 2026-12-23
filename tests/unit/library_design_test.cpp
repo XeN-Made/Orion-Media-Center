@@ -9,6 +9,7 @@
 #include "library/emulators.hpp"
 #include "core/i18n.hpp"
 #include "orion/prefs.hpp"
+#include "orion/removal.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -998,6 +999,100 @@ TEST_F(LibraryDesign, TickedGamesAreNamedLastInTheirDeleteQuestion)
     EXPECT_TRUE(says(*design, "Hold Cross to delete"));
     EXPECT_TRUE(std::filesystem::exists(roms + "/Kiln.gba"));
     EXPECT_TRUE(std::filesystem::exists(roms + "/Reef.gba"));
+}
+
+// "Hold Cross to delete" beside Cancel has 300 pixels. German and Hungarian
+// need more, and so does the Pixel theme's face in any language: there the
+// answers go one under the other, and both are read whole.
+TEST_F(LibraryDesign, TheDeleteQuestionsAnswersAreWholeInEveryLookAndLanguage)
+{
+    library_.themes_dir = std::string(HUI_SOURCE_DIR) + "/assets/themes";
+    for (const char *look : {"orion", "pixel"})
+    {
+        for (const char *language : {"", "de", "hu", "es"})
+        {
+            const std::string where = std::string(look) + ", " + language;
+            const std::string dir = own_folder("orion-design-delete-languages");
+            const std::string roms = dir + "/roms";
+            ASSERT_TRUE(hui::save::ensure_directory(roms));
+            for (const char *name : {"Kiln", "Reef"})
+                ASSERT_TRUE(hui::save::write_atomic(roms + "/" + name + ".gba", "rom").empty());
+            ASSERT_TRUE(hui::save::write_atomic(dir + "/theme.json",
+                                                std::string("{\"base\": \"") + look + "\"}")
+                            .empty());
+            hui::orion::LibraryPrefs prefs;
+            prefs.language = language;
+            ASSERT_TRUE(hui::orion::save_prefs(dir, prefs));
+            library_.state_dir = dir;
+            auto design = with_games({roms + "/Kiln.gba", roms + "/Reef.gba"});
+            const bool translated = std::string(language) != "";
+            ASSERT_EQ(hui::i18n::current() != nullptr, translated) << where;
+            EXPECT_EQ(hui::i18n::tr("Cancel") != "Cancel", translated) << where;
+
+            to_emulators(*design);
+            ask_to_delete_all(*design);
+            const std::string title =
+                hui::i18n::plural(2, "Delete {0} title?", "Delete {0} titles?");
+            EXPECT_TRUE(says(*design, hui::i18n::tr("Cancel"))) << where;
+            EXPECT_TRUE(says(*design, hui::orion::delete_label(0.0f)))
+                << where << ": " << hui::orion::delete_label(0.0f);
+            EXPECT_EQ(cut_in_question(*design, title), "") << where;
+
+            // The same while Cross is held on Delete, wherever Delete is.
+            send(*design, nav(Direction::right));
+            send(*design, nav(Direction::down));
+            send(*design, press(hui::Action::confirm), 0.0f);
+            hui::InputFrame held = idle();
+            held.held = hui::action_bit(hui::Action::confirm);
+            for (int frame = 0; frame < 30; ++frame)
+                send(*design, held, 0.0f);
+            EXPECT_FALSE(says(*design, hui::orion::delete_label(0.0f))) << where;
+            EXPECT_EQ(cut_in_question(*design, title), "") << where;
+            send(*design, idle());
+            EXPECT_TRUE(std::filesystem::exists(roms + "/Kiln.gba")) << where;
+            design.reset();
+            hui::i18n::use(nullptr);
+        }
+    }
+}
+
+// A question asked before ORION has drawn a frame is already laid out as it
+// will be drawn: in the Pixel look Delete is under Cancel from the start, so
+// down reaches it, as right does in ORION's own look. A dialog that learned
+// its fonts only from its first picture took the first press for a row's.
+TEST_F(LibraryDesign, TheDeleteQuestionIsLaidOutBeforeItIsFirstDrawn)
+{
+    library_.themes_dir = std::string(HUI_SOURCE_DIR) + "/assets/themes";
+    for (const char *look : {"orion", "pixel"})
+    {
+        const bool under = std::string(look) == "pixel";
+        const std::string dir = own_folder("orion-design-delete-undrawn");
+        const std::string roms = dir + "/roms";
+        ASSERT_TRUE(hui::save::ensure_directory(roms));
+        for (const char *name : {"Kiln", "Reef"})
+            ASSERT_TRUE(hui::save::write_atomic(roms + "/" + name + ".gba", "rom").empty());
+        ASSERT_TRUE(hui::save::write_atomic(dir + "/theme.json",
+                                            std::string("{\"base\": \"") + look + "\"}")
+                        .empty());
+        library_.state_dir = dir;
+        auto design = with_games({roms + "/Kiln.gba", roms + "/Reef.gba"});
+        to_emulators(*design);
+        ask_to_delete_all(*design);
+        send(*design, nav(under ? Direction::down : Direction::right));
+        send(*design, press(hui::Action::confirm), 0.0f);
+        hui::InputFrame held = idle();
+        held.held = hui::action_bit(hui::Action::confirm);
+        for (int frame = 0; frame < 30; ++frame)
+            send(*design, held, 0.0f);
+        // Cross is held on Delete: its button counts. Had that one press
+        // not led there, Cross on Cancel would have closed the question.
+        bool counting = false;
+        for (const std::string &text : said(*design))
+            counting = counting || (text.rfind("Keep holding… ", 0) == 0 && text.back() == '%');
+        EXPECT_TRUE(counting) << look;
+        send(*design, idle());
+        EXPECT_TRUE(std::filesystem::exists(roms + "/Kiln.gba")) << look;
+    }
 }
 
 // The launch helper removes a game while ORION is closed and leaves word in

@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,9 @@ TEST(Removal, EveryDeleteWarnsAndAsksForAHold)
         EXPECT_EQ(ask.buttons[0].label, "Cancel");
         EXPECT_EQ(ask.buttons[1].label, "Hold Cross to delete");
         EXPECT_TRUE(ask.buttons[1].destructive);
+        EXPECT_EQ(ask.buttons[1].kind, ui::ButtonKind::primary);
+        // Room from the start for what a hold ends on.
+        EXPECT_EQ(ask.buttons[1].room_for, "Keep holding… 100%");
         EXPECT_EQ(ask.default_button, 0);
     }
     EXPECT_EQ(orion::removal_question(orion::Removal::erase, folder, none).title,
@@ -169,6 +173,8 @@ TEST(Removal, AsksOnceForSeveralTitles)
     EXPECT_EQ(two.buttons[0].label, "Cancel");
     EXPECT_EQ(two.buttons[1].label, "Hold Cross to delete");
     EXPECT_TRUE(two.buttons[1].destructive);
+    EXPECT_EQ(two.buttons[1].kind, ui::ButtonKind::primary);
+    EXPECT_EQ(two.buttons[1].room_for, "Keep holding… 100%");
     EXPECT_EQ(two.default_button, 0);
     const ui::DialogContent one = orion::removal_question({"Quiet Bay"}, 0);
     EXPECT_EQ(one.title, "Delete 1 title?");
@@ -252,7 +258,7 @@ TEST(Removal, TheNamesOfSeveralTitlesAreListedByName)
 
 // What ORION's dialog shows of a question: its body as ui::Dialog breaks it
 // into lines, in a theme's faces. The design leaves the dialog's width,
-// padding and text size as they come and asks for kQuestionLines lines.
+// padding and text size as they come and dresses it with style_questions.
 struct RemovalShown : testing::ComponentFixture
 {
     ~RemovalShown() override
@@ -263,12 +269,13 @@ struct RemovalShown : testing::ComponentFixture
     // The lines, a space between them: the text as it is read.
     std::string shown(const ui::DialogContent &ask, const ui::Theme &theme)
     {
-        const ui::DialogStyle knobs;
+        ui::DialogStyle knobs;
+        orion::style_questions(&knobs);
         const ui::Painter paint(list_, fonts_, theme, 0);
         std::string text;
         for (const std::string &line :
              ui::wrap_body(paint, ask.body, knobs.body_size, knobs.width - 2.0f * knobs.padding,
-                           orion::kQuestionLines))
+                           knobs.body_lines))
             text += (text.empty() ? "" : " ") + line;
         return text;
     }
@@ -350,6 +357,86 @@ TEST_F(RemovalShown, ADialogNamesSixGamesInEveryThemeAndLanguage)
     }
 }
 
+// Why the answers go one under the other where they do. In every theme and
+// language ORION's dialog draws both answers whole, also when the hold has
+// come to its end, and the hold moves nothing: side by side where both fit
+// (English in most themes), one under the other where "Hold Cross to delete"
+// beside Cancel was cut (German, Hungarian, the Pixel theme's wide face).
+TEST_F(RemovalShown, ADialogDrawsBothAnswersWholeInEveryThemeAndLanguage)
+{
+    // A theme may set its labels in capitals: letter for letter, whatever
+    // their case, and nothing drawn ends in the dots of a cut.
+    const auto plain = [](const std::string &text)
+    {
+        std::string letters;
+        for (const char c : text)
+        {
+            if (static_cast<unsigned char>(c) < 0x80)
+                letters += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return letters;
+    };
+    const auto drew = [&](const std::string &label)
+    {
+        bool found = false;
+        for (const std::string &text : list_.kept_text())
+        {
+            if (text.size() >= 3 && text.compare(text.size() - 3, 3, "...") == 0)
+                return false;
+            found = found || plain(text) == plain(label);
+        }
+        return found;
+    };
+    list_.keep_text(true);
+    int rows = 0;
+    int stacks = 0;
+    for (const i18n::Language *language : every_language())
+    {
+        i18n::use(language);
+        const ui::DialogContent ask = orion::removal_question({"Kiln", "Reef"}, 0);
+        ui::DialogContent held = ask;
+        held.buttons[1].label = orion::delete_label(orion::kHoldToDelete);
+        for (const ui::Theme &theme : ui::themes())
+        {
+            const std::string where =
+                std::string(language != nullptr ? language->code : "en") + ", " + theme.name;
+            ui::Dialog dialog;
+            orion::style_questions(&dialog.style);
+            dialog.style.theme = theme;
+            ui::Canvas target = canvas();
+            dialog.draw(target); // closed: it has seen the fonts, as it has in ORION
+            dialog.open(ask, feedback_);
+            list_.clear();
+            dialog.draw(target);
+            EXPECT_TRUE(drew(ask.buttons[0].label)) << where;
+            EXPECT_TRUE(drew(ask.buttons[1].label)) << where << ": " << ask.buttons[1].label;
+            const gfx::Rect before = dialog.panel_rect(target);
+
+            ui::Dialog row;
+            row.style.theme = theme;
+            row.open(ask, feedback_);
+            const bool stacked = before.h > row.panel_rect(target).h;
+            stacks += stacked ? 1 : 0;
+            rows += stacked ? 0 : 1;
+            // In English the two sit side by side in ORION's own look, and
+            // not in the Pixel theme's wide face.
+            if (language == nullptr && std::string(theme.id) == "orion")
+                EXPECT_FALSE(stacked);
+            if (language == nullptr && std::string(theme.id) == "pixel")
+                EXPECT_TRUE(stacked);
+
+            dialog.set_content(held);
+            list_.clear();
+            dialog.draw(target);
+            EXPECT_TRUE(drew(held.buttons[1].label)) << where << ": " << held.buttons[1].label;
+            EXPECT_FLOAT_EQ(dialog.panel_rect(target).h, before.h) << where;
+        }
+    }
+    // Both happen: neither arrangement is the only one ORION ever shows.
+    EXPECT_GT(rows, 30);
+    EXPECT_GT(stacks, 30);
+}
+
 // The same for one game of many files: all of the warning is shown before
 // the tracks, and the list is what the dialog cuts.
 TEST_F(RemovalShown, ADialogShowsTheWholeWarningBeforeADiscsTracks)
@@ -375,8 +462,26 @@ TEST_F(RemovalShown, ADialogShowsTheWholeWarningBeforeADiscsTracks)
     }
 }
 
+// The dialog the questions are asked in: nine lines of text, and the answers
+// side by side only while both fit.
+TEST(Removal, DressesTheDialogOfItsQuestions)
+{
+    ui::DialogStyle style;
+    ASSERT_EQ(style.body_lines, 6);
+    ASSERT_EQ(style.buttons, ui::DialogButtons::row);
+    orion::style_questions(&style);
+    EXPECT_EQ(style.body_lines, orion::kQuestionLines);
+    EXPECT_EQ(orion::kQuestionLines, 9);
+    EXPECT_EQ(style.buttons, ui::DialogButtons::fit);
+    // Nothing else of it is touched.
+    const ui::DialogStyle plain;
+    EXPECT_FLOAT_EQ(style.width, plain.width);
+    EXPECT_FLOAT_EQ(style.body_size, plain.body_size);
+}
+
 TEST(Removal, TheDeleteButtonCountsUpWhileHeld)
 {
+    EXPECT_EQ(orion::delete_label(orion::kHoldToDelete), "Keep holding… 100%");
     EXPECT_EQ(orion::delete_label(0.0f), "Hold Cross to delete");
     EXPECT_EQ(orion::delete_label(-1.0f), "Hold Cross to delete");
     EXPECT_EQ(orion::delete_label(orion::kHoldToDelete * 0.5f), "Keep holding… 50%");

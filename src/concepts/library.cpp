@@ -718,8 +718,10 @@ class Library final : public app::Concept
         menu_.style.width = 420.0f;  // room for "Remove from home screen…"
         menu_.style.backing = 0.86f; // readable over bright covers
         menu_.style.scrim = 0.25f;
-        // The questions before a removal name what goes, after the warning.
-        dialog_.style.body_lines = orion::kQuestionLines;
+        // The questions before a removal name what goes, after the warning,
+        // and none of the dialog's questions has an answer cut.
+        orion::style_questions(&dialog_.style);
+        dialog_.measure(context_.fonts); // a question may come before the first frame
 
         // Every theme ORION can wear: the app's files, then the player's.
         const std::string &state = context_.library.state_dir;

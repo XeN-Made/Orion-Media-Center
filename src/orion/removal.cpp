@@ -31,7 +31,25 @@ bool name_before(const std::string &a, const std::string &b)
     return a < b;
 }
 
+// The button a delete is held on. It has room for what it says at the end of
+// the hold from the start, so the answers never move under a held Cross.
+ui::DialogButton delete_button()
+{
+    ui::DialogButton button;
+    button.label = delete_label(0.0f);
+    button.kind = ui::ButtonKind::primary;
+    button.destructive = true;
+    button.room_for = delete_label(kHoldToDelete);
+    return button;
+}
+
 } // namespace
+
+void style_questions(ui::DialogStyle *style)
+{
+    style->body_lines = kQuestionLines;
+    style->buttons = ui::DialogButtons::fit;
+}
 
 ui::DialogContent removal_question(Removal kind, const library::Title &title,
                                    const std::vector<std::string> &companions)
@@ -85,8 +103,7 @@ ui::DialogContent removal_question(Removal kind, const library::Title &title,
                    : i18n::trf("Its files are erased for good:\n{0}\nIt leaves the home screen "
                                "too.\nThis cannot be undone.",
                                {title.path});
-        content.buttons = {{i18n::tr("Cancel")},
-                           {delete_label(0.0f), ui::ButtonKind::primary, true}};
+        content.buttons = {{i18n::tr("Cancel")}, delete_button()};
     }
     content.default_button = 0;
     return content;
@@ -132,7 +149,7 @@ ui::DialogContent removal_question(std::vector<std::string> names, int kept)
     }
     if (!listed.empty())
         content.body += "\n" + listed;
-    content.buttons = {{i18n::tr("Cancel")}, {delete_label(0.0f), ui::ButtonKind::primary, true}};
+    content.buttons = {{i18n::tr("Cancel")}, delete_button()};
     content.default_button = 0;
     return content;
 }

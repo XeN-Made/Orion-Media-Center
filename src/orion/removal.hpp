@@ -33,6 +33,12 @@ inline constexpr float kHoldToDelete = 1.5f;
 // default, and in the wide pixel face they take seven. Nine leave the names
 // two lines there, which hold half a dozen.
 inline constexpr int kQuestionLines = 9;
+// Dresses the dialog these questions are asked in: kQuestionLines lines, and
+// its answers side by side only while their labels fit
+// (ui::DialogButtons::fit). "Hold Cross to delete" beside Cancel was cut in
+// German, in Hungarian and in the Pixel theme's wide face; there the two go
+// one under the other, each as wide as the dialog.
+void style_questions(ui::DialogStyle *style);
 
 // The question before one title is removed. companions: the files that go
 // with a game's (library::companion_files): they are named, so the player
