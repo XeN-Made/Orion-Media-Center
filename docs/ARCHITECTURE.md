@@ -104,6 +104,24 @@ accumulated across samples (a tap shorter than a frame still registers),
 directions repeat while held, sticks get a radial dead zone, and a controller
 that disconnects or is taken by the system overlay releases everything.
 
+## The ORION app
+
+ORION ships one design, the library (`src/concepts/library.cpp`). That file
+keeps what only a screen can: its state, its components and its drawing. What
+it decides lives in modules beside it that take plain values and have tests of
+their own, so a rule can be read and checked without starting the screen:
+
+| Module | What it decides |
+| --- | --- |
+| `library/pictures` | Which pictures are loaded, kept and let go; the console and the PC preview share it |
+| `orion/picture_wishes` | Which cells are in view, how a wide picture is cropped into a tile, which titles' pictures are asked of the system |
+| `orion/title_menu` | What the menus of a title and of the ticked titles offer, and what Remove… is offered for |
+| `orion/removal` | The question before a removal, the hold on Delete, the launch helper's request and its answer |
+| `orion/text_entry` | What the keyboard types into: limits, hints, passwords, whole characters |
+
+A new rule goes the same way: a function of plain values in `src/orion/`, a
+test in `tests/unit/`, and a call from the design.
+
 ## Files
 
 ```
@@ -111,6 +129,8 @@ src/
   main.cpp            console entry point and frame loop
   app/                shell, tour, the Concept interface
   concepts/           the designs, one file each, and their registry
+  library/            ORION's titles: the scan, the emulators' games, their pictures
+  orion/              ORION's panels, downloads and copies, and the rules its screen decides by
   ui/                 fonts, glyphs, motion helpers, themes, widgets, pixel font, confetti
   ui/components/      the component library (lists, grids, dialogs, forms, indicators)
   gfx/                draw list, GL batch, fonts, backdrops, renderer, canvas

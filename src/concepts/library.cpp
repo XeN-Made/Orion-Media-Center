@@ -47,6 +47,7 @@
 #include "orion/sizes.hpp"
 #include "orion/setup_panel.hpp"
 #include "orion/storage.hpp"
+#include "orion/text_entry.hpp"
 #include "orion/theme_browser.hpp"
 #include "orion/theme_file.hpp"
 #include "orion/title_menu.hpp"
@@ -127,9 +128,6 @@ constexpr float kGridBottom = 972.0f;
 // Seven columns keep two whole rows in view, so scrolling never leaves a
 // single row alone on the screen.
 constexpr int kColumns = 7;
-constexpr std::size_t kMaxQuery = 40; // bytes
-constexpr std::size_t kMaxName = 24;  // bytes, as orion::LibraryPrefs keeps them
-constexpr std::size_t kMaxPath = 160; // bytes, as orion::valid_art_dir takes them
 // The launch helper shipped in the app folder, and the console's ELF loader.
 constexpr const char *kLauncherPath = "/app0/assets/payloads/orion-launcher.elf";
 constexpr int kLoaderPort = 9021;
@@ -188,32 +186,8 @@ enum class Sort : int
     custom,
 };
 
-// What the on-screen keyboard is typing into.
-enum class Typing : std::uint8_t
-{
-    none,
-    search,
-    new_tab,           // from Settings > Tabs > New tab
-    new_tab_for_title, // from a title's menu: the title moves into it
-    rename_tab,
-    rename_title,        // from a title's menu
-    theme_name,          // from Settings > Save as new theme
-    art_folder,          // from Settings > Box art > Your own folder
-    rom_folder,          // from Settings > Storage > Add a ROM folder
-    grid_key,            // from Settings > Box art > SteamGridDB key
-    art_name,            // from a title's menu: the name SteamGridDB is asked for
-    romm_url,            // from Settings > Emulators > RomM server
-    romm_code,           // from Settings > Emulators > Pair with RomM
-    romm_search,         // from the RomM Games screen: words to look for
-    new_label,           // from Settings > Labels > New label
-    new_label_for_title, // from a title's menu: the title wears it
-    rename_label,        // from a label's page in Settings
-    share_address,       // from Settings > Network drives > Add: its address,
-    share_user,          // then the user (empty: a guest),
-    share_password,      // then the password (shown as stars)
-    console_user,        // from Settings > Network drives > This console: its user name
-    console_password,    // and its password (shown as stars)
-};
+// What the on-screen keyboard is typing into (orion/text_entry.hpp).
+using orion::Typing;
 
 // The tags of the menu items (orion/title_menu.hpp).
 using namespace orion::menu_tags;
@@ -3823,21 +3797,8 @@ class Library final : public app::Concept
             query_ = std::move(text);
         else
             name_ = std::move(text);
-        keys_.style.max_length = static_cast<int>(limit_of(typing));
+        keys_.style.max_length = static_cast<int>(orion::typing_limit(typing));
         keys_.set_length(static_cast<int>(buffer().size()));
-    }
-
-    static std::size_t limit_of(Typing typing)
-    {
-        return typing == Typing::search ? kMaxQuery
-               : typing == Typing::art_folder || typing == Typing::rom_folder ||
-                       typing == Typing::grid_key || typing == Typing::romm_url ||
-                       typing == Typing::romm_code || typing == Typing::share_address ||
-                       typing == Typing::share_user || typing == Typing::share_password ||
-                       typing == Typing::console_user || typing == Typing::console_password
-                   ? kMaxPath
-               : typing == Typing::rename_title || typing == Typing::art_name ? orion::kMaxTitleName
-                                                                              : kMaxName;
     }
 
     std::string &buffer()
@@ -3847,22 +3808,15 @@ class Library final : public app::Concept
 
     void type(std::string_view utf8)
     {
-        const std::size_t limit = limit_of(typing_);
-        if (buffer().size() + utf8.size() > limit)
+        if (!orion::type_text(&buffer(), utf8, orion::typing_limit(typing_)))
             return;
-        buffer() += utf8;
         if (typing_ == Typing::search)
             rebuild();
     }
 
     void erase()
     {
-        // Drop one whole UTF-8 character: continuation bytes, then its lead.
-        std::string &text = buffer();
-        while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xc0) == 0x80)
-            text.pop_back();
-        if (!text.empty())
-            text.pop_back();
+        orion::erase_last(&buffer());
         if (typing_ == Typing::search)
             rebuild();
     }
@@ -11126,36 +11080,8 @@ class Library final : public app::Concept
         const ui::Fonts &fonts = context_.fonts;
         const bool search = typing_ == Typing::search || typing_ == Typing::none;
         // A password shows as stars, a character each.
-        std::string text = search ? query_ : name_;
-        if (typing_ == Typing::share_password || typing_ == Typing::console_password)
-        {
-            const auto count =
-                std::count_if(text.begin(), text.end(), [](char c)
-                              { return (static_cast<unsigned char>(c) & 0xc0) != 0x80; });
-            text.assign(static_cast<std::size_t>(count), '*');
-        }
-        const std::string placeholder =
-            search                            ? tr("Search titles or IDs")
-            : typing_ == Typing::rename_tab   ? tr("Rename the tab")
-            : typing_ == Typing::rename_title ? tr("A new name; empty gives it its own back")
-            : typing_ == Typing::theme_name   ? tr("Name the new theme")
-            : typing_ == Typing::art_folder   ? tr("A folder under /data or /mnt")
-            : typing_ == Typing::rom_folder   ? tr("A folder of games, like /mnt/usb0/roms")
-            : typing_ == Typing::grid_key     ? tr("Your SteamGridDB API key; empty removes it")
-            : typing_ == Typing::art_name     ? tr("The name to look for on SteamGridDB")
-            : typing_ == Typing::romm_url  ? tr("Its address with the port, like 192.168.1.20:8080")
-            : typing_ == Typing::romm_code ? tr("The pairing code RomM shows")
-            : typing_ == Typing::romm_search  ? tr("A game's name, or part of it")
-            : typing_ == Typing::rename_label ? tr("The label's text; empty gives it ORION's back")
-            : typing_ == Typing::share_address
-                ? tr("The share's address, like \\\\192.168.1.20\\games\\roms")
-            : typing_ == Typing::share_user       ? tr("Its user name; empty signs in as a guest")
-            : typing_ == Typing::share_password   ? tr("Its password")
-            : typing_ == Typing::console_user     ? tr("The user name Windows will ask for")
-            : typing_ == Typing::console_password ? tr("A password Windows will ask for")
-            : typing_ == Typing::new_label || typing_ == Typing::new_label_for_title
-                ? tr("Name the new label")
-                : tr("Name the new tab");
+        const std::string text = orion::typing_shown(typing_, search ? query_ : name_);
+        const std::string placeholder = orion::typing_hint(typing_);
         const bool empty = text.empty();
         ui::text(list, fonts.regular, empty ? placeholder.c_str() : text.c_str(), field.x + 28,
                  field.y + 37, 25, empty ? Color::rgb(0xffffff, 0.66f) : Color::rgb(0xffffff));
