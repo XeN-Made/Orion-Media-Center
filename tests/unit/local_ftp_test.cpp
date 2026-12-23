@@ -4,6 +4,8 @@
 
 #include "orion/local_ftp.hpp"
 
+#include "fake_ftp.hpp"
+
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
@@ -135,6 +137,62 @@ TEST(LocalFtp, FetchesAFileAndHearsAMissingOne)
     ftp.close();
     fake.join();
     ::close(server);
+}
+
+// "The server has none" and "no answer" are different things, and only the
+// first may be written down (orion/backdrop_copies.hpp).
+TEST(LocalFtp, TellsNoSuchFileFromNoAnswer)
+{
+    const auto icon = [](const char *id)
+    { return "/user/appmeta/" + std::string(id) + "/icon0.png"; };
+    testing::FakeFtp server;
+    server.files[icon("PPSA90001")] = "PNG";
+    server.files[icon("PPSA90002")] = ""; // empty: of no use
+    server.files[icon("PPSA90003")] = "PNG";
+    server.busy.insert(icon("PPSA90003"));
+    server.files[icon("PPSA90004")] = std::string(64, 'x'); // past the limit asked with
+    server.hang_up_at = icon("PPSA90005");
+    server.start();
+
+    orion::LocalFtp ftp;
+    ASSERT_TRUE(ftp.open(server.port()));
+    std::string bytes;
+    EXPECT_TRUE(ftp.get(icon("PPSA90001"), 32, &bytes));
+    EXPECT_EQ(bytes, "PNG");
+    EXPECT_FALSE(ftp.answered_none());
+    // No such file, an empty one, one too large: answers.
+    EXPECT_FALSE(ftp.get("/user/appmeta/PPSA90001/pic0.png", 32, &bytes));
+    EXPECT_TRUE(ftp.answered_none());
+    EXPECT_FALSE(ftp.get(icon("PPSA90002"), 32, &bytes));
+    EXPECT_TRUE(ftp.answered_none());
+    EXPECT_FALSE(ftp.get(icon("PPSA90004"), 32, &bytes));
+    EXPECT_TRUE(ftp.answered_none());
+    EXPECT_TRUE(bytes.empty());
+    // Busy: no answer, and the connection stands.
+    EXPECT_FALSE(ftp.get(icon("PPSA90003"), 32, &bytes));
+    EXPECT_FALSE(ftp.answered_none());
+    EXPECT_TRUE(ftp.connected());
+    // Folders: listed, and "no such folder" is an answer too.
+    std::vector<orion::FtpEntry> entries;
+    ASSERT_TRUE(ftp.list("/user/appmeta/PPSA90001", &entries));
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries[0].name, "icon0.png");
+    EXPECT_EQ(entries[0].size, 3u);
+    EXPECT_FALSE(ftp.list("/user/appmeta/PPSA90009", &entries));
+    EXPECT_TRUE(ftp.answered_none());
+    // The server goes away mid-question: no answer, and no connection.
+    EXPECT_FALSE(ftp.get(icon("PPSA90005"), 32, &bytes));
+    EXPECT_FALSE(ftp.answered_none());
+    EXPECT_FALSE(ftp.connected());
+    // Nothing more is asked, and nothing more is known.
+    EXPECT_FALSE(ftp.get(icon("PPSA90001"), 32, &bytes));
+    EXPECT_FALSE(ftp.answered_none());
+    EXPECT_FALSE(ftp.list("/user/appmeta/PPSA90001", &entries));
+    EXPECT_FALSE(ftp.answered_none());
+    ftp.close();
+    server.stop();
+    ASSERT_FALSE(server.asked.empty());
+    EXPECT_EQ(server.asked.back(), icon("PPSA90005"));
 }
 
 TEST(LocalFtp, SaysSoWhenNothingListens)

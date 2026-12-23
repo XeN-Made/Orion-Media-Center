@@ -6,6 +6,7 @@
 
 #include <arpa/inet.h>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <netinet/in.h>
@@ -128,16 +129,29 @@ int LocalFtp::reply()
             return code;
         }
         const ssize_t got = ::recv(control_, buffer, sizeof(buffer), 0);
+        if (got < 0 && errno == EINTR)
+            continue;
         if (got <= 0 || pending_.size() > 64 * 1024)
+        {
+            // The server went away, took too long, or sends a reply that
+            // never ends. One arriving now would be read as the answer to
+            // the next question, so the connection ends here.
+            drop();
             return 0;
+        }
         pending_.append(buffer, static_cast<std::size_t>(got));
     }
 }
 
 bool LocalFtp::command(const std::string &line, int expect_class)
 {
-    if (control_ < 0 || !send_all(control_, line + "\r\n"))
+    if (control_ < 0)
         return false;
+    if (!send_all(control_, line + "\r\n"))
+    {
+        drop();
+        return false;
+    }
     return reply() / 100 == expect_class;
 }
 
@@ -181,9 +195,21 @@ bool LocalFtp::get(const std::string &path, std::size_t limit, std::string *byte
 bool LocalFtp::list(const std::string &folder, std::vector<FtpEntry> *entries)
 {
     entries->clear();
+    none_ = false;
+    if (control_ < 0)
+        return false;
+    if (!send_all(control_, "CWD " + folder + "\r\n"))
+    {
+        drop();
+        return false;
+    }
+    if (const int code = reply(); code / 100 != 2)
+    {
+        none_ = code / 100 == 5; // 550: no such folder
+        return false;
+    }
     std::string text;
-    if (control_ < 0 || !send_all(control_, "CWD " + folder + "\r\n") || reply() / 100 != 2 ||
-        !transfer("MLSD", 4u << 20, &text))
+    if (!transfer("MLSD", 4u << 20, &text))
         return false;
     *entries = parse_mlsd(text);
     return true;
@@ -229,8 +255,14 @@ std::vector<FtpEntry> parse_mlsd(std::string_view text)
 bool LocalFtp::transfer(const std::string &line, std::size_t limit, std::string *bytes)
 {
     bytes->clear();
-    if (control_ < 0 || !send_all(control_, "PASV\r\n"))
+    none_ = false;
+    if (control_ < 0)
         return false;
+    if (!send_all(control_, "PASV\r\n"))
+    {
+        drop();
+        return false;
+    }
     const int code = reply();
     const int port = code == 227 ? passive_port(reply_) : 0;
     if (port == 0)
@@ -238,21 +270,34 @@ bool LocalFtp::transfer(const std::string &line, std::size_t limit, std::string 
     const int data = connect_loopback(port);
     if (data < 0)
         return false;
-    if (!send_all(control_, line + "\r\n") || reply() / 100 != 1)
+    if (!send_all(control_, line + "\r\n"))
     {
         ::close(data);
-        return false; // 550: no such file
+        drop();
+        return false;
+    }
+    if (const int started = reply(); started / 100 != 1)
+    {
+        ::close(data);
+        // 550: no such file. A 4xx (busy, try later) is no answer, and
+        // neither is silence.
+        none_ = started / 100 == 5;
+        return false;
     }
     // On the heap: this runs on a worker thread, and a console thread's
     // stack is far smaller than a PC's (64 KB here overflowed it).
     std::vector<char> buffer(64 * 1024);
     bool whole = true;
+    bool over = false;
     for (;;)
     {
         const ssize_t got = ::recv(data, buffer.data(), buffer.size(), 0);
         if (got == 0)
             break;
-        if (got < 0 || bytes->size() + static_cast<std::size_t>(got) > limit)
+        if (got < 0 && errno == EINTR)
+            continue;
+        over = got > 0 && bytes->size() + static_cast<std::size_t>(got) > limit;
+        if (got < 0 || over)
         {
             whole = false;
             break;
@@ -264,18 +309,27 @@ bool LocalFtp::transfer(const std::string &line, std::size_t limit, std::string 
     if (!whole || !done)
         bytes->clear();
     // An empty folder lists nothing and is still a listing.
-    return whole && done && (!bytes->empty() || line == "MLSD");
+    if (whole && done && (!bytes->empty() || line == "MLSD"))
+        return true;
+    // An empty file and one past the limit are answers: asked again, the
+    // server sends the same. A transfer it broke off is not.
+    none_ = control_ >= 0 && (over || (whole && done));
+    return false;
+}
+
+void LocalFtp::drop()
+{
+    if (control_ >= 0)
+        ::close(control_);
+    control_ = -1;
+    pending_.clear();
 }
 
 void LocalFtp::close()
 {
     if (control_ >= 0)
-    {
         send_all(control_, "QUIT\r\n");
-        ::close(control_);
-    }
-    control_ = -1;
-    pending_.clear();
+    drop();
 }
 
 } // namespace hui::orion

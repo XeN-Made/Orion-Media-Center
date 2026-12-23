@@ -38,11 +38,28 @@ class LocalFtp
 
     // Connects to 127.0.0.1:port and logs in. False when nothing answers.
     bool open(int port);
-    // One file, up to limit bytes. False when the server has none.
+    // One file, up to limit bytes. False when the server has none, and when
+    // it gave no answer (answered_none tells which).
     bool get(const std::string &path, std::size_t limit, std::string *bytes);
     // A folder's entries (parse_mlsd). Console FTP servers list only the
     // current folder, so this changes into it first. False when it cannot.
     bool list(const std::string &folder, std::vector<FtpEntry> *entries);
+    // After get() or list() said false: whether that was the server's answer
+    // (no such file or folder, or a file of no use: empty, or past the
+    // limit). Otherwise nothing is known: the server was busy, or the
+    // connection failed. Only an answer is worth remembering; "the system
+    // has no picture of this game", written down after a connection that
+    // dropped, kept games without their pictures.
+    bool answered_none() const
+    {
+        return none_;
+    }
+    // Whether the connection stands. A reply that does not come ends it:
+    // arriving later, it would be read as the answer to another question.
+    bool connected() const
+    {
+        return control_ >= 0;
+    }
     void close();
     // The last reply, for logs.
     const std::string &last_reply() const
@@ -55,10 +72,12 @@ class LocalFtp
     bool transfer(const std::string &line, std::size_t limit, std::string *bytes);
     int reply();
     bool command(const std::string &line, int expect_class);
+    void drop(); // ends the connection with no goodbye: nobody is listening
 
     int control_ = -1;
     std::string pending_; // bytes read past the last reply
     std::string reply_;
+    bool none_ = false; // the last get() or list() was answered "none"
 };
 
 // Parts, exposed for tests.

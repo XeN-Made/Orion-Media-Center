@@ -948,9 +948,12 @@ class Library final : public app::Concept
             // A copy made before is in the run too: it is fetched again when
             // the system's picture changed (orion/backdrop_copies.hpp).
             const bool copied = ::stat((folder + "/" + title.id + ".png").c_str(), &info) == 0;
+            // "The system has none" holds for a while only, as it does for
+            // the backgrounds: held for good, a game marked so in a bad
+            // moment never got its picture.
             if (title.is_rom() ||
                 (!copied && title.icon.find("/icon-cache/") == std::string::npos) ||
-                ::stat((folder + "/" + title.id + ".none").c_str(), &info) == 0)
+                orion::still_none(folder + "/" + title.id + ".none"))
                 continue;
             ids.push_back(title.id);
         }
@@ -958,33 +961,58 @@ class Library final : public app::Concept
             icons_waiting_ = std::move(ids); // after the backgrounds: one FTP run at a time
     }
 
-    // False while a run is going.
-    bool start_icon_copies(std::vector<std::string> ids)
+    // False while a run is going. anew: the player asked for these
+    // (Download HD picture), so a copy made before is fetched again.
+    bool start_icon_copies(std::vector<std::string> ids, bool anew = false)
     {
         if (icon_copies_.running() || backdrop_copies_.running() ||
             !orion::make_directories(icon_folder()))
             return false;
         icon_ids_ = ids;
-        return icon_copies_.start(std::move(ids), icon_folder(), ftp_port(), {"/icon0.png"});
+        return icon_copies_.start(std::move(ids), icon_folder(), ftp_port(), {"/icon0.png"}, ".png",
+                                  anew);
     }
 
-    // Starts the waiting run when the FTP server is free; reports what a run
-    // copied, so the covers show it at once. Only that: every launch goes
-    // over the copies made before, and loading them all again took covers
-    // away that were already right.
-    void poll_icon_copies()
+    // Reports what a run copied, so the covers show it at once, then starts
+    // the waiting run when the FTP server is free. In that order: the next
+    // run takes the place of the last one's result. And only what was
+    // copied: every launch goes over the copies made before, and loading
+    // them all again took covers away that were already right.
+    void poll_icon_copies(app::Feedback &feedback)
     {
+        if (icon_copies_.running())
+            return;
+        if (!icon_ids_.empty())
+            report_icon_copies(feedback);
         if (!icons_waiting_.empty() && start_icon_copies(icons_waiting_))
             icons_waiting_.clear();
-        if (icon_ids_.empty() || icon_copies_.running())
-            return;
-        for (const std::string &id : library::icons_to_reload(
-                 context_.library, icon_ids_, icon_copies_.result().copied_ids, icon_folder()))
+    }
+
+    void report_icon_copies(app::Feedback &feedback)
+    {
+        const orion::BackdropCopies::Result done = icon_copies_.result();
+        for (const std::string &id :
+             library::icons_to_reload(context_.library, icon_ids_, done.copied_ids, icon_folder()))
         {
             if (id != preview_id_) // its tile is trying covers on (poll_preview)
                 context_.new_icons.emplace_back(id, icon_folder() + "/" + id + ".png");
         }
         icon_ids_.clear();
+        // A picture the player asked for (Download HD picture): they hear
+        // how it went. A run that brought nothing used to end in silence.
+        if (icon_manual_.empty())
+            return;
+        const Title *title = find_title(icon_manual_);
+        const std::string name = title != nullptr ? title->name : icon_manual_;
+        icon_manual_.clear();
+        if (done.copied > 0)
+            show_note(true, trf("Copied the home screen's picture of {0}", {name}));
+        else if (!done.server || done.unanswered > 0)
+            show_note(false, trf("The FTP server on port {0} did not answer: is one running?",
+                                 {std::to_string(ftp_port())}));
+        else
+            show_note(false, trf("The home screen has no picture of {0}", {name}));
+        feedback.play(done.copied > 0 ? audio::Cue::saved : audio::Cue::error);
     }
 
     // Titles with no home-screen picture in their own folder: the launch
@@ -998,24 +1026,8 @@ class Library final : public app::Concept
 
     // Titles with no home-screen picture in their own folder get the
     // system's, fetched through the console's FTP server (orion/backdrop_copies.hpp).
-    // Each title is asked about once (<ID>.png or <ID>.none).
-    // "The system has none" is not for ever: a game just installed gets its
-    // pictures a while later (a console showed two games marked so, their
-    // pic0.png there the next day). An answer this old is asked again.
-    static constexpr std::time_t kNoneFor = 12 * 60 * 60;
-
-    // Whether <file>.none says "none" still: there, and younger than kNoneFor.
-    static bool still_none(const std::string &file)
-    {
-        struct stat info = {};
-        if (::stat(file.c_str(), &info) != 0)
-            return false;
-        if (std::time(nullptr) - info.st_mtime < kNoneFor)
-            return true;
-        std::remove(file.c_str());
-        return false;
-    }
-
+    // Each title is asked about once (<ID>.png or <ID>.none), and one the
+    // system had none for again after a while (orion::still_none).
     void request_backdrops()
     {
         if (context_.library.state_dir.empty() || backdrop_copies_.running())
@@ -1033,7 +1045,7 @@ class Library final : public app::Concept
                 (exists(title.path + "/sce_sys/pic0.png") ||
                  exists(title.path + "/sce_sys/pic1.png")))
                 continue;
-            if (still_none(folder + "/" + title.id + ".none"))
+            if (orion::still_none(folder + "/" + title.id + ".none"))
                 continue;
             ids.push_back(title.id);
         }
@@ -1126,7 +1138,7 @@ class Library final : public app::Concept
         update_title_music(dt);
         follow_backdrop(dt);
         poll_art(feedback);
-        poll_icon_copies();
+        poll_icon_copies(feedback);
         follow_install(feedback);
         follow_share_check(feedback);
         follow_finder(feedback);
@@ -1664,7 +1676,7 @@ class Library final : public app::Concept
                     continue;
                 struct stat info = {};
                 if (::stat((folder + "/" + title.id + ".tga").c_str(), &info) == 0 ||
-                    still_none(folder + "/" + title.id + ".none"))
+                    orion::still_none(folder + "/" + title.id + ".none"))
                     continue;
                 for (const std::string &file : {title.path + "/sce_sys/pic0.png",
                                                 backdrop_folder() + "/" + title.id + ".png"})
@@ -5225,7 +5237,7 @@ class Library final : public app::Concept
                 path = folder + "/" + title.id + ".at9";
             else if (exists(title.path + "/sce_sys/snd0.at9"))
                 path = title.path + "/sce_sys/snd0.at9";
-            else if (!still_none(folder + "/" + title.id + ".none"))
+            else if (!orion::still_none(folder + "/" + title.id + ".none"))
             {
                 // Asked of the system once; the answer comes on a later frame.
                 if (sys::on_console() && !sound_copies_.running() &&
@@ -6833,15 +6845,16 @@ class Library final : public app::Concept
             }
             else
             {
-                const std::string folder = icon_folder();
-                std::remove((folder + "/" + title->id + ".png").c_str());
-                std::remove((folder + "/" + title->id + ".none").c_str());
-                if (!start_icon_copies({title->id}))
+                // The copy it shows stays until another arrives: deleted
+                // first, a run that brought nothing (no FTP server, a busy
+                // one, a run already going) cost the game its HD picture.
+                if (!start_icon_copies({title->id}, true))
                 {
                     show_note(false, tr("Pictures are being copied; try again in a moment"));
                     feedback.play(audio::Cue::error);
                     return;
                 }
+                icon_manual_ = title->id; // its run is reported (poll_icon_copies)
                 show_note(true, trf("Copying the home screen's picture of {0}…", {title->name}));
             }
             feedback.play(audio::Cue::select);
@@ -11565,6 +11578,7 @@ class Library final : public app::Concept
     orion::BackdropCopies icon_copies_;      // the home screen's icon0.png (request_icons)
     std::vector<std::string> icons_waiting_; // to copy once the FTP server is free
     std::vector<std::string> icon_ids_;      // what the running copy is for
+    std::string icon_manual_;                // the title the player asked a copy for
     std::string backdrop_candidate_;         // what the focused game shows (backdrop_of)
     std::string backdrop_drawn_;             // what is drawn now; it changes once faded out
     float backdrop_dwell_ = 0.0f;            // seconds the focus has rested on it

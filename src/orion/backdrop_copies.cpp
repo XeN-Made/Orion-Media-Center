@@ -29,8 +29,20 @@ BackdropCopies::~BackdropCopies()
     wait();
 }
 
+bool still_none(const std::string &file, std::time_t now)
+{
+    struct stat info = {};
+    if (::stat(file.c_str(), &info) != 0)
+        return false;
+    const std::time_t age = now - info.st_mtime;
+    if (age > -kNoneFor && age < kNoneFor)
+        return true;
+    std::remove(file.c_str());
+    return false;
+}
+
 bool BackdropCopies::start(std::vector<std::string> ids, std::string folder, int port,
-                           std::vector<std::string> pictures, std::string extension)
+                           std::vector<std::string> pictures, std::string extension, bool anew)
 {
     if (running_.load())
         return false;
@@ -42,8 +54,9 @@ bool BackdropCopies::start(std::vector<std::string> ids, std::string folder, int
     running_ = true;
     worker_ = std::thread(
         [this, ids = std::move(ids), folder = std::move(folder), port,
-         pictures = std::move(pictures), extension = std::move(extension)]() mutable {
-            run(std::move(ids), std::move(folder), port, std::move(pictures), std::move(extension));
+         pictures = std::move(pictures), extension = std::move(extension), anew]() mutable {
+            run(std::move(ids), std::move(folder), port, std::move(pictures), std::move(extension),
+                anew);
         });
     return true;
 }
@@ -61,22 +74,24 @@ void BackdropCopies::wait()
 }
 
 void BackdropCopies::run(std::vector<std::string> ids, std::string folder, int port,
-                         std::vector<std::string> pictures, std::string extension)
+                         std::vector<std::string> pictures, std::string extension, bool anew)
 {
     Result result;
     LocalFtp ftp;
     result.server = ftp.open(port) && make_directories(folder);
-    for (const std::string &id : ids)
+    std::size_t asked = 0;
+    // Until the server goes away: of the titles after that nothing is known,
+    // and nothing is written about them.
+    for (; asked < ids.size() && result.server && ftp.connected(); ++asked)
     {
-        if (!result.server)
-            break;
+        const std::string &id = ids[asked];
         std::string bytes;
         bool got = false;
         // A copy made before is fetched again only when the system's picture
         // is another size now: a tool like Art Swap replaced it.
         const std::string copy = folder + "/" + id + extension;
         struct stat info = {};
-        if (::stat(copy.c_str(), &info) == 0)
+        if (!anew && ::stat(copy.c_str(), &info) == 0)
         {
             std::vector<FtpEntry> entries;
             if (!ftp.list("/user/appmeta/" + id, &entries))
@@ -93,19 +108,32 @@ void BackdropCopies::run(std::vector<std::string> ids, std::string folder, int p
             if (now == 0 || now == static_cast<std::uint64_t>(info.st_size))
                 continue;
         }
+        // "None" is what the server says of every picture asked for. One it
+        // gave no answer about, or one ORION could not keep, may be there
+        // the next time.
+        bool none = true;
         for (const std::string &name : pictures)
         {
-            if (!got && ftp.get("/user/appmeta/" + id + name, kMaxPicture, &bytes))
-                got = save::write_atomic(copy, bytes).empty();
+            if (got)
+                break;
+            if (ftp.get("/user/appmeta/" + id + name, kMaxPicture, &bytes))
+                none = got = save::write_atomic(copy, bytes).empty();
+            else
+                none = none && ftp.answered_none();
         }
         if (got)
         {
             ++result.copied;
             result.copied_ids.push_back(id);
+            // An older "the system has none" holds no longer.
+            std::remove((folder + "/" + id + ".none").c_str());
         }
+        else if (!none)
+            ++result.unanswered;
         else if (save::write_atomic(folder + "/" + id + ".none", "").empty())
             ++result.none;
     }
+    result.unanswered += static_cast<int>(ids.size() - asked);
     ftp.close();
     // The run ended: the next start may fetch again (see request_backdrops).
     std::remove((folder + "/.fetching").c_str());

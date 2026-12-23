@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -17,8 +18,10 @@ namespace hui::orion
 // console's copy in /user/appmeta/<ID>/pic0.png (or pic1.png), fetched from
 // the FTP server on the loopback (orion/local_ftp.hpp) on a thread of its own
 // and kept as <folder>/<ID>.png. A title the system has none for gets an
-// empty <ID>.none, so it is not asked about again. Without an FTP server
-// nothing is written, and the next start tries again.
+// empty <ID>.none, so it is not asked about again for a while (still_none).
+// Only the server's own "no such file" is written down so: without an FTP
+// server, and for every title a server that went away or was busy gave no
+// answer about, nothing is written and the next start tries again.
 //
 //   BackdropCopies copies;
 //   copies.start({"PPSA08560", "PPSA17905"}, "/data/orion/backdrops", 2121);
@@ -30,6 +33,7 @@ class BackdropCopies
         int copied = 0;
         std::vector<std::string> copied_ids; // the titles those were for
         int none = 0;
+        int unanswered = 0;  // titles nothing is known about: asked again next time
         bool server = false; // an FTP server answered
         bool finished = false;
     };
@@ -41,10 +45,12 @@ class BackdropCopies
 
     // False while a run is going. pictures: the files of /user/appmeta/<ID>
     // to try, in order ("/icon0.png" for the sharper icons, "/snd0.at9" for
-    // a title's music), kept as <ID><extension>.
+    // a title's music), kept as <ID><extension>. anew: the player asked
+    // for these, so a copy made before is fetched again whatever its size;
+    // it stays as it is until another arrives.
     bool start(std::vector<std::string> ids, std::string folder, int port,
                std::vector<std::string> pictures = {"/pic0.png", "/pic1.png"},
-               std::string extension = ".png");
+               std::string extension = ".png", bool anew = false);
     bool running() const
     {
         return running_.load();
@@ -55,12 +61,22 @@ class BackdropCopies
 
   private:
     void run(std::vector<std::string> ids, std::string folder, int port,
-             std::vector<std::string> pictures, std::string extension);
+             std::vector<std::string> pictures, std::string extension, bool anew);
 
     std::thread worker_;
     std::atomic<bool> running_{false};
     mutable std::mutex mutex_;
     Result result_;
 };
+
+// "The system has none" is not for ever: a game just installed gets its
+// pictures a while later (a console showed two games marked so, their
+// pic0.png there the next day). An answer this old is asked again.
+inline constexpr std::time_t kNoneFor = 12 * 60 * 60;
+// Whether <file> (a title's <ID>.none) says "none" still: there, and written
+// less than kNoneFor before `now`. One that is older is removed, and so is
+// one dated further than that ahead: written while the console's clock was
+// wrong, it would hold for as long as the clock was off.
+bool still_none(const std::string &file, std::time_t now = std::time(nullptr));
 
 } // namespace hui::orion
