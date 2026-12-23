@@ -246,7 +246,8 @@ the pattern (send input, assert on the cues requested). A test can also read
 what the screen says: `said(design)` in `tests/unit/concept_fixture.hpp` draws
 the design and returns every text it drew, a label cut to fit with its dots,
 and `says(design, "Delete 2 titles?")` looks for one (a draw list keeps its
-texts once `keep_text(true)` asked it to).
+texts once `keep_text(true)` asked it to). `placed(design)` gives each text
+with where it was put, which tells the rows of a menu or a form apart.
 
 ## 7. Sample content
 

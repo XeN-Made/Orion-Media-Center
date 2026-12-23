@@ -161,6 +161,40 @@ TEST(DrawList, KeepsItsTextOnlyWhenAsked)
     EXPECT_EQ(list.kept_text().size(), 1u);
 }
 
+// With each text it keeps where it was put: the x it was aligned to and its
+// baseline, as drawn, so a test can tell the texts of one row from the next.
+TEST(DrawList, KeepsWhereItsTextWasPut)
+{
+    const hui::gfx::Font font = hui::testing::load_font("inter-regular");
+    DrawList list;
+    list.text(font, 1, "nobody asked", 40.0f, 80.0f, 20.0f, Color{});
+    EXPECT_TRUE(list.kept_text_at().empty());
+
+    list.keep_text(true);
+    list.text(font, 1, "Launch", 40.0f, 120.0f, 20.0f, Color{});
+    // Beside it, set against the row's right edge: the same baseline.
+    list.text(font, 1, "Square", 400.0f, 120.0f, 16.0f, Color{}, hui::gfx::Align::right);
+    // Twice the size about the corner, then 10 right and 5 down.
+    list.push_transform(2.0f, 0.0f, 0.0f, 10.0f, 5.0f);
+    list.text(font, 1, "Details", 40.0f, 160.0f, 20.0f, Color{});
+    list.pop_transform();
+    ASSERT_EQ(list.kept_text().size(), 3u);
+    ASSERT_EQ(list.kept_text_at().size(), 3u);
+    EXPECT_FLOAT_EQ(list.kept_text_at()[0].x, 40.0f);
+    EXPECT_FLOAT_EQ(list.kept_text_at()[0].y, 120.0f);
+    EXPECT_FLOAT_EQ(list.kept_text_at()[1].x, 400.0f);
+    EXPECT_FLOAT_EQ(list.kept_text_at()[1].y, 120.0f);
+    EXPECT_FLOAT_EQ(list.kept_text_at()[2].x, 90.0f);
+    EXPECT_FLOAT_EQ(list.kept_text_at()[2].y, 325.0f);
+
+    list.clear();
+    EXPECT_TRUE(list.kept_text_at().empty());
+    list.text(font, 1, "the next frame", 12.0f, 34.0f, 20.0f, Color{});
+    ASSERT_EQ(list.kept_text_at().size(), 1u);
+    EXPECT_FLOAT_EQ(list.kept_text_at()[0].x, 12.0f);
+    EXPECT_FLOAT_EQ(list.kept_text_at()[0].y, 34.0f);
+}
+
 TEST(Viewport, LetterboxesToAspect)
 {
     const auto exact = hui::gfx::fit_viewport(3840, 2160);

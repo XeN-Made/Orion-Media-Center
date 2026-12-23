@@ -238,6 +238,14 @@ class DrawList
     {
         return kept_text_;
     }
+    // Where each of those was put, in the same order: the x it was aligned
+    // to and its baseline, as drawn (the transform of the moment applied).
+    // The texts of one row of a menu or a form lie on one line, which tells
+    // a row's label from what is written beside it.
+    const std::vector<Point> &kept_text_at() const
+    {
+        return kept_text_at_;
+    }
 
   private:
     struct Transform
@@ -271,6 +279,7 @@ class DrawList
     std::vector<std::uint32_t> index_scratch_;
     bool keep_text_ = false;
     std::vector<std::string> kept_text_;
+    std::vector<Point> kept_text_at_;
 };
 
 // The whole texture, for images uploaded top row first.

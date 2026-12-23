@@ -53,6 +53,7 @@ void DrawList::clear()
     transform_ = Transform{};
     opacity_ = 1.0f;
     kept_text_.clear();
+    kept_text_at_.clear();
 }
 
 Instance &DrawList::append(std::uint32_t texture)
@@ -292,7 +293,10 @@ float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_v
                      float baseline, float size, Color color, Align align, float tracking)
 {
     if (keep_text_)
+    {
         kept_text_.emplace_back(text);
+        kept_text_at_.push_back({apply_x(x), apply_y(baseline)});
+    }
     glyph_scratch_.clear();
     const float width = font.layout(text, x, baseline, size, align, glyph_scratch_, tracking);
     // A font handle names a slot the shader samples by itself: such glyphs

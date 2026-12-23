@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -91,6 +92,31 @@ class ConceptFixture : public ::testing::Test
         design.draw(frame_);
         std::vector<std::string> all = frame_.scene.kept_text();
         all.insert(all.end(), frame_.overlay.kept_text().begin(), frame_.overlay.kept_text().end());
+        return all;
+    }
+    // The same with where each was put on screen: the x it was aligned to
+    // and its baseline. The texts of one row of a menu or a form lie on one
+    // line (a smaller one a pixel or two higher), which tells a row's label
+    // from what is written beside it.
+    struct Placed
+    {
+        std::string text;
+        float x = 0.0f;
+        float y = 0.0f;
+    };
+    std::vector<Placed> placed(const app::Concept &design)
+    {
+        frame_.scene.keep_text(true);
+        frame_.overlay.keep_text(true);
+        frame_.reset();
+        design.draw(frame_);
+        std::vector<Placed> all;
+        for (const gfx::DrawList *list : {&frame_.scene, &frame_.overlay})
+        {
+            for (std::size_t i = 0; i < list->kept_text().size(); ++i)
+                all.push_back(
+                    {list->kept_text()[i], list->kept_text_at()[i].x, list->kept_text_at()[i].y});
+        }
         return all;
     }
     // One of those texts is exactly this.
