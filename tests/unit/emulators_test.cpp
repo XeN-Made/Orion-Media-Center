@@ -819,6 +819,33 @@ TEST(Emulators, FindsPorpoiseAndPs5sx2AndTheirGames)
     EXPECT_EQ(library::add_emulator_games(library, {}, (root / "art").string()), 2);
     EXPECT_EQ(library::add_emulator_games(library, {}, (root / "art").string()), 2);
     EXPECT_EQ(library.titles.size(), titles.size() + 2u);
+
+    // The search and the hand-over apart (a thread of its own runs the
+    // first) come to the same. The search leaves the library as it is, and
+    // passes over the games the one before it found.
+    library::Library apart;
+    apart.titles = library.titles;
+    library::EmulatorGames found =
+        library::find_emulator_games(apart.titles, {}, (root / "art").string());
+    EXPECT_EQ(found.roms.size(), 2u);
+    EXPECT_EQ(found.emulator.apps.size(), 2u);
+    EXPECT_EQ(apart.titles.size(), titles.size() + 2u);
+    EXPECT_TRUE(apart.emulator.apps.empty());
+    EXPECT_EQ(library::take_emulator_games(apart, std::move(found)), 2);
+    ASSERT_EQ(apart.titles.size(), library.titles.size());
+    for (std::size_t i = 0; i < apart.titles.size(); ++i)
+    {
+        EXPECT_EQ(apart.titles[i].id, library.titles[i].id);
+        EXPECT_EQ(apart.titles[i].rom, library.titles[i].rom);
+        EXPECT_EQ(apart.titles[i].launcher, library.titles[i].launcher);
+    }
+    ASSERT_EQ(apart.emulator.apps.size(), 2u);
+    EXPECT_EQ(apart.emulator.apps[0].games, library.emulator.apps[0].games);
+    EXPECT_EQ(apart.emulator.apps[1].games, library.emulator.apps[1].games);
+    // Nothing found takes the games of the search before out again.
+    EXPECT_EQ(library::take_emulator_games(apart, library::EmulatorGames()), 0);
+    EXPECT_EQ(apart.titles.size(), titles.size());
+    EXPECT_TRUE(apart.emulator.apps.empty());
     fs::remove_all(root);
 }
 

@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2918,39 +2919,46 @@ int add_remote_games(Emulator &emulator, const std::vector<RemoteGame> &games,
     return place_games(emulator, found, roms);
 }
 
-int add_emulator_games(Library &library, const std::vector<GameFolder> &folders,
-                       const std::string &art_dir, bool every_version,
-                       const std::function<void(const char *)> &step,
-                       const std::vector<RemoteGame> &remote, bool remote_missing_only)
+EmulatorGames find_emulator_games(const std::vector<Title> &titles,
+                                  const std::vector<GameFolder> &folders,
+                                  const std::string &art_dir, bool every_version,
+                                  const std::function<void(const char *)> &step,
+                                  const std::vector<RemoteGame> &remote, bool remote_missing_only)
 {
     const auto at = [&step](const char *stage)
     {
         if (step)
             step(stage);
     };
-    std::erase_if(library.titles, [](const Title &title) { return title.is_rom(); });
-    std::vector<Title> roms;
-    library.emulator = scan_emulators(library.titles, folders, &roms);
+    // The emulators are looked for among what is installed: the games an
+    // earlier search found are not that.
+    std::vector<Title> installed;
+    std::copy_if(titles.begin(), titles.end(), std::back_inserter(installed),
+                 [](const Title &title) { return !title.is_rom(); });
+    EmulatorGames games;
+    Emulator &emulator = games.emulator;
+    std::vector<Title> &roms = games.roms;
+    emulator = scan_emulators(installed, folders, &roms);
     if (!remote.empty())
     {
-        const int added = add_remote_games(library.emulator, remote, &roms, remote_missing_only);
-        for (EmulatorApp &app : library.emulator.apps)
+        const int added = add_remote_games(emulator, remote, &roms, remote_missing_only);
+        for (EmulatorApp &app : emulator.apps)
         {
             if (app.key == "retroarch")
                 app.games += added; // they play in RetroArch
         }
-        sort_systems(library.emulator);
+        sort_systems(emulator);
     }
     at("emulator games found");
-    if (const EmulatorApp *retroarch = library.emulator.app("retroarch");
+    if (const EmulatorApp *retroarch = emulator.app("retroarch");
         !every_version && retroarch != nullptr && keep_best_versions(roms, retroarch->title_id) > 0)
     {
         // The tabs' and the emulators' counts follow what is left.
-        for (System &system : library.emulator.systems)
+        for (System &system : emulator.systems)
             system.games = static_cast<int>(
                 std::count_if(roms.begin(), roms.end(), [&](const Title &rom)
                               { return shelf_system(rom.system) == system.name; }));
-        for (EmulatorApp &app : library.emulator.apps)
+        for (EmulatorApp &app : emulator.apps)
             app.games =
                 static_cast<int>(std::count_if(roms.begin(), roms.end(), [&](const Title &rom)
                                                { return rom.launcher == app.title_id; }));
@@ -2960,7 +2968,7 @@ int add_emulator_games(Library &library, const std::vector<GameFolder> &folders,
     attach_emulator_covers(roms, "/data/PCSX2", "/data/porpoise",
                            art_dir.empty() ? std::string() : art_dir + "/disc-ids.tsv");
     at("emulator covers");
-    const EmulatorApp *retroarch = library.emulator.app("retroarch");
+    const EmulatorApp *retroarch = emulator.app("retroarch");
     attach_rom_art(roms, retroarch != nullptr ? retroarch->root : std::string(), art_dir);
     // A server game with no emulator art: a cover kept from its server.
     if (!remote.empty())
@@ -2979,10 +2987,27 @@ int add_emulator_games(Library &library, const std::vector<GameFolder> &folders,
         }
     }
     at("box art found");
-    const int count = static_cast<int>(roms.size());
-    for (Title &rom : roms)
+    return games;
+}
+
+int take_emulator_games(Library &library, EmulatorGames found)
+{
+    std::erase_if(library.titles, [](const Title &title) { return title.is_rom(); });
+    library.emulator = std::move(found.emulator);
+    const int count = static_cast<int>(found.roms.size());
+    for (Title &rom : found.roms)
         library.titles.push_back(std::move(rom));
     return count;
+}
+
+int add_emulator_games(Library &library, const std::vector<GameFolder> &folders,
+                       const std::string &art_dir, bool every_version,
+                       const std::function<void(const char *)> &step,
+                       const std::vector<RemoteGame> &remote, bool remote_missing_only)
+{
+    return take_emulator_games(library,
+                               find_emulator_games(library.titles, folders, art_dir, every_version,
+                                                   step, remote, remote_missing_only));
 }
 
 int add_downloaded_games(Library &library, const std::vector<RemoteGame> &games,

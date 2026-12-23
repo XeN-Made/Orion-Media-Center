@@ -103,12 +103,6 @@ Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<Game
 int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_dir,
                            const std::string &porpoise_dir, const std::string &cache_file = "");
 
-// The library's emulators and their games, (re)made: games found by an
-// earlier scan leave library.titles, scan_emulators runs over the rest, box
-// art is attached (attach_rom_art, art_dir) and the games are appended.
-// Returns how many there are. Unless every_version, a game RetroArch plays
-// shows once (keep_best_versions). step, when given, hears each stage as it
-// begins (the start-up's breadcrumbs).
 // A game kept on a server (orion/romm.hpp), listed with the others before
 // it is on the console: its system's folder name on the server ("gba"),
 // where its file goes once downloaded, and where it comes from.
@@ -126,6 +120,34 @@ struct RemoteGame
     bool filtered = false;
 };
 
+// What a search for the emulators and their games found, not yet part of a
+// library: find_emulator_games makes it, take_emulator_games puts it in.
+struct EmulatorGames
+{
+    Emulator emulator;
+    std::vector<Title> roms;
+};
+
+// The search, which is everything slow: scan_emulators runs over titles
+// (games an earlier search found among them are passed over), and box art
+// is attached (attach_rom_art, art_dir). Unless every_version, a game
+// RetroArch plays shows once (keep_best_versions). step, when given, hears
+// each stage as it begins (the start-up's breadcrumbs). It reads the drives
+// and changes nothing but what it returns: a thread of its own may run it
+// over a copy of a library's titles while the library is in use
+// (library/rescan.hpp).
+EmulatorGames find_emulator_games(const std::vector<Title> &titles,
+                                  const std::vector<GameFolder> &folders,
+                                  const std::string &art_dir, bool every_version = false,
+                                  const std::function<void(const char *)> &step = {},
+                                  const std::vector<RemoteGame> &remote = {},
+                                  bool remote_missing_only = true);
+// What was found into a library, which is quick: the games an earlier search
+// found leave library.titles, these join, and the emulators become these.
+// Returns how many games there are.
+int take_emulator_games(Library &library, EmulatorGames found);
+// The two in a row, for a library nothing else uses meanwhile (start-up, the
+// PC preview): the library's emulators and their games, (re)made.
 int add_emulator_games(Library &library, const std::vector<GameFolder> &folders,
                        const std::string &art_dir, bool every_version = false,
                        const std::function<void(const char *)> &step = {},
