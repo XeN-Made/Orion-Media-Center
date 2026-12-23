@@ -5747,6 +5747,25 @@ class Library final : public app::Concept
         {
             content.icon = ui::StatusKind::danger;
             content.title = trf("Delete {0}?", {title->name});
+            // A disc kept as a sheet and its tracks goes whole (the sheet
+            // alone is a few hundred bytes): the tracks are named with it,
+            // so the player sees all that is erased. They come last in the
+            // dialog, after the warning: it shows six lines, and what does
+            // not fit is cut at the end, which must be the list's.
+            std::string files = title->path;
+            int tracks = 0;
+            if (kind == kItemRemoveRom && title->source != library::Source::payload)
+            {
+                for (const std::string &file : library::companion_files(title->path))
+                {
+                    if (++tracks > 5)
+                    {
+                        files += "\n…";
+                        break;
+                    }
+                    files += "\n" + file.substr(file.rfind('/') + 1);
+                }
+            }
             content.body =
                 title->source == library::Source::installed
                     ? tr("The console uninstalls it, as Delete on its home screen does. Its "
@@ -5754,6 +5773,9 @@ class Library final : public app::Concept
                 : kind == kItemRemoveRom && title->source == library::Source::payload
                     ? trf("The ELF file is erased for good:\n{0}\nThis cannot be undone.",
                           {title->path})
+                : kind == kItemRemoveRom && tracks > 0
+                    ? trf("Its game files are erased for good.\nThis cannot be undone.\n{0}",
+                          {files})
                 : kind == kItemRemoveRom
                     ? trf("Its game file is erased for good:\n{0}\nThis cannot be undone.",
                           {title->path})
@@ -5841,13 +5863,13 @@ class Library final : public app::Concept
             return;
         if (remove_kind_ == kItemRemoveRom)
         {
-            // A game's file: ORION erases it itself, then looks again.
-            struct stat info = {};
-            if (::stat(title->path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) ||
-                std::remove(title->path.c_str()) != 0)
+            // A game's file, and a disc's tracks with its sheet: ORION
+            // erases them itself, then looks again.
+            const library::Erased gone = library::erase_game(title->path);
+            if (!gone.failed.empty())
             {
-                show_note(false,
-                          trf("Could not delete {0} ({1})", {title->path, std::strerror(errno)}));
+                show_note(false, trf("Could not delete {0} ({1})",
+                                     {gone.failed, save::error_text(gone.error)}));
                 feedback.play(audio::Cue::error);
                 return;
             }
@@ -6135,7 +6157,8 @@ class Library final : public app::Concept
 
     void remove_selected(app::Feedback &feedback)
     {
-        int erased = 0;
+        int erased = 0;  // files, a disc's tracks among them
+        int removed = 0; // titles
         int failed = 0;
         std::vector<std::string> uninstall;
         for (const std::string &id : selected_)
@@ -6148,19 +6171,19 @@ class Library final : public app::Concept
                 uninstall.push_back(title->id);
                 continue;
             }
-            struct stat info = {};
-            if (::stat(title->path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) ||
-                std::remove(title->path.c_str()) != 0)
+            const library::Erased gone = library::erase_game(title->path);
+            erased += gone.files;
+            if (!gone.failed.empty())
             {
                 ++failed;
                 continue;
             }
             removed_ids_.insert(title->id);
-            ++erased;
+            ++removed;
         }
         selecting_ = false;
         selected_.clear();
-        if (erased > 0)
+        if (removed > 0)
             tabs_changed();
         // The system takes one uninstall at a time: the rest wait their turn
         // (follow_uninstall starts the next).

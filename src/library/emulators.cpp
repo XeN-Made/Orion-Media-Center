@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <unordered_map>
@@ -2303,6 +2304,191 @@ std::string read_ps1_serial(const std::string &file)
     const std::string text = ext == "pbp" ? read_at(in, 0, 4096) : ps1_system_cnf(in);
     std::fclose(in);
     return ps1_serial_in(text);
+}
+
+namespace
+{
+
+constexpr std::size_t kSheetLimit = 64u << 10; // a sheet is a few lines of text
+
+bool is_sheet(const std::string &ext)
+{
+    return ext == "cue" || ext == "gdi" || ext == "ccd" || ext == "mds";
+}
+
+// The next word of a line, from *at on: in quotes ("Quiet Bay (Track 1).bin")
+// or bare. Empty at the line's end.
+std::string next_word(std::string_view line, std::size_t *at)
+{
+    while (*at < line.size() && (line[*at] == ' ' || line[*at] == '\t'))
+        ++*at;
+    if (*at >= line.size())
+        return "";
+    if (line[*at] == '"')
+    {
+        const std::size_t open = *at + 1;
+        const std::size_t close = line.find('"', open);
+        *at = close == std::string_view::npos ? line.size() : close + 1;
+        return close == std::string_view::npos ? std::string()
+                                               : std::string(line.substr(open, close - open));
+    }
+    const std::size_t start = *at;
+    while (*at < line.size() && line[*at] != ' ' && line[*at] != '\t')
+        ++*at;
+    return std::string(line.substr(start, *at - start));
+}
+
+// A file as a sheet names it, as a name in the sheet's folder. A path on the
+// PC the sheet was made on ("C:\dumps\track 1.bin") gives its name, as the
+// emulators read it; any other name with folders is a file somewhere else,
+// and that is not the sheet's to take along: empty.
+std::string name_in_folder(std::string name)
+{
+    const bool pc = (name.size() > 2 && name[1] == ':' &&
+                     std::isalpha(static_cast<unsigned char>(name[0])) != 0) ||
+                    name.rfind("\\\\", 0) == 0;
+    const std::size_t slash = name.find_last_of("/\\");
+    if (slash != std::string::npos)
+    {
+        if (!pc)
+            return "";
+        name.erase(0, slash + 1);
+    }
+    return name == "." || name == ".." ? std::string() : name;
+}
+
+// The files a sheet names: a .cue's FILE lines (FILE "Quiet Bay.bin" BINARY),
+// a .gdi's tracks (1 0 4 2352 track01.bin 0: the fifth word).
+std::vector<std::string> sheet_files(std::string_view text, bool gdi)
+{
+    if (text.rfind("\xEF\xBB\xBF", 0) == 0)
+        text.remove_prefix(3); // the mark a Windows editor saves a sheet with
+    std::vector<std::string> names;
+    while (!text.empty())
+    {
+        const std::size_t end = text.find('\n');
+        std::string_view line = text.substr(0, end);
+        text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+        if (!line.empty() && line.back() == '\r')
+            line.remove_suffix(1);
+        std::size_t at = 0;
+        std::string name;
+        if (gdi)
+        {
+            for (int word = 0; word < 5; ++word)
+                name = next_word(line, &at);
+        }
+        else if (lower(next_word(line, &at)) == "file")
+            name = next_word(line, &at);
+        name = name_in_folder(std::move(name));
+        if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end())
+            names.push_back(std::move(name));
+    }
+    return names;
+}
+
+// The files the sheet `name` in `folder` (ending in a slash, or empty) takes
+// along, as it names them: what a .cue or a .gdi lists, and for a .ccd or an
+// .mds the images that go by its own name.
+std::vector<std::string> sheet_claims(const std::string &folder, const std::string &name)
+{
+    const std::string ext = extension_of(name);
+    if (ext == "cue" || ext == "gdi")
+    {
+        std::string text;
+        return save::read_file(folder + name, &text, kSheetLimit) ? sheet_files(text, ext == "gdi")
+                                                                  : std::vector<std::string>();
+    }
+    const std::string stem = name.substr(0, name.size() - 3); // "Quiet Bay."
+    if (ext == "ccd")
+        return {stem + "img", stem + "sub"};
+    return {stem + "mdf"};
+}
+
+} // namespace
+
+std::vector<std::string> companion_files(const std::string &file)
+{
+    const std::size_t slash = file.rfind('/');
+    const std::string folder =
+        slash == std::string::npos ? std::string() : file.substr(0, slash + 1);
+    const std::string own = file.substr(folder.size());
+    if (!is_sheet(extension_of(own)))
+        return {};
+    // The folder's files by their names in lower case: a sheet made on
+    // Windows may spell a name in another case than the file has, and some
+    // drives do not tell case apart at all.
+    const std::vector<save::DirectoryEntry> entries =
+        save::list_directory(folder.empty() ? "." : folder);
+    std::unordered_map<std::string, std::vector<std::string>> here;
+    for (const save::DirectoryEntry &entry : entries)
+    {
+        if (!entry.directory)
+            here[lower(entry.name)].push_back(entry.name);
+    }
+    std::vector<std::pair<std::string, std::string>> mine; // as the sheet names it, in lower case
+    for (std::string &name : sheet_claims(folder, own))
+    {
+        std::string key = lower(name);
+        if (key != lower(own) && here.count(key) != 0 &&
+            std::none_of(mine.begin(), mine.end(),
+                         [&](const auto &other) { return other.second == key; }))
+            mine.emplace_back(std::move(name), std::move(key));
+    }
+    // What another sheet here names too stays: it is that game's as well (a
+    // disc dumped with both a .ccd and a .cue has one image for the two).
+    for (const save::DirectoryEntry &entry : entries)
+    {
+        if (mine.empty())
+            break;
+        if (entry.directory || entry.name == own || !is_sheet(extension_of(entry.name)))
+            continue;
+        for (const std::string &shared : sheet_claims(folder, entry.name))
+            std::erase_if(mine,
+                          [key = lower(shared)](const auto &name) { return name.second == key; });
+    }
+    std::vector<std::string> files;
+    for (const auto &[name, key] : mine)
+    {
+        // The file spelled as the sheet spells it, else the only one that
+        // differs in case alone; of two such, the sheet's cannot be told.
+        const std::vector<std::string> &alike = here[key];
+        const bool exact = std::find(alike.begin(), alike.end(), name) != alike.end();
+        if (!exact && alike.size() != 1)
+            continue;
+        const std::string path = folder + (exact ? name : alike.front());
+        struct stat info = {};
+        // A link is left alone: what it points at is somewhere else.
+        if (::lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode))
+            files.push_back(path);
+    }
+    return files;
+}
+
+Erased erase_game(const std::string &file)
+{
+    Erased result;
+    std::vector<std::string> files = companion_files(file);
+    files.push_back(file); // last: while it is there the game can be removed again
+    for (const std::string &path : files)
+    {
+        struct stat info = {};
+        int error = 0;
+        if (::stat(path.c_str(), &info) != 0)
+            error = errno;
+        else if (!S_ISREG(info.st_mode))
+            error = S_ISDIR(info.st_mode) ? EISDIR : EINVAL;
+        else if (std::remove(path.c_str()) != 0)
+            error = errno;
+        if (error != 0)
+        {
+            result.failed = path;
+            result.error = error;
+            break;
+        }
+        ++result.files;
+    }
+    return result;
 }
 
 std::string read_handheld_code(const std::string &file)

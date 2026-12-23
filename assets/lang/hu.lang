@@ -94,6 +94,7 @@ author = ORION
 "Its files are erased for good:\n{0}\nIt leaves the home screen too.\nThis cannot be undone." = "A fájljai végleg törlődnek:\n{0}\nA kezdőképernyőről is eltűnik.\nEz nem vonható vissza."
 "Its files stay where they are:\n{0}\nORION moves it to the Hidden tab." = "A fájljai a helyükön maradnak:\n{0}\nAz ORION a Rejtett lapra teszi."
 "Its game file is erased for good:\n{0}\nThis cannot be undone." = "A játékfájlja végleg törlődik:\n{0}\nEz nem vonható vissza."
+"Its game files are erased for good.\nThis cannot be undone.\n{0}" = "A játékfájljai végleg törlődnek.\nEz nem vonható vissza.\n{0}"
 "its path is longer than RetroArch reads" = "az útvonala hosszabb, mint amit a RetroArch beolvas"
 "its path is too long" = "az útvonala túl hosszú"
 "Keep holding to close ORION" = "Tartsd lenyomva az ORION bezárásához"

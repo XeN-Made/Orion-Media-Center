@@ -78,6 +78,7 @@ author = ORION
 "Its files are erased for good:\n{0}\nIt leaves the home screen too.\nThis cannot be undone." = "Os arquivos são apagados de vez:\n{0}\nEle também sai da tela inicial.\nIsso não pode ser desfeito."
 "Its files stay where they are:\n{0}\nORION moves it to the Hidden tab." = "Os arquivos ficam onde estão:\n{0}\nO ORION o move para a aba Ocultos."
 "Its game file is erased for good:\n{0}\nThis cannot be undone." = "O arquivo do jogo é apagado de vez:\n{0}\nIsso não pode ser desfeito."
+"Its game files are erased for good.\nThis cannot be undone.\n{0}" = "Os arquivos do jogo são apagados de vez.\nIsso não pode ser desfeito.\n{0}"
 "its path is longer than RetroArch reads" = "o caminho é mais longo do que o RetroArch lê"
 "its path is too long" = "o caminho é longo demais"
 "Keep holding to close ORION" = "Continue segurando para fechar o ORION"

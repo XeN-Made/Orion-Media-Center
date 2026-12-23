@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -1658,6 +1659,133 @@ TEST(Emulators, ListsPs5EcamsGamesWithItsCovers)
     EXPECT_EQ(players[0].rom, bay.string());
     ASSERT_EQ(library::players_for(emulator, roms[0]).size(), 1u);
     EXPECT_EQ(library::players_for(emulator, roms[0])[0].key, "ecam");
+    fs::remove_all(root);
+}
+
+// A disc kept as a sheet and its tracks is one game. Remove erased the
+// sheet, a few hundred bytes, and left the tracks, the whole disc, on the
+// drive with nothing listing them.
+TEST(Emulators, ADiscsTracksGoWithItsSheet)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "hui-disc-tracks";
+    fs::remove_all(root);
+    fs::create_directories(root / "elsewhere");
+    const auto companions = [&](const char *sheet)
+    {
+        std::vector<std::string> names;
+        for (const std::string &file : library::companion_files((root / sheet).string()))
+        {
+            EXPECT_EQ(fs::path(file).parent_path(), root) << file;
+            names.push_back(fs::path(file).filename().string());
+        }
+        std::sort(names.begin(), names.end());
+        return names;
+    };
+    const auto track = [&](const char *name) { write_file(root / name, "track"); };
+
+    // A sheet as a Windows tool saves it: its mark first, names in quotes
+    // and bare, one with that PC's folders.
+    write_file(root / "Quiet Bay.cue",
+               std::string("\xEF\xBB\xBF") +
+                   "FILE \"Quiet Bay (Track 1).bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n"
+                   "    INDEX 01 00:00:00\r\n"
+                   "file \"C:\\dumps\\Quiet Bay (Track 2).bin\" BINARY\r\n  TRACK 02 AUDIO\r\n"
+                   "FILE bare.bin BINARY\r\n  TRACK 03 AUDIO\r\n"
+                   "FILE \"Quiet Bay (Track 1).bin\" BINARY\r\n" // named twice
+                   "FILE \"missing.bin\" BINARY\r\n"
+                   "FILE \"../elsewhere/far.bin\" BINARY\r\n" // another folder's
+                   "FILE \"elsewhere\" BINARY\r\n"            // a folder
+                   "FILE \"linked.bin\" BINARY\r\n"           // a link
+                   "FILE \"Quiet Bay.cue\" BINARY\r\n"        // itself
+                   "FILE \"shared.bin\" BINARY\r\n"
+                   "REM FILE \"remark.bin\" BINARY\r\n");
+    track("Quiet Bay (Track 1).bin");
+    track("Quiet Bay (Track 2).bin");
+    track("bare.bin");
+    track("far.bin"); // here too, but the sheet means the one elsewhere
+    track("elsewhere/far.bin");
+    track("elsewhere/target.bin");
+    fs::create_symlink(root / "elsewhere" / "target.bin", root / "linked.bin");
+    track("shared.bin");
+    track("remark.bin");
+    track("Unrelated.bin");
+    track("BARE.BIN"); // differs in case alone: the sheet spells the other one
+    // Another game's sheet names one of the tracks too.
+    write_file(root / "Other Game.cue", "FILE \"SHARED.BIN\" BINARY\n  TRACK 01 AUDIO\n");
+    EXPECT_EQ(companions("Quiet Bay.cue"),
+              (std::vector<std::string>{"Quiet Bay (Track 1).bin", "Quiet Bay (Track 2).bin",
+                                        "bare.bin"}));
+
+    // A Dreamcast disc: the track count, then a track a line.
+    write_file(root / "Glass Run.gdi", "3\n1 0 4 2352 track01.bin 0\n2 756 0 2352 track02.raw 0\n"
+                                       "3 45000 4 2352 \"track 03.bin\" 0\n");
+    track("track01.bin");
+    track("track02.raw");
+    track("track 03.bin");
+    EXPECT_EQ(companions("Glass Run.gdi"),
+              (std::vector<std::string>{"track 03.bin", "track01.bin", "track02.raw"}));
+
+    // Images that go by the sheet's name, whatever case their ending is in.
+    write_file(root / "Night Drive.ccd", "[CloneCD]\n");
+    track("Night Drive.IMG");
+    track("Night Drive.sub");
+    track("Night Drive 2.img"); // another disc's
+    write_file(root / "Paper Kite.MDS", "MEDIA DESCRIPTOR");
+    track("Paper Kite.mdf");
+    EXPECT_EQ(companions("Night Drive.ccd"),
+              (std::vector<std::string>{"Night Drive.IMG", "Night Drive.sub"}));
+    EXPECT_EQ(companions("Paper Kite.MDS"), (std::vector<std::string>{"Paper Kite.mdf"}));
+    // A disc dumped with two sheets has one image for both: it stays while
+    // either sheet is there, and goes with the last.
+    write_file(root / "Night Drive.cue", "FILE \"Night Drive.img\" BINARY\n");
+    EXPECT_EQ(companions("Night Drive.ccd"), (std::vector<std::string>{"Night Drive.sub"}));
+    EXPECT_TRUE(companions("Night Drive.cue").empty());
+
+    // Two files that differ in case alone, and a sheet that spells neither:
+    // which one it means cannot be told, so neither goes.
+    write_file(root / "Twin.cue", "FILE \"TWIN.BIN\" BINARY\n");
+    track("Twin.bin");
+    track("twin.bin");
+    EXPECT_TRUE(companions("Twin.cue").empty());
+
+    // Anything else is one file.
+    track("Plain.iso");
+    EXPECT_TRUE(companions("Plain.iso").empty());
+    EXPECT_TRUE(companions("Unrelated.bin").empty());
+    EXPECT_TRUE(companions("No Such.cue").empty());
+
+    // Remove: the tracks, then the sheet; nothing else.
+    library::Erased gone = library::erase_game((root / "Quiet Bay.cue").string());
+    EXPECT_TRUE(gone.failed.empty()) << gone.failed;
+    EXPECT_EQ(gone.files, 4);
+    for (const char *name :
+         {"Quiet Bay.cue", "Quiet Bay (Track 1).bin", "Quiet Bay (Track 2).bin", "bare.bin"})
+        EXPECT_FALSE(fs::exists(root / name)) << name;
+    for (const char *name :
+         {"far.bin", "elsewhere/far.bin", "elsewhere/target.bin", "linked.bin", "shared.bin",
+          "remark.bin", "Unrelated.bin", "Other Game.cue", "BARE.BIN"})
+        EXPECT_TRUE(fs::exists(root / name)) << name;
+    gone = library::erase_game((root / "Night Drive.ccd").string());
+    EXPECT_EQ(gone.files, 2); // its .sub; the image is the .cue's too
+    EXPECT_TRUE(fs::exists(root / "Night Drive.IMG"));
+    gone = library::erase_game((root / "Night Drive.cue").string());
+    EXPECT_EQ(gone.files, 2);
+    EXPECT_FALSE(fs::exists(root / "Night Drive.IMG"));
+    EXPECT_TRUE(fs::exists(root / "Night Drive 2.img"));
+    gone = library::erase_game((root / "Plain.iso").string());
+    EXPECT_EQ(gone.files, 1);
+    EXPECT_TRUE(gone.failed.empty());
+
+    // What cannot be erased is named, with the reason.
+    gone = library::erase_game((root / "No Such.iso").string());
+    EXPECT_EQ(gone.files, 0);
+    EXPECT_EQ(gone.failed, (root / "No Such.iso").string());
+    EXPECT_EQ(gone.error, ENOENT);
+    gone = library::erase_game((root / "elsewhere").string());
+    EXPECT_EQ(gone.failed, (root / "elsewhere").string());
+    EXPECT_EQ(gone.error, EISDIR);
+    EXPECT_TRUE(fs::exists(root / "elsewhere" / "far.bin"));
     fs::remove_all(root);
 }
 

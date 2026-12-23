@@ -130,6 +130,7 @@ author = Deutsche ORION-Mitwirkende
 "Its files are erased for good:\n{0}\nIt leaves the home screen too.\nThis cannot be undone." = "Seine Dateien werden endgültig gelöscht:\n{0}\nEs verschwindet auch vom Startbildschirm.\nDas kann nicht rückgängig gemacht werden."
 "Its files stay where they are:\n{0}\nORION moves it to the Hidden tab." = "Seine Dateien bleiben, wo sie sind:\n{0}\nORION verschiebt es in den Tab Versteckt."
 "Its game file is erased for good:\n{0}\nThis cannot be undone." = "Seine Spieldatei wird endgültig gelöscht:\n{0}\nDas kann nicht rückgängig gemacht werden."
+"Its game files are erased for good.\nThis cannot be undone.\n{0}" = "Seine Spieldateien werden endgültig gelöscht.\nDas kann nicht rückgängig gemacht werden.\n{0}"
 "Its game is not here  ·  {0}" = "Sein Spiel ist nicht hier  ·  {0}"
 "its last save state could not be made ready" = "sein letzter Speicherzustand konnte nicht vorbereitet werden"
 "Its password" = "Sein Passwort"

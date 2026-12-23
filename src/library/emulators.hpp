@@ -236,6 +236,24 @@ std::string read_ps1_serial(const std::string &file);
 // in a .pbp's header ("SCUS94163"): four letters, five digits, as
 // "SCUS-94163". Empty when the text has none.
 std::string ps1_serial_in(std::string_view text);
+// The other files of a game whose file is a sheet: a .cue's and a .gdi's
+// tracks (the sheet names them), a .ccd's .img and .sub, an .mds's .mdf. The
+// sheet is a few hundred bytes; these are the disc. Only regular files in
+// the sheet's own folder, by the name the sheet gives: one named with
+// folders is somewhere else (but for a path on the PC the sheet was made
+// on, of which the name is used), and one another sheet in the folder names
+// too is that game's as well. Empty for any other file.
+std::vector<std::string> companion_files(const std::string &file);
+// Erases a game's file, with its companions: those first, so a game that
+// could not be erased whole is still listed and can be removed again. Only
+// regular files.
+struct Erased
+{
+    int files = 0;      // how many are gone
+    std::string failed; // the one that could not be erased; empty when all are
+    int error = 0;      // its errno
+};
+Erased erase_game(const std::string &file);
 // A DS or 3DS game's four-character code ("AQBE"), read from its file: a
 // .nds keeps it in its header, and so does one in a .zip (its first file);
 // a 3DS card image (.3ds, .cci) or program (.cxi) in its product code

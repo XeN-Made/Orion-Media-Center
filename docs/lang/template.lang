@@ -166,6 +166,7 @@ author =
 "Its files are erased for good:\n{0}\nIt leaves the home screen too.\nThis cannot be undone." = ""
 "Its files stay where they are:\n{0}\nORION moves it to the Hidden tab." = ""
 "Its game file is erased for good:\n{0}\nThis cannot be undone." = ""
+"Its game files are erased for good.\nThis cannot be undone.\n{0}" = ""
 "Its game is not here  ·  {0}" = ""
 "its last save state could not be made ready" = ""
 "Its password" = ""

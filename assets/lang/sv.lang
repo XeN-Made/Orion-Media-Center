@@ -95,6 +95,7 @@ author = Svenska ORION-bidragsgivare
 "Its files are erased for good:\n{0}\nIt leaves the home screen too.\nThis cannot be undone." = "Dess filer raderas permanent:\n{0}\nDen försvinner även från startskärmen.\nDetta kan inte ångras."
 "Its files stay where they are:\n{0}\nORION moves it to the Hidden tab." = "Dess filer blir kvar där de är:\n{0}\nORION flyttar den till fliken Dolda."
 "Its game file is erased for good:\n{0}\nThis cannot be undone." = "Dess spelfil raderas permanent:\n{0}\nDetta kan inte ångras."
+"Its game files are erased for good.\nThis cannot be undone.\n{0}" = "Dess spelfiler raderas permanent.\nDetta kan inte ångras.\n{0}"
 "its path is longer than RetroArch reads" = "dess sökväg är längre än vad RetroArch kan läsa"
 "its path is too long" = "dess sökväg är för lång"
 "Keep holding to close ORION" = "Fortsätt hålla ned för att stänga ORION"
