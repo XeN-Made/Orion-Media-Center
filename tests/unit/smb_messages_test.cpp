@@ -1080,6 +1080,157 @@ TEST_F(SmbMessages, ChainsRequestsAboutTheSameFile)
     ASSERT_EQ(replies.size(), 2u);
     EXPECT_EQ(replies[0].status, kNameNotFound);
     EXPECT_EQ(replies[1].status, kOk);
+    // And so is a chain that starts after the one that failed.
+    chain.clear();
+    chain.push_back(client.create_request("nothing.txt", kOpenExisting, kAFile));
+    chain.push_back(client.create_request("notes.txt", kOpenExisting, kAFile));
+    chain.push_back(Client::related(client.read_request(kTheOneBefore, 16, 0)));
+    chain.push_back(Client::related(client.close_request(kTheOneBefore)));
+    replies = client.exchange(std::move(chain));
+    ASSERT_EQ(replies.size(), 4u);
+    EXPECT_EQ(replies[0].status, kNameNotFound);
+    EXPECT_EQ(replies[1].status, kOk);
+    EXPECT_EQ(read_data(replies[2]).size(), 16u);
+    EXPECT_EQ(replies[3].status, kOk);
+    EXPECT_EQ(client.close(handle_of(replies[1])).status, kInvalidHandle);
+}
+
+// A request in the middle of a chain may fail: a read past the end, a
+// listing with no more names. That failure is the request's own. Every
+// failure was once passed on to the rest of the chain, the close with it:
+// the file stayed open, and a client that took the chain for done ran the
+// connection out of handles.
+TEST_F(SmbMessages, ClosesAChainsFileAfterARequestInItFailed)
+{
+    Server server(share_);
+    Client client(server.port());
+    ASSERT_TRUE(ready(client));
+    std::vector<Bytes> chain;
+    chain.push_back(client.create_request("Games\\alpha.txt", kOpenExisting, kAFile));
+    chain.push_back(Client::related(client.read_request(kTheOneBefore, 16, 4096)));
+    chain.push_back(Client::related(client.read_request(kTheOneBefore, 16, 0)));
+    chain.push_back(Client::related(client.close_request(kTheOneBefore)));
+    std::vector<Reply> replies = client.exchange(std::move(chain));
+    ASSERT_EQ(replies.size(), 4u);
+    ASSERT_EQ(replies[0].status, kOk);
+    EXPECT_EQ(replies[1].status, kEndOfFile);
+    // The one after it is answered for itself, about the same file.
+    EXPECT_EQ(replies[2].status, kOk);
+    const Bytes alpha = read_data(replies[2]);
+    EXPECT_EQ(std::string(alpha.begin(), alpha.end()), "alpha");
+    EXPECT_EQ(replies[3].status, kOk);
+    for (const Reply &reply : replies)
+        EXPECT_TRUE(client.signed_right(reply));
+    // Closed: the handle the first answer gave is no longer one.
+    EXPECT_EQ(client.close(handle_of(replies[0])).status, kInvalidHandle);
+
+    // What Explorer's listing of a small folder comes to: all the names in
+    // the first answer, none left for the second.
+    chain.clear();
+    chain.push_back(client.create_request("Games", kOpenExisting, kAFolder));
+    chain.push_back(Client::related(client.query_directory_request(kTheOneBefore, "*")));
+    chain.push_back(Client::related(client.query_directory_request(kTheOneBefore, "*", 12, 0)));
+    chain.push_back(Client::related(client.close_request(kTheOneBefore)));
+    replies = client.exchange(std::move(chain));
+    ASSERT_EQ(replies.size(), 4u);
+    ASSERT_EQ(replies[0].status, kOk);
+    EXPECT_EQ(entries_of(replies[1], 12).size(), 4u);
+    EXPECT_EQ(replies[2].status, kNoMoreFiles);
+    EXPECT_EQ(replies[3].status, kOk);
+    EXPECT_EQ(client.close(handle_of(replies[0])).status, kInvalidHandle);
+
+    // A connection has room for 512 open files: as many chains and more
+    // leave it all of them.
+    for (int round = 0; round < 520; ++round)
+    {
+        chain.clear();
+        chain.push_back(client.create_request("notes.txt", kOpenExisting, kAFile));
+        chain.push_back(Client::related(client.read_request(kTheOneBefore, 16, 1 << 20)));
+        chain.push_back(Client::related(client.close_request(kTheOneBefore)));
+        replies = client.exchange(std::move(chain));
+        ASSERT_EQ(replies.size(), 3u) << round;
+        ASSERT_EQ(replies[0].status, kOk) << round;
+        ASSERT_EQ(replies[1].status, kEndOfFile) << round;
+        ASSERT_EQ(replies[2].status, kOk) << round;
+    }
+}
+
+// "The file of the one before" is what the request before worked on, whether
+// a create in the chain made it or the request named it; a chain that names
+// none has none. It was once the last file any create on the connection had
+// made: a chain about a file it named worked on another, and a close with no
+// file of its chain's closed one from a chain long done.
+TEST_F(SmbMessages, AChainsFileIsItsOwn)
+{
+    Server server(share_);
+    Client client(server.port());
+    ASSERT_TRUE(ready(client));
+    const Bytes notes = client.open("notes.txt", false);
+    const Bytes alpha = client.open("Games\\alpha.txt", false); // the last one made
+    ASSERT_EQ(notes.size(), 16u);
+    ASSERT_EQ(alpha.size(), 16u);
+    const auto text = [](const Reply &reply)
+    {
+        const Bytes data = read_data(reply);
+        return std::string(data.begin(), data.end());
+    };
+
+    // Named by the first, meant by the second.
+    std::vector<Bytes> chain;
+    chain.push_back(client.read_request(notes, 8, 0));
+    chain.push_back(Client::related(client.read_request(kTheOneBefore, 8, 8)));
+    std::vector<Reply> replies = client.exchange(std::move(chain));
+    ASSERT_EQ(replies.size(), 2u);
+    EXPECT_EQ(text(replies[0]), notes_.substr(0, 8));
+    EXPECT_EQ(text(replies[1]), notes_.substr(8, 8));
+    // A chain does not reach from one message into the next: a request that
+    // says it follows one, with none before it, has no file.
+    EXPECT_EQ(client.send(Client::related(client.close_request(kTheOneBefore))).status,
+              kInvalidHandle);
+    EXPECT_EQ(client.read(notes, 16, 0).size(), 16u);
+
+    // Nor from one chain into the next in the same message. The second here
+    // has no file: none to close, and none is closed.
+    Bytes nothing(4, 0);
+    put(nothing, 0, 4, 2);
+    chain.clear();
+    chain.push_back(client.read_request(alpha, 5, 0));
+    chain.push_back(client.request(kEcho, nothing));
+    chain.push_back(Client::related(client.close_request(kTheOneBefore)));
+    replies = client.exchange(std::move(chain));
+    ASSERT_EQ(replies.size(), 3u);
+    EXPECT_EQ(text(replies[0]), "alpha");
+    EXPECT_EQ(replies[1].status, kOk);
+    EXPECT_EQ(replies[2].status, kInvalidHandle);
+    EXPECT_EQ(client.read(alpha, 16, 0).size(), 5u);
+    EXPECT_EQ(client.read(notes, 16, 0).size(), 16u);
+
+    // A handle that is none gives the chain no file either.
+    Bytes stale = alpha;
+    put(stale, 8, 400, 8);
+    chain.clear();
+    chain.push_back(client.read_request(stale, 8, 0));
+    chain.push_back(Client::related(client.close_request(kTheOneBefore)));
+    replies = client.exchange(std::move(chain));
+    ASSERT_EQ(replies.size(), 2u);
+    EXPECT_EQ(replies[0].status, kInvalidHandle);
+    EXPECT_EQ(replies[1].status, kInvalidHandle);
+    EXPECT_EQ(client.read(alpha, 16, 0).size(), 5u);
+
+    // A file that was closed is no longer the chain's, and a failed request
+    // about a file leaves it the chain's: the close after it closes it.
+    chain.clear();
+    chain.push_back(client.close_request(alpha));
+    chain.push_back(Client::related(client.read_request(kTheOneBefore, 8, 0)));
+    chain.push_back(client.read_request(notes, 8, 1 << 20));
+    chain.push_back(Client::related(client.close_request(kTheOneBefore)));
+    replies = client.exchange(std::move(chain));
+    ASSERT_EQ(replies.size(), 4u);
+    EXPECT_EQ(replies[0].status, kOk);
+    EXPECT_EQ(replies[1].status, kInvalidHandle);
+    EXPECT_EQ(replies[2].status, kEndOfFile);
+    EXPECT_EQ(replies[3].status, kOk);
+    EXPECT_EQ(client.close(notes).status, kInvalidHandle);
 }
 
 } // namespace

@@ -60,8 +60,8 @@ def close(tree, file, flags=1, header_flags=0):
     return hdr(6, tree, header_flags) + struct.pack("<HHI", 24, flags, 0) + file
 
 
-def read(tree, file, length, offset=0):
-    return (hdr(8, tree) + struct.pack("<HBBIQ", 49, 0, 0, length, offset) + file
+def read(tree, file, length, offset=0, header_flags=0):
+    return (hdr(8, tree, header_flags) + struct.pack("<HBBIQ", 49, 0, 0, length, offset) + file
             + struct.pack("<IIIHHB", 0, 0, 0, 0, 0, 0))
 
 
@@ -197,6 +197,11 @@ def seeds():
             compound(create(T, "Games", 1, 1), query_directory(T, ANY, 37, "*", 0, 65536, 4),
                      close(T, ANY, 1, 4)),
             compound(create(T, "missing.txt"), close(T, ANY, 1, 4)),
+            compound(create(T, "notes.txt"), read(T, ANY, 16, 1 << 20, 4), read(T, ANY, 16, 0, 4),
+                     close(T, ANY, 1, 4)),
+            create(T, "notes.txt"),
+            compound(read(T, fid(1), 8), read(T, ANY, 8, 8, 4), simple(13), close(T, ANY, 1, 4)),
+            close(T, ANY, 1, 4),
             compound(simple(13), simple(12), simple(13))),
         "read-only": conversation(
             3, tree_connect("\\\\PS5\\usb0"), create(T, "notes.txt"), write(T, fid(1), b"x"),

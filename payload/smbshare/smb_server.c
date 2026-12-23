@@ -589,7 +589,7 @@ typedef struct
     size_t mech_types_size;
     tree_t trees[MAX_TREES];
     handle_t *handles;
-    uint64_t last_file; // the handle a related compound refers to
+    uint64_t last_file; // "the file of the one before" in a chain, UINT64_MAX with none
     uint64_t last_session;
     uint32_t last_tree;
     uint8_t *in;
@@ -605,7 +605,12 @@ static handle_t *find_handle(conn_t *c, const uint8_t *file_id, int related)
     if (id == 0 || id > MAX_HANDLES)
         return NULL;
     handle_t *h = &c->handles[id - 1];
-    return h->used ? h : NULL;
+    if (!h->used)
+        return NULL;
+    // What a request works on is the file of the one before for the next in
+    // its chain, whether a create made it or the request named it.
+    c->last_file = id;
+    return h;
 }
 
 static void free_listing(handle_t *h)
@@ -2395,6 +2400,7 @@ static int handle_message(conn_t *c, const uint8_t *message, size_t size)
     int count = 0;
     size_t position = 0;
     uint32_t chain_status = ST_OK;
+    c->last_file = UINT64_MAX; // no chain reaches from one message into the next
     for (;;)
     {
         if (position + 64 > size || memcmp(message + position, "\xfeSMB", 4) != 0)
@@ -2423,6 +2429,14 @@ static int handle_message(conn_t *c, const uint8_t *message, size_t size)
                 break;
             position += next;
             continue;
+        }
+        if (!r.related)
+        {
+            // A request of its own starts a chain: nothing has failed in it,
+            // and it has no file yet. (The file once stayed from the chain
+            // before, and a chain with none of its own worked on that one.)
+            chain_status = ST_OK;
+            c->last_file = UINT64_MAX;
         }
         if (count == 64)
             return 0;
@@ -2560,11 +2574,13 @@ static int handle_message(conn_t *c, const uint8_t *message, size_t size)
         wr64(h + 40, session);
         if (status == ST_OK && command == CMD_SESSION_SETUP)
             sign_these[count - 1] = 1;
+        // Only a create that failed fails the rest of its chain, with its
+        // own status: there is no file for them to work on. Any other
+        // failure is that request's alone, as Samba has it. Every failure
+        // was once passed on, the close at the end of the chain with it: the
+        // file stayed open, and a client that took the chain for done ran
+        // the connection out of its MAX_HANDLES.
         if (command == CMD_CREATE && status != ST_OK)
-            c->last_file = UINT64_MAX;
-        if (!r.related)
-            chain_status = ST_OK;
-        if (status != ST_OK && status != ST_BUFFER_OVERFLOW)
             chain_status = status;
         c->last_session = session;
         c->last_tree = tree;
