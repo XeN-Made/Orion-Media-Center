@@ -29,10 +29,24 @@ namespace hui::testing
 class FakeFtp
 {
   public:
+    // How SIZE is answered.
+    enum class Sizes
+    {
+        right,    // "213 <bytes>", and "550" for a file that is not there
+        unknown,  // "502": a server that has no SIZE
+        hangs_up, // the connection ends; the next one is served again
+        wrong,    // a byte more than the file has
+        all_none, // "550" for every file
+        all_zero, // "213 0" for every file
+    };
     std::map<std::string, std::string> files; // path, bytes
     std::set<std::string> busy;               // files answered "450": try later
+    std::set<std::string> size_busy;          // files SIZE answers "450" for
     std::string hang_up_at;                   // asked for this file, the server goes away
-    std::vector<std::string> asked;           // the files asked for, in order
+    Sizes sizes = Sizes::right;
+    bool list_sizes = true;            // listings carry size= facts
+    std::vector<std::string> asked;    // the files asked for, in order
+    std::vector<std::string> commands; // every line received, in order
 
     FakeFtp() = default;
     FakeFtp(const FakeFtp &) = delete;
@@ -111,7 +125,10 @@ class FakeFtp
                 continue;
             const std::string name = path.substr(folder.size() + 1);
             if (name.find('/') == std::string::npos)
-                text += "type=file;size=" + std::to_string(bytes.size()) + "; " + name + "\r\n";
+                text +=
+                    "type=file;" +
+                    (list_sizes ? "size=" + std::to_string(bytes.size()) + ";" : std::string()) +
+                    " " + name + "\r\n";
         }
         return text;
     }
@@ -144,7 +161,27 @@ class FakeFtp
             const std::size_t space = line.find(' ');
             const std::string verb = line.substr(0, space);
             const std::string rest = space == std::string::npos ? "" : line.substr(space + 1);
-            if (verb == "USER")
+            commands.push_back(line);
+            if (verb == "SIZE")
+            {
+                const auto file = files.find(rest);
+                if (sizes == Sizes::hangs_up)
+                    break; // this connection ends; the server stays
+                if (size_busy.count(rest) != 0)
+                    say(control, "450 busy\r\n");
+                else if (sizes == Sizes::unknown)
+                    say(control, "502 not here\r\n");
+                else if (sizes == Sizes::all_zero)
+                    say(control, "213 0\r\n");
+                else if (sizes == Sizes::all_none || file == files.end())
+                    say(control, "550 no such file\r\n");
+                else
+                    say(control,
+                        "213 " +
+                            std::to_string(file->second.size() + (sizes == Sizes::wrong ? 1 : 0)) +
+                            "\r\n");
+            }
+            else if (verb == "USER")
                 say(control, "331 password\r\n");
             else if (verb == "PASS")
                 say(control, "230-welcome\r\n230 in\r\n");

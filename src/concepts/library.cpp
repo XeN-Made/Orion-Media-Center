@@ -969,6 +969,7 @@ class Library final : public app::Concept
             !orion::make_directories(icon_folder()))
             return false;
         icon_ids_ = ids;
+        sys::art_trace(("HD picture copies: asking about " + std::to_string(ids.size())).c_str());
         return icon_copies_.start(std::move(ids), icon_folder(), ftp_port(), {"/icon0.png"}, ".png",
                                   anew);
     }
@@ -980,6 +981,11 @@ class Library final : public app::Concept
     // them all again took covers away that were already right.
     void poll_icon_copies(app::Feedback &feedback)
     {
+        if (backdrops_traced_ && !backdrop_copies_.running())
+        {
+            backdrops_traced_ = false;
+            trace_copies("background copies", backdrop_copies_.result());
+        }
         if (icon_copies_.running())
             return;
         if (!icon_ids_.empty())
@@ -988,9 +994,23 @@ class Library final : public app::Concept
             icons_waiting_.clear();
     }
 
+    // A run's numbers, in art-trace.txt: what a start spends on the copies
+    // made before is read there (one SIZE question each where the FTP server
+    // answers it rightly, a listing each where it does not).
+    static void trace_copies(const char *what, const orion::BackdropCopies::Result &done)
+    {
+        const std::string note =
+            std::string(what) + ": " + std::to_string(done.copied) + " copied, " +
+            std::to_string(done.none) + " none, " + std::to_string(done.unanswered) +
+            " unanswered; copies compared by size " + std::to_string(done.sized) + ", by listing " +
+            std::to_string(done.listed) + (done.server ? "" : "; no FTP server answered");
+        sys::art_trace(note.c_str());
+    }
+
     void report_icon_copies(app::Feedback &feedback)
     {
         const orion::BackdropCopies::Result done = icon_copies_.result();
+        trace_copies("HD picture copies", done);
         for (const std::string &id :
              library::icons_to_reload(context_.library, icon_ids_, done.copied_ids, icon_folder()))
         {
@@ -1070,7 +1090,11 @@ class Library final : public app::Concept
         }
         if (!ids.empty() && orion::make_directories(folder) &&
             save::write_atomic(marker, "").empty())
-            backdrop_copies_.start(std::move(ids), folder, ftp_port());
+        {
+            sys::art_trace(
+                ("background copies: asking about " + std::to_string(ids.size())).c_str());
+            backdrops_traced_ = backdrop_copies_.start(std::move(ids), folder, ftp_port());
+        }
     }
 
     const app::ConceptInfo &info() const override
@@ -11573,6 +11597,7 @@ class Library final : public app::Concept
     bool space_asked_ = false;   // the helper was asked once since ORION opened
     std::string art_folder_was_; // where box art was before the folder last changed
     orion::BackdropCopies backdrop_copies_;
+    bool backdrops_traced_ = false;          // a run whose numbers are yet to be written down
     orion::RegisteredTitles registered_;     // the system's titles beyond the homebrew folders
     bool scan_asked_ = false;                // the next generation is a scan someone asked for
     orion::BackdropCopies icon_copies_;      // the home screen's icon0.png (request_icons)

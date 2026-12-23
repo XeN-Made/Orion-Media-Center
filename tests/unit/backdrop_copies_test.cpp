@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <ctime>
 #include <filesystem>
 #include <string>
@@ -63,8 +64,268 @@ class BackdropCopiesTest : public ::testing::Test
         return copies.result();
     }
 
+    // How often the server was asked with this verb ("SIZE", "MLSD", "RETR").
+    static int count(const testing::FakeFtp &server, const std::string &verb)
+    {
+        int times = 0;
+        for (const std::string &command : server.commands)
+            times += command.rfind(verb + " ", 0) == 0 || command == verb ? 1 : 0;
+        return times;
+    }
+    // Six titles with copies made before, as large as the server's pictures
+    // but for the fourth's, which is another size there now.
+    std::vector<std::string> six_copied(testing::FakeFtp &server)
+    {
+        std::vector<std::string> ids;
+        for (int i = 1; i <= 6; ++i)
+        {
+            const std::string id = "PPSA9000" + std::to_string(i);
+            ids.push_back(id);
+            server.files[icon(id)] = i == 4 ? "CHANGED-PICTURE" : "PNG-" + std::to_string(i);
+            EXPECT_TRUE(save::write_atomic(folder_ + "/" + id + ".png", "OLD-" + std::to_string(i))
+                            .empty());
+        }
+        return ids;
+    }
+    // What must hold however the sizes were asked for: the changed picture
+    // is fetched again, and no other.
+    void expect_only_the_changed_one(const orion::BackdropCopies::Result &result,
+                                     const testing::FakeFtp &server)
+    {
+        EXPECT_TRUE(result.finished);
+        EXPECT_EQ(result.copied_ids, (std::vector<std::string>{"PPSA90004"}));
+        EXPECT_EQ(result.unanswered, 0);
+        EXPECT_EQ(result.none, 0);
+        EXPECT_EQ(read("PPSA90004.png"), "CHANGED-PICTURE");
+        for (const int i : {1, 2, 3, 5, 6})
+            EXPECT_EQ(read("PPSA9000" + std::to_string(i) + ".png"), "OLD-" + std::to_string(i));
+        EXPECT_EQ(server.asked, (std::vector<std::string>{icon("PPSA90004")}));
+    }
+
     std::string folder_;
 };
+
+// Going over the copies made before: one SIZE question for each once the
+// server's SIZE has named the size a listing names, where each took a listing
+// (four questions and a data connection).
+TEST_F(BackdropCopiesTest, GoesOverCopiesWithOneQuestionEachOnceSizeAgreedWithAListing)
+{
+    testing::FakeFtp server;
+    const std::vector<std::string> ids = six_copied(server);
+    const orion::BackdropCopies::Result result = run(server, ids);
+    expect_only_the_changed_one(result, server);
+    EXPECT_EQ(count(server, "SIZE"), 6);
+    EXPECT_EQ(count(server, "MLSD"), 1); // the first title's, which SIZE agreed with
+    EXPECT_EQ(result.listed, 1);
+    EXPECT_EQ(result.sized, 5);
+}
+
+// A server that has no SIZE is asked once, and listings do the rest.
+TEST_F(BackdropCopiesTest, AServerWithoutSizeIsAskedByListings)
+{
+    testing::FakeFtp server;
+    server.sizes = testing::FakeFtp::Sizes::unknown;
+    const std::vector<std::string> ids = six_copied(server);
+    const orion::BackdropCopies::Result result = run(server, ids);
+    expect_only_the_changed_one(result, server);
+    EXPECT_EQ(count(server, "SIZE"), 1);
+    EXPECT_EQ(count(server, "MLSD"), 6);
+    EXPECT_EQ(result.listed, 6);
+    EXPECT_EQ(result.sized, 0);
+}
+
+// One that goes silent at SIZE: the run goes on over a new connection, by
+// listings, and nothing is lost.
+TEST_F(BackdropCopiesTest, AServerThatGoesSilentAtSizeIsAskedByListings)
+{
+    testing::FakeFtp server;
+    server.sizes = testing::FakeFtp::Sizes::hangs_up;
+    const std::vector<std::string> ids = six_copied(server);
+    const orion::BackdropCopies::Result result = run(server, ids);
+    expect_only_the_changed_one(result, server);
+    EXPECT_TRUE(result.server);
+    EXPECT_EQ(count(server, "SIZE"), 1);
+    EXPECT_EQ(count(server, "USER"), 2); // signed in again after the silence
+    EXPECT_EQ(result.listed, 6);
+}
+
+// A SIZE that names other sizes than the listings is not believed: believed,
+// every picture would be fetched again at every start.
+TEST_F(BackdropCopiesTest, ASizeThatDisagreesWithTheListingIsNotBelieved)
+{
+    testing::FakeFtp server;
+    server.sizes = testing::FakeFtp::Sizes::wrong;
+    const std::vector<std::string> ids = six_copied(server);
+    const orion::BackdropCopies::Result result = run(server, ids);
+    expect_only_the_changed_one(result, server);
+    EXPECT_EQ(count(server, "SIZE"), 1);
+    EXPECT_EQ(result.listed, 6);
+    EXPECT_EQ(result.sized, 0);
+}
+
+// Nor one that says "no such file" of files the listing shows, or names no
+// size: believed, a picture that changed would never be fetched again.
+TEST_F(BackdropCopiesTest, ASizeThatSaysNoneOrNothingIsNotBelieved)
+{
+    for (const testing::FakeFtp::Sizes sizes :
+         {testing::FakeFtp::Sizes::all_none, testing::FakeFtp::Sizes::all_zero})
+    {
+        TearDown();
+        SetUp();
+        testing::FakeFtp server;
+        server.sizes = sizes;
+        const std::vector<std::string> ids = six_copied(server);
+        const orion::BackdropCopies::Result result = run(server, ids);
+        expect_only_the_changed_one(result, server);
+        EXPECT_EQ(count(server, "SIZE"), 1);
+        EXPECT_EQ(result.listed, 6);
+        EXPECT_EQ(result.sized, 0);
+    }
+}
+
+// A server whose listings tell no sizes cannot say whether a picture
+// changed: no copy is fetched again, as before, and SIZE alone is not
+// believed.
+TEST_F(BackdropCopiesTest, WithoutSizesInItsListingsNoCopyIsFetchedAgain)
+{
+    testing::FakeFtp server;
+    server.list_sizes = false;
+    const std::vector<std::string> ids = six_copied(server);
+    const orion::BackdropCopies::Result result = run(server, ids);
+    EXPECT_EQ(result.copied, 0);
+    EXPECT_TRUE(server.asked.empty());
+    EXPECT_EQ(count(server, "SIZE"), 1);
+    EXPECT_EQ(result.listed, 6);
+    EXPECT_EQ(read("PPSA90004.png"), "OLD-4");
+}
+
+// Once believed, "no such file" from SIZE is the answer: the system has no
+// picture of that title any more, and its copy stays.
+TEST_F(BackdropCopiesTest, ACopyStaysWhenTheSystemsPictureIsGone)
+{
+    testing::FakeFtp server;
+    const std::vector<std::string> ids = six_copied(server);
+    server.files.erase(icon("PPSA90005"));
+    const orion::BackdropCopies::Result result = run(server, ids);
+    expect_only_the_changed_one(result, server);
+    EXPECT_EQ(count(server, "MLSD"), 1);
+    EXPECT_EQ(read("PPSA90005.png"), "OLD-5");
+    EXPECT_FALSE(there("PPSA90005.none"));
+}
+
+// A SIZE that agreed and then gives no answer for a file says nothing of
+// that file: its title is gone over by a listing, and so are the rest.
+TEST_F(BackdropCopiesTest, ASizeThatStopsAnsweringIsLeftForListings)
+{
+    testing::FakeFtp server;
+    const std::vector<std::string> ids = six_copied(server);
+    server.size_busy.insert(icon("PPSA90004")); // the one that changed
+    const orion::BackdropCopies::Result result = run(server, ids);
+    expect_only_the_changed_one(result, server);
+    EXPECT_EQ(count(server, "SIZE"), 4);
+    EXPECT_EQ(count(server, "MLSD"), 4); // the first title's, then from the fourth on
+    EXPECT_EQ(result.sized, 2);
+    EXPECT_EQ(result.listed, 4);
+}
+
+// A title the system has no picture of proves nothing about SIZE either
+// way: the next title's is what it is checked with.
+TEST_F(BackdropCopiesTest, ATitleWithoutAPictureLeavesSizeUntried)
+{
+    testing::FakeFtp server;
+    const std::vector<std::string> ids = six_copied(server);
+    server.files.erase(icon("PPSA90001"));
+    server.files["/user/appmeta/PPSA90001/param.json"] = "{}"; // its folder is there
+    const orion::BackdropCopies::Result result = run(server, ids);
+    expect_only_the_changed_one(result, server);
+    EXPECT_EQ(read("PPSA90001.png"), "OLD-1");
+    EXPECT_EQ(count(server, "SIZE"), 6);
+    EXPECT_EQ(count(server, "MLSD"), 2); // the first two titles'
+    EXPECT_EQ(result.listed, 2);
+    EXPECT_EQ(result.sized, 4);
+}
+
+// Each picture is asked about in turn, as it is fetched in turn.
+TEST_F(BackdropCopiesTest, GoesOverTheSecondPictureWhereThereIsNoFirst)
+{
+    testing::FakeFtp server;
+    for (const char *id : {"PPSA90001", "PPSA90002", "PPSA90003"})
+    {
+        server.files["/user/appmeta/" + std::string(id) + "/pic1.png"] = "PIC1";
+        ASSERT_TRUE(save::write_atomic(folder_ + "/" + id + ".png", "OLD1").empty());
+    }
+    server.files["/user/appmeta/PPSA90001/pic0.png"] = "PIC0";
+    server.files["/user/appmeta/PPSA90003/pic1.png"] = "ANOTHER-PIC1";
+    server.start();
+    orion::BackdropCopies copies;
+    ASSERT_TRUE(copies.start({"PPSA90001", "PPSA90002", "PPSA90003"}, folder_, server.port()));
+    copies.wait();
+    server.stop();
+    const orion::BackdropCopies::Result result = copies.result();
+    EXPECT_EQ(result.copied_ids, (std::vector<std::string>{"PPSA90003"}));
+    EXPECT_EQ(read("PPSA90003.png"), "ANOTHER-PIC1");
+    EXPECT_EQ(read("PPSA90002.png"), "OLD1");
+    EXPECT_EQ(count(server, "MLSD"), 1);
+    // One question for the first title, two for each of the others.
+    EXPECT_EQ(count(server, "SIZE"), 5);
+    EXPECT_EQ(result.sized, 2);
+}
+
+// An empty first picture is passed over as a fetch passes it over: the copy
+// is of the second, and is compared with the second.
+TEST_F(BackdropCopiesTest, AnEmptyFirstPictureIsNoPictureToGoBy)
+{
+    testing::FakeFtp server;
+    for (const char *id : {"PPSA90001", "PPSA90002", "PPSA90003"})
+    {
+        server.files["/user/appmeta/" + std::string(id) + "/pic0.png"] = "";
+        server.files["/user/appmeta/" + std::string(id) + "/pic1.png"] = "PIC1";
+        ASSERT_TRUE(save::write_atomic(folder_ + "/" + id + ".png", "OLD1").empty());
+    }
+    server.files["/user/appmeta/PPSA90002/pic1.png"] = "ANOTHER-PIC1";
+    server.start();
+    orion::BackdropCopies copies;
+    ASSERT_TRUE(copies.start({"PPSA90001", "PPSA90002", "PPSA90003"}, folder_, server.port()));
+    copies.wait();
+    server.stop();
+    const orion::BackdropCopies::Result result = copies.result();
+    EXPECT_EQ(result.copied_ids, (std::vector<std::string>{"PPSA90002"}));
+    EXPECT_EQ(read("PPSA90002.png"), "ANOTHER-PIC1");
+    EXPECT_EQ(read("PPSA90003.png"), "OLD1");
+    EXPECT_EQ(result.listed, 1);
+    EXPECT_EQ(result.sized, 2);
+}
+
+// The titles with no copy yet are fetched before the copies made earlier
+// are gone over.
+TEST_F(BackdropCopiesTest, FetchesNewPicturesBeforeGoingOverTheCopies)
+{
+    testing::FakeFtp server;
+    std::vector<std::string> ids = six_copied(server);
+    for (const char *id : {"PPSA90007", "PPSA90008"})
+        server.files[icon(id)] = std::string("NEW-") + id;
+    ids.insert(ids.begin() + 2, "PPSA90007");
+    ids.push_back("PPSA90008");
+    ids.push_back("PPSA90009"); // the system has none
+    const orion::BackdropCopies::Result result = run(server, ids);
+    EXPECT_EQ(result.copied_ids, (std::vector<std::string>{"PPSA90007", "PPSA90008", "PPSA90004"}));
+    EXPECT_EQ(result.none, 1);
+    EXPECT_EQ(read("PPSA90007.png"), "NEW-PPSA90007");
+    EXPECT_TRUE(there("PPSA90009.none"));
+    // The three without a copy were asked for before any size was.
+    std::size_t first_size = server.commands.size();
+    std::size_t last_new = 0;
+    for (std::size_t i = 0; i < server.commands.size(); ++i)
+    {
+        const std::string &command = server.commands[i];
+        if (command.rfind("SIZE ", 0) == 0)
+            first_size = std::min(first_size, i);
+        if (command == "RETR " + icon("PPSA90009"))
+            last_new = i;
+    }
+    EXPECT_NE(last_new, 0u);
+    EXPECT_LT(last_new, first_size);
+}
 
 // Only the server's own "no such file" is written down as "none". A server
 // that went away mid-run used to leave every title after it marked so, and a

@@ -33,7 +33,11 @@ class BackdropCopies
         int copied = 0;
         std::vector<std::string> copied_ids; // the titles those were for
         int none = 0;
-        int unanswered = 0;  // titles nothing is known about: asked again next time
+        int unanswered = 0; // titles nothing is known about: asked again next time
+        // Copies made before that were compared with the system's picture:
+        // by one SIZE question, and by a listing of the title's folder.
+        int sized = 0;
+        int listed = 0;
         bool server = false; // an FTP server answered
         bool finished = false;
     };
@@ -47,7 +51,9 @@ class BackdropCopies
     // to try, in order ("/icon0.png" for the sharper icons, "/snd0.at9" for
     // a title's music), kept as <ID><extension>. anew: the player asked
     // for these, so a copy made before is fetched again whatever its size;
-    // it stays as it is until another arrives.
+    // it stays as it is until another arrives. Otherwise the titles with no
+    // copy yet are fetched first, and the copies made before are gone over
+    // after them: fetched again where the system's picture is another size.
     bool start(std::vector<std::string> ids, std::string folder, int port,
                std::vector<std::string> pictures = {"/pic0.png", "/pic1.png"},
                std::string extension = ".png", bool anew = false);

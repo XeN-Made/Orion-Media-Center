@@ -34,6 +34,28 @@ TEST(LocalFtp, ReadsReplies)
     EXPECT_EQ(orion::passive_port("227 (1,2,3)"), 0);
 }
 
+TEST(LocalFtp, ReadsTheSizeAReplyNames)
+{
+    std::uint64_t size = 7;
+    EXPECT_TRUE(orion::reply_size("213 1048576\r\n", &size));
+    EXPECT_EQ(size, 1048576u);
+    EXPECT_TRUE(orion::reply_size("213 0\r\n", &size));
+    EXPECT_EQ(size, 0u);
+    EXPECT_TRUE(orion::reply_size("213-status\r\n213 12 \r\n", &size)); // the last line's
+    EXPECT_EQ(size, 12u);
+    EXPECT_TRUE(orion::reply_size("213 9999999999999999999", &size)); // nineteen digits
+    EXPECT_EQ(size, 9999999999999999999u);
+    // What names none leaves the number alone.
+    size = 7;
+    for (const char *reply : {"", "213", "213 ", "213 \r\n", "213 12a\r\n", "213 -5\r\n",
+                              "213 1 2\r\n", "550 no such file\r\n", "550 12\r\n", "212 7\r\n",
+                              "2130 5\r\n", "213 10000000000000000000\r\n", "12\r\n"})
+    {
+        EXPECT_FALSE(orion::reply_size(reply, &size)) << reply;
+        EXPECT_EQ(size, 7u) << reply;
+    }
+}
+
 // A folder listing, as the console's server sends it: folders told from
 // files, names with spaces whole, the folder itself and its parent left out.
 TEST(LocalFtp, ReadsAFolderListing)
@@ -193,6 +215,65 @@ TEST(LocalFtp, TellsNoSuchFileFromNoAnswer)
     server.stop();
     ASSERT_FALSE(server.asked.empty());
     EXPECT_EQ(server.asked.back(), icon("PPSA90005"));
+}
+
+// One question, one answer, and "there is no such file" told from "I do not
+// answer that".
+TEST(LocalFtp, AsksAFilesSize)
+{
+    const std::string icon = "/user/appmeta/PPSA90001/icon0.png";
+    {
+        testing::FakeFtp server;
+        server.files[icon] = "PNG-1";
+        server.start();
+        orion::LocalFtp ftp;
+        ASSERT_TRUE(ftp.open(server.port()));
+        std::uint64_t size = 0;
+        EXPECT_EQ(ftp.size(icon, &size), orion::LocalFtp::Sized::yes);
+        EXPECT_EQ(size, 5u);
+        EXPECT_EQ(ftp.size("/user/appmeta/PPSA90001/pic0.png", &size),
+                  orion::LocalFtp::Sized::none);
+        EXPECT_EQ(size, 0u);
+        EXPECT_TRUE(ftp.connected());
+        ftp.close();
+        server.stop();
+        // Asked on the control connection alone.
+        for (const std::string &command : server.commands)
+            EXPECT_NE(command, "PASV");
+    }
+    {
+        // A server that has no SIZE: nothing is known, and it still listens.
+        testing::FakeFtp server;
+        server.files[icon] = "PNG-1";
+        server.sizes = testing::FakeFtp::Sizes::unknown;
+        server.start();
+        orion::LocalFtp ftp;
+        ASSERT_TRUE(ftp.open(server.port()));
+        std::uint64_t size = 9;
+        EXPECT_EQ(ftp.size(icon, &size), orion::LocalFtp::Sized::unknown);
+        EXPECT_EQ(size, 0u);
+        EXPECT_TRUE(ftp.connected());
+        std::string bytes;
+        EXPECT_TRUE(ftp.get(icon, 32, &bytes));
+        EXPECT_EQ(bytes, "PNG-1");
+        ftp.close();
+        server.stop();
+    }
+    {
+        // One that goes silent: nothing is known, and the connection is over.
+        testing::FakeFtp server;
+        server.files[icon] = "PNG-1";
+        server.sizes = testing::FakeFtp::Sizes::hangs_up;
+        server.start();
+        orion::LocalFtp ftp;
+        ASSERT_TRUE(ftp.open(server.port()));
+        std::uint64_t size = 9;
+        EXPECT_EQ(ftp.size(icon, &size), orion::LocalFtp::Sized::unknown);
+        EXPECT_FALSE(ftp.connected());
+        EXPECT_EQ(ftp.size(icon, &size), orion::LocalFtp::Sized::unknown);
+        ftp.close();
+        server.stop();
+    }
 }
 
 TEST(LocalFtp, SaysSoWhenNothingListens)

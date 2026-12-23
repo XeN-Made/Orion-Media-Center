@@ -44,6 +44,19 @@ class LocalFtp
     // A folder's entries (parse_mlsd). Console FTP servers list only the
     // current folder, so this changes into it first. False when it cannot.
     bool list(const std::string &folder, std::vector<FtpEntry> *entries);
+    // A file's size as the server tells it (SIZE): one question and one
+    // answer, where a listing takes four and a data connection.
+    //   yes      *bytes holds it
+    //   none     the server says there is no such file
+    //   unknown  nothing to go by: a server that has no SIZE, a busy one, a
+    //            reply that is no number, or no reply (see connected())
+    enum class Sized : std::uint8_t
+    {
+        yes,
+        none,
+        unknown,
+    };
+    Sized size(const std::string &path, std::uint64_t *bytes);
     // After get() or list() said false: whether that was the server's answer
     // (no such file or folder, or a file of no use: empty, or past the
     // limit). Otherwise nothing is known: the server was busy, or the
@@ -88,5 +101,7 @@ int passive_port(std::string_view reply);
 // The code a complete reply ends with ("230 ..."), or 0 while it is incomplete
 // (a multi-line reply runs "230-..." until "230 ...").
 int reply_code(std::string_view text, std::size_t *end);
+// The size a "213 12345" reply to SIZE names; false when it names none.
+bool reply_size(std::string_view reply, std::uint64_t *bytes);
 
 } // namespace hui::orion

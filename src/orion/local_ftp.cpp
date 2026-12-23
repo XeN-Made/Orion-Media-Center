@@ -110,6 +110,30 @@ int passive_port(std::string_view reply)
     return count == 6 ? numbers[4] * 256 + numbers[5] : 0;
 }
 
+bool reply_size(std::string_view reply, std::uint64_t *bytes)
+{
+    // The reply's last line carries it.
+    while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r' || reply.back() == ' '))
+        reply.remove_suffix(1);
+    if (const std::size_t line = reply.rfind('\n'); line != std::string_view::npos)
+        reply.remove_prefix(line + 1);
+    if (reply.rfind("213 ", 0) != 0)
+        return false;
+    reply.remove_prefix(4);
+    // Nineteen digits are below 2^64: more is no size.
+    if (reply.size() > 19)
+        return false;
+    std::uint64_t value = 0;
+    for (const char c : reply)
+    {
+        if (c < '0' || c > '9')
+            return false;
+        value = value * 10 + static_cast<std::uint64_t>(c - '0');
+    }
+    *bytes = value;
+    return true;
+}
+
 LocalFtp::~LocalFtp()
 {
     close();
@@ -213,6 +237,24 @@ bool LocalFtp::list(const std::string &folder, std::vector<FtpEntry> *entries)
         return false;
     *entries = parse_mlsd(text);
     return true;
+}
+
+LocalFtp::Sized LocalFtp::size(const std::string &path, std::uint64_t *bytes)
+{
+    *bytes = 0;
+    if (control_ < 0)
+        return Sized::unknown;
+    if (!send_all(control_, "SIZE " + path + "\r\n"))
+    {
+        drop();
+        return Sized::unknown;
+    }
+    const int code = reply();
+    if (code == 213)
+        return reply_size(reply_, bytes) ? Sized::yes : Sized::unknown;
+    // 550: no such file. Anything else says nothing about the file: the 500
+    // or 502 of a server that has no SIZE, the 4xx of a busy one, silence.
+    return code == 550 ? Sized::none : Sized::unknown;
 }
 
 std::vector<FtpEntry> parse_mlsd(std::string_view text)
