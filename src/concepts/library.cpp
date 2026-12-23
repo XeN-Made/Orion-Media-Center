@@ -23,6 +23,7 @@
 #include "library/favourites.hpp"
 #include "library/json.hpp"
 #include "orion/art_fetcher.hpp"
+#include "orion/files_here.hpp"
 #include "core/i18n.hpp"
 #include "orion/backdrop_copies.hpp"
 #include "orion/languages.hpp"
@@ -542,9 +543,12 @@ bool game_file_here(const std::string &path)
     return !path.empty() && ::stat(path.c_str(), &info) == 0;
 }
 
-std::string describe(const Title &title, const std::string &emulator)
+// files: for the covers of a whole tab, which would ask the file system of
+// each game in turn (orion/files_here.hpp); nullptr for one title.
+std::string describe(const Title &title, const std::string &emulator, orion::FilesHere *files)
 {
-    if (title.is_rom() && !title.remote.empty() && !game_file_here(title.path))
+    if (title.is_rom() && !title.remote.empty() &&
+        !(files != nullptr ? files->has(title.path) : game_file_here(title.path)))
         return library::short_system_name(title.system) + "  ·  " +
                (title.remote.rfind(orion::kShareScheme, 0) == 0 ? tr("On a network drive")
                                                                 : tr("On RomM"));
@@ -8695,13 +8699,15 @@ class Library final : public app::Concept
         }
 
         std::vector<ui::CardItem> items;
+        items.reserve(view_.size());
+        orion::FilesHere files;
         int focus = 0;
         for (std::size_t i = 0; i < view_.size(); ++i)
         {
             const Title &title = titles()[static_cast<std::size_t>(view_[i])];
             if (title.id == keep)
                 focus = static_cast<int>(i);
-            items.push_back(card_of(title, view_[i]));
+            items.push_back(card_of(title, view_[i], &files));
         }
         grid_.set_items(std::move(items));
         // By tag, each tag is a section of its own with its name over it.
@@ -8746,12 +8752,12 @@ class Library final : public app::Concept
     }
 
     // A title's cover, for the grid and the Continue playing row; index is
-    // its place in titles().
-    ui::CardItem card_of(const Title &title, int index) const
+    // its place in titles(). files: see describe().
+    ui::CardItem card_of(const Title &title, int index, orion::FilesHere *files = nullptr) const
     {
         ui::CardItem item;
         item.title = title.name;
-        item.subtitle = describe(title, emulator_name(title));
+        item.subtitle = describe(title, emulator_name(title), files);
         item.badge.clear(); // the art slot draws the category banner
         item.texture = title.texture;
         if (title.icon_width > 0 && title.icon_height > 0)

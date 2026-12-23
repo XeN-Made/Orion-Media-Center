@@ -7,11 +7,13 @@
 #include "library/library.hpp"
 #include "library_scenes.hpp"
 #include "orion/prefs.hpp"
+#include "orion/shares.hpp"
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -126,6 +128,52 @@ TEST_F(LibraryViews, TheListSaysWhatEveryTitleIs)
     EXPECT_TRUE(played(Cue::error)); // past the last system
 }
 
+// A game kept on a server says where it is until its file is on the
+// console; then it says what plays it, as any other game does.
+TEST_F(LibraryViews, AGameOnAServerSaysSoUntilItsFileIsHere)
+{
+    // Two more games of the first system, so three share its tab: one on a
+    // RomM server, one on a network drive, and the one that was always here.
+    const std::string fetched = dir_ + "/romm/games/gba";
+    hui::library::Title vault = game("Amber Vault");
+    vault.id = "rom-000000000097";
+    vault.name = "Amber Wake";
+    vault.path = fetched + "/Amber Wake.gba";
+    vault.rom = vault.path;
+    vault.remote = "http://server.invalid/api/roms/7/content/Amber%20Wake.gba";
+    library_.titles.push_back(vault);
+    vault.id = "rom-000000000098";
+    vault.name = "Amber Yard";
+    vault.path = dir_ + "/shares/one/gba/Amber Yard.gba";
+    vault.rom = vault.path;
+    vault.remote = std::string(hui::orion::kShareScheme) + "one/gba/Amber Yard.gba";
+    library_.titles.push_back(vault);
+    library_.emulator.systems.front().games = 3;
+    auto design = show(in_view("list"));
+    to_emulators(*design);
+    for (const char *name : {"Amber Vault", "Amber Wake", "Amber Yard"})
+        EXPECT_TRUE(says(*design, name)) << name;
+    // No emulator is installed in this library, which is what a game on the
+    // console says of what plays it.
+    EXPECT_TRUE(says(*design, "GBA  \xc2\xb7  not installed")) << screen(*design);
+    EXPECT_TRUE(says(*design, "GBA  \xc2\xb7  On RomM")) << screen(*design);
+    EXPECT_TRUE(says(*design, "GBA  \xc2\xb7  On a network drive")) << screen(*design);
+
+    // The RomM game was fetched: seen the next time its tab is shown.
+    ASSERT_TRUE(std::filesystem::create_directories(fetched));
+    ASSERT_TRUE(hui::save::write_atomic(fetched + "/Amber Wake.gba", "game").empty());
+    next_system(*design);
+    send(*design, press(hui::Action::jump_prev));
+    EXPECT_TRUE(says(*design, "Amber Wake"));
+    EXPECT_FALSE(says(*design, "GBA  \xc2\xb7  On RomM")) << screen(*design);
+    EXPECT_TRUE(says(*design, "GBA  \xc2\xb7  On a network drive"));
+    // And gone again, it is on its server again.
+    ASSERT_TRUE(std::filesystem::remove(fetched + "/Amber Wake.gba"));
+    next_system(*design);
+    send(*design, press(hui::Action::jump_prev));
+    EXPECT_TRUE(says(*design, "GBA  \xc2\xb7  On RomM")) << screen(*design);
+}
+
 // The line under a game for an emulator names the app that plays it: the
 // one that found it, or the one the player chose for this game (Play
 // with…). Every cover of a tab asks, at every visit to the tab.
@@ -182,6 +230,47 @@ TEST_F(LibraryViews, AGameSaysWhichEmulatorPlaysIt)
     design = show(gone);
     third_system(*design);
     EXPECT_EQ(line_under(*design, "Cinder Atlas"), "PS1  \xc2\xb7  Arcade Deck");
+}
+
+// A server may list thousands of games for a system: which of them are on
+// the console is read off their folder (orion/files_here.hpp), and each row
+// still says of its own game where it is.
+TEST_F(LibraryViews, EachOfManyGamesOnAServerSaysWhereItIs)
+{
+    const std::string fetched = dir_ + "/romm/games/gba";
+    ASSERT_TRUE(std::filesystem::create_directories(fetched));
+    for (int number = 11; number <= 70; ++number)
+    {
+        hui::library::Title more = game("Amber Vault");
+        more.id = "rom-0000000001" + std::to_string(number);
+        more.name = "Amber Wake " + std::to_string(number);
+        more.path = fetched + "/" + more.name + ".gba";
+        more.rom = more.path;
+        more.remote = "http://server.invalid/api/roms/" + std::to_string(number) + "/content";
+        library_.titles.push_back(more);
+        // Two near the top were fetched, and the very last.
+        if (number == 11 || number == 13 || number == 70)
+            ASSERT_TRUE(hui::save::write_atomic(more.path, "game").empty());
+    }
+    library_.emulator.systems.front().games = 61;
+    auto design = show(in_view("list"));
+    to_emulators(*design);
+    const std::string here = "GBA  \xc2\xb7  not installed"; // no emulator in this library
+    const std::string away = "GBA  \xc2\xb7  On RomM";
+    EXPECT_EQ(line_under(*design, "Amber Vault"), here);
+    EXPECT_EQ(line_under(*design, "Amber Wake 11"), here);
+    EXPECT_EQ(line_under(*design, "Amber Wake 12"), away);
+    EXPECT_EQ(line_under(*design, "Amber Wake 13"), here);
+    EXPECT_EQ(line_under(*design, "Amber Wake 14"), away);
+    EXPECT_EQ(line_under(*design, "Amber Wake 15"), away);
+    // The other end of the list, by name from Z to A.
+    hui::orion::LibraryPrefs backwards = in_view("list");
+    backwards.sort = "name_reversed";
+    design = show(backwards);
+    to_emulators(*design);
+    EXPECT_EQ(line_under(*design, "Amber Wake 70"), here);
+    EXPECT_EQ(line_under(*design, "Amber Wake 69"), away);
+    EXPECT_EQ(line_under(*design, "Amber Wake 68"), away);
 }
 
 // Cases: a game stands in its system's case, and Down turns the one in

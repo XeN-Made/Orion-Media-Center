@@ -116,6 +116,7 @@ their own, so a rule can be read and checked without starting the screen:
 | `library/pictures` | Which pictures are loaded, kept and let go; the console and the PC preview share it |
 | `orion/picture_wishes` | Which cells are in view, how a wide picture is cropped into a tile, which titles' pictures are asked of the system |
 | `orion/tab_titles` | Which titles each tab holds, and so the numbers on the tabs: all the tabs from one walk over the library |
+| `orion/files_here` | Which of the games kept on a server are on the console, from one reading of each folder |
 | `orion/title_menu` | What the menus of a title and of the ticked titles offer, and what Remove… is offered for |
 | `orion/removal` | The question before a removal, the hold on Delete, the launch helper's request and its answer |
 | `orion/launch_request` | What the launch helper is asked for a start: each emulator the way it takes a game, coming back to ORION, the play time |
