@@ -40,6 +40,7 @@ src/library/json.cpp
 src/library/library.cpp
 src/library/picture_decoder.cpp
 src/library/pictures.cpp
+src/library/rescan.cpp
 src/library/sleeve.cpp
 src/orion/*.cpp
 payload/smbshare/smb_crypto.c

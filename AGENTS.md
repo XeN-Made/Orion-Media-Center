@@ -248,8 +248,8 @@ navigation with a controller in hand.
   free port (`tests/unit/free_port.hpp`). Every run prints its order's seed;
   `make test-unit TEST_SEED=<seed>` runs that order again.
 - Code that works on a thread of its own (the picture decoder, the copies,
-  the downloads, the SMB share) must pass `make test-race`, the same tests
-  under ThreadSanitizer.
+  the downloads, the rescan, the SMB share) must pass `make test-race`, the
+  same tests under ThreadSanitizer.
 - Code that reads bytes it did not write (files, pictures, music, archives,
   answers from the network, SMB messages) is fed by a fuzz program in
   `tests/fuzz`; a new reader joins one or brings one
