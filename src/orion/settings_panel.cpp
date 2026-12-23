@@ -1552,13 +1552,15 @@ void SettingsPanel::build_shared_themes(const Look &look)
     {
         const SharedTheme &theme = shared_[i];
         // Its id is its file's name: that is how one fetched before is known.
+        // The one the library is trying on is not kept by that: find() gives
+        // it, and it said "On this console" of every theme looked at.
         const std::string id = theme.file.substr(0, theme.file.size() - 6);
-        const ThemeFile *mine = themes_ != nullptr ? themes_->find(id) : nullptr;
+        const bool mine = themes_ != nullptr && themes_->kept(id);
         ui::FormRow &row = form_.add_action(kSharedRow + static_cast<int>(i), theme.name);
-        row.text = look.base == id                 ? tr("In use")
-                   : mine != nullptr && mine->user ? tr("On this console")
-                   : theme.author.empty()          ? std::string()
-                                                   : trf("by {0}", {theme.author});
+        row.text = look.base == id        ? tr("In use")
+                   : mine                 ? tr("On this console")
+                   : theme.author.empty() ? std::string()
+                                          : trf("by {0}", {theme.author});
         row.description = theme.description;
     }
     if (!shared_.empty())

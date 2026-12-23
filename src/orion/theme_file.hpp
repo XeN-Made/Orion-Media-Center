@@ -133,6 +133,9 @@ class ThemeLibrary
         return *themes_[index];
     }
     const ThemeFile *find(std::string_view id) const;
+    // A theme kept in the player's folder under this id. One that is only
+    // being tried on (preview_theme) is not kept, though find() gives it.
+    bool kept(std::string_view id) const;
     // ORION's own theme: what an unknown id falls back to.
     const ThemeFile &fallback() const;
     // Files that were skipped, one line each: "<path>: <why>".

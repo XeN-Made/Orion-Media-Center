@@ -797,6 +797,12 @@ bool ThemeLibrary::read_shared(std::string_view file_name, std::string_view text
     return true;
 }
 
+bool ThemeLibrary::kept(std::string_view id) const
+{
+    return std::any_of(themes_.begin(), themes_.end(),
+                       [&](const auto &file) { return file->user && file->id == id; });
+}
+
 bool ThemeLibrary::preview_theme(std::string_view file_name, std::string_view text, std::string *id,
                                  std::string *error)
 {

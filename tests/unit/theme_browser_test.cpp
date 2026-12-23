@@ -180,8 +180,9 @@ TEST_F(ThemeInstall, TriesAThemeOnWithoutKeepingIt)
     EXPECT_EQ(id, "deep-tide");
     ASSERT_NE(themes_.find("deep-tide"), nullptr);
     EXPECT_EQ(themes_.find("deep-tide")->author, "someone");
-    // Not listed, and nothing written.
+    // Not listed, not kept, and nothing written.
     EXPECT_EQ(themes_.size(), before);
+    EXPECT_FALSE(themes_.kept("deep-tide"));
     EXPECT_FALSE(fs::exists(root_ / "themes" / "deep-tide.theme"));
     // What cannot be worn leaves the one tried on in place.
     EXPECT_FALSE(themes_.preview_theme("orion.theme", "name = ORION\n", &id, &error));
@@ -193,8 +194,15 @@ TEST_F(ThemeInstall, TriesAThemeOnWithoutKeepingIt)
     ASSERT_TRUE(themes_.preview_theme("deep-tide.theme", kTheme, &id, &error)) << error;
     ASSERT_TRUE(themes_.install_user_theme("deep-tide.theme", kTheme, &id, &error)) << error;
     EXPECT_EQ(themes_.size(), before + 1);
+    EXPECT_TRUE(themes_.kept("deep-tide"));
     themes_.end_preview();
     EXPECT_NE(themes_.find("deep-tide"), nullptr);
+    // Tried on again, it is still the one kept; a theme ORION ships is not
+    // one of the player's.
+    ASSERT_TRUE(themes_.preview_theme("deep-tide.theme", kTheme, &id, &error)) << error;
+    EXPECT_TRUE(themes_.kept("deep-tide"));
+    EXPECT_FALSE(themes_.kept("orion"));
+    EXPECT_FALSE(themes_.kept("no-such-theme"));
 }
 
 TEST_F(ThemeInstall, RefusesWhatIsNotAThemeOrTakesAnothersPlace)
