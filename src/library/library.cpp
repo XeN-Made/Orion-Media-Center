@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace hui::library
 {
@@ -524,6 +525,77 @@ class PictureFolder
 };
 
 } // namespace
+
+std::vector<Title> take_rom_pictures(const Library &library)
+{
+    std::vector<Title> held;
+    for (const Title &title : library.titles)
+    {
+        if (title.is_rom() && (title.texture != 0 || title.sharp_texture != 0 ||
+                               title.wide_texture != 0 || title.full_texture != 0))
+            held.push_back(title);
+    }
+    return held;
+}
+
+std::vector<std::uint32_t> return_rom_pictures(Library &library, std::vector<Title> &held)
+{
+    std::unordered_map<std::string_view, Title *> by_id;
+    by_id.reserve(held.size());
+    for (Title &old : held)
+        by_id.emplace(old.id, &old);
+    for (Title &title : library.titles)
+    {
+        const auto found = title.is_rom() ? by_id.find(title.id) : by_id.end();
+        if (found == by_id.end())
+            continue;
+        Title &old = *found->second;
+        // Its cover, when the scan found the same picture for it or none.
+        if (old.texture != 0 && (title.icon.empty() || title.icon == old.icon))
+        {
+            title.icon = old.icon;
+            title.texture = std::exchange(old.texture, 0u);
+            title.icon_width = old.icon_width;
+            title.icon_height = old.icon_height;
+            title.edge_colour = old.edge_colour;
+            title.edge_known = old.edge_known;
+        }
+        // The sharp copy is of the same file.
+        if (old.sharp_texture != 0 && title.icon == old.icon)
+        {
+            title.sharp_texture = std::exchange(old.sharp_texture, 0u);
+            title.sharp_width = old.sharp_width;
+            title.sharp_height = old.sharp_height;
+        }
+        // The wide copy is kept by the title's ID alone.
+        if (old.wide_texture != 0)
+        {
+            title.wide_texture = std::exchange(old.wide_texture, 0u);
+            title.wide_width = old.wide_width;
+            title.wide_height = old.wide_height;
+        }
+        // A record made afresh has no full cover yet: it takes the old
+        // one's with its file, for attach_full_covers to compare against.
+        if (old.full_texture != 0 && title.full_cover.empty())
+        {
+            title.full_cover = old.full_cover;
+            title.full_texture = std::exchange(old.full_texture, 0u);
+            title.full_width = old.full_width;
+            title.full_height = old.full_height;
+        }
+    }
+    std::vector<std::uint32_t> left;
+    for (Title &old : held)
+    {
+        for (std::uint32_t *texture :
+             {&old.texture, &old.sharp_texture, &old.wide_texture, &old.full_texture})
+        {
+            if (*texture != 0)
+                left.push_back(std::exchange(*texture, 0u));
+        }
+    }
+    return left;
+}
 
 std::vector<std::string> attach_full_covers(Library &library, const std::string &scans,
                                             const std::string &art_dir)

@@ -284,6 +284,24 @@ std::vector<std::string> icons_to_reload(const Library &library,
                                          const std::vector<std::string> &ids,
                                          const std::vector<std::string> &copied,
                                          const std::string &folder);
+// A scan for emulators drops every game and lists them afresh
+// (add_emulator_games), and a title's textures are only numbers in its
+// record: dropped with the record, they stay in graphics memory with nothing
+// left to free them by. So they are taken before the scan and given back
+// after it:
+//
+//   std::vector<Title> held = library::take_rom_pictures(titles);
+//   ... the scan, the player's names and pictures ...
+//   for (std::uint32_t texture : library::return_rom_pictures(titles, held))
+//       batch.delete_texture(texture);
+//
+// take: a copy of every game that holds a texture. return: a game still
+// there with the picture it had takes its cover back, with its size and
+// edge colour, the sharp copy of it, its wide copy, and its full cover with
+// the file it came from (attach_full_covers then keeps it, or says it
+// changed); the textures nobody took back are returned, to be freed.
+std::vector<Title> take_rom_pictures(const Library &library);
+std::vector<std::uint32_t> return_rom_pictures(Library &library, std::vector<Title> &held);
 // The player's names for titles (id, name); an empty name gives a title the
 // name it came with back. Returns how many titles changed.
 int apply_names(Library &library, const std::vector<std::pair<std::string, std::string>> &names);

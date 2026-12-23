@@ -573,5 +573,123 @@ TEST(Library, ReloadsOnlyTheIconsACopyingRunChanged)
               (std::vector<std::string>{"PPSA90003"}));
 }
 
+// A scan for emulators drops the games and lists them afresh. What they
+// held in graphics memory goes back to the ones still there, and the rest
+// comes back to be freed: none of it may be lost with the old records.
+TEST(Library, HandsAGamesPicturesAcrossAScan)
+{
+    const auto game = [](const std::string &id, const std::string &icon)
+    {
+        Title title;
+        title.id = id;
+        title.name = id;
+        title.system = "Nintendo - Game Boy Advance";
+        title.icon = icon;
+        return title;
+    };
+    library::Library shelf;
+    Title console; // not a game: the scan leaves it alone
+    console.id = "PPSA90001";
+    console.texture = 1;
+    shelf.titles.push_back(console);
+    Title stays = game("gba:stays", "/art/stays.png");
+    stays.texture = 10;
+    stays.icon_width = 190;
+    stays.icon_height = 256;
+    stays.edge_colour = 0x204080;
+    stays.edge_known = true;
+    stays.sharp_texture = 11;
+    stays.sharp_width = 760;
+    stays.sharp_height = 1024;
+    stays.full_cover = "/art/full/stays.png";
+    stays.full_texture = 12;
+    stays.full_width = 1600;
+    stays.full_height = 1000;
+    stays.wide_texture = 13;
+    stays.wide_width = 512;
+    stays.wide_height = 288;
+    shelf.titles.push_back(stays);
+    Title repainted = game("gba:repainted", "/art/old.png"); // its picture is another file now
+    repainted.texture = 20;
+    repainted.sharp_texture = 21;
+    repainted.full_cover = "/art/full/repainted.png";
+    repainted.full_texture = 22;
+    shelf.titles.push_back(repainted);
+    Title gone = game("gba:gone", "/art/gone.png");
+    gone.texture = 30;
+    gone.full_texture = 31;
+    shelf.titles.push_back(gone);
+    Title sharp_only = game("gba:sharp", "/art/sharp.png"); // no small cover uploaded yet
+    sharp_only.sharp_texture = 40;
+    shelf.titles.push_back(sharp_only);
+    shelf.titles.push_back(game("gba:bare", "/art/bare.png")); // holds nothing
+
+    std::vector<Title> held = library::take_rom_pictures(shelf);
+    ASSERT_EQ(held.size(), 4u);
+    // The scan: every game dropped, then listed afresh.
+    std::erase_if(shelf.titles, [](const Title &title) { return title.is_rom(); });
+    shelf.titles.push_back(game("gba:stays", "/art/stays.png"));
+    shelf.titles.push_back(game("gba:repainted", "/art/new.png"));
+    shelf.titles.push_back(game("gba:sharp", "/art/sharp.png"));
+    shelf.titles.push_back(game("gba:new", "/art/new-game.png"));
+    std::vector<std::uint32_t> freed = library::return_rom_pictures(shelf, held);
+    std::sort(freed.begin(), freed.end());
+
+    const auto find = [&](const std::string &id) -> const Title &
+    {
+        return *std::find_if(shelf.titles.begin(), shelf.titles.end(),
+                             [&](const Title &title) { return title.id == id; });
+    };
+    const Title &kept = find("gba:stays");
+    EXPECT_EQ(kept.texture, 10u);
+    EXPECT_EQ(kept.icon_width, 190);
+    EXPECT_EQ(kept.icon_height, 256);
+    EXPECT_EQ(kept.edge_colour, 0x204080u); // its case's spine keeps its colour
+    EXPECT_TRUE(kept.edge_known);
+    EXPECT_EQ(kept.sharp_texture, 11u);
+    EXPECT_EQ(kept.sharp_height, 1024);
+    EXPECT_EQ(kept.full_texture, 12u);
+    EXPECT_EQ(kept.full_cover, "/art/full/stays.png");
+    EXPECT_EQ(kept.full_width, 1600);
+    EXPECT_EQ(kept.wide_texture, 13u);
+    EXPECT_EQ(kept.wide_width, 512);
+    // Another picture: the cover and its sharp copy are of the old file.
+    const Title &other = find("gba:repainted");
+    EXPECT_EQ(other.icon, "/art/new.png");
+    EXPECT_EQ(other.texture, 0u);
+    EXPECT_EQ(other.sharp_texture, 0u);
+    EXPECT_FALSE(other.edge_known);
+    EXPECT_EQ(other.full_texture, 22u);
+    EXPECT_EQ(find("gba:sharp").sharp_texture, 40u);
+    EXPECT_EQ(find("gba:new").texture, 0u);
+    EXPECT_EQ(find("PPSA90001").texture, 1u);
+    // What nobody took back: the repainted cover and its sharp copy, and
+    // all the game that is gone held.
+    EXPECT_EQ(freed, (std::vector<std::uint32_t>{20, 21, 30, 31}));
+    // Taken once: a second hand-over has nothing left to give or to free.
+    EXPECT_TRUE(library::return_rom_pictures(shelf, held).empty());
+}
+
+// A game whose picture the scan did not find again keeps the one it showed.
+TEST(Library, AGameWithNoPictureFoundKeepsTheOneItHad)
+{
+    library::Library shelf;
+    Title old;
+    old.id = "gba:quiet";
+    old.system = "Nintendo - Game Boy Advance";
+    old.icon = "/art/quiet.png";
+    old.texture = 7;
+    shelf.titles.push_back(old);
+    std::vector<Title> held = library::take_rom_pictures(shelf);
+    shelf.titles.clear();
+    Title fresh;
+    fresh.id = "gba:quiet";
+    fresh.system = "Nintendo - Game Boy Advance";
+    shelf.titles.push_back(fresh);
+    EXPECT_TRUE(library::return_rom_pictures(shelf, held).empty());
+    EXPECT_EQ(shelf.titles[0].icon, "/art/quiet.png");
+    EXPECT_EQ(shelf.titles[0].texture, 7u);
+}
+
 } // namespace
 } // namespace hui

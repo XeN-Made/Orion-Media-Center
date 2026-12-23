@@ -805,35 +805,16 @@ int main()
         // before it touches an index into the titles.
         if (shell.take_rescan_request() || std::exchange(emulators_joined, false))
         {
-            std::vector<library::Title> before;
-            for (const library::Title &title : titles.titles)
-            {
-                if (title.is_rom() && title.texture != 0)
-                    before.push_back(title);
-            }
+            // The scan drops the games and lists them afresh: their
+            // pictures are held meanwhile (library::take_rom_pictures).
+            std::vector<library::Title> held = library::take_rom_pictures(titles);
             const int games = scan_emulators(false);
             library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names);
             library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels);
             library::apply_custom_art(titles, titles.state_dir + "/custom-art");
-            // A game still there keeps its picture; the others' go.
-            for (library::Title &title : titles.titles)
-            {
-                for (library::Title &old : before)
-                {
-                    if (old.texture == 0 || old.id != title.id ||
-                        !(title.icon.empty() || title.icon == old.icon))
-                        continue;
-                    title.icon = old.icon;
-                    title.texture = std::exchange(old.texture, 0u);
-                    title.icon_width = old.icon_width;
-                    title.icon_height = old.icon_height;
-                }
-            }
-            for (const library::Title &old : before)
-            {
-                if (old.texture != 0)
-                    renderer.batch().delete_texture(old.texture);
-            }
+            // A game still there keeps its pictures; the others' are freed.
+            for (const std::uint32_t texture : library::return_rom_pictures(titles, held))
+                renderer.batch().delete_texture(texture);
             library::load_icons(titles, renderer.batch());
             ++titles.generation;
             sys::log("[ORION] emulators scanned again: %zu apps, %d games",
