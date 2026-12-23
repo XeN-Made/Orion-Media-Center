@@ -5,6 +5,11 @@
 #
 # Builds build/tests/unit_tests from tests/unit/*_test.cpp plus the
 # platform-neutral application sources listed in tests/unit/sources.txt.
+#
+# HOST_TEST_SANITIZERS chooses what watches the tests (the address and
+# undefined-behaviour sanitizers unless told otherwise) and HOST_TEST_BUILD_DIR
+# the folder they are built in, so that a second kind (make test-race) keeps
+# objects of its own instead of rebuilding the first's.
 
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -12,7 +17,7 @@ source "$root/tools/ninja-build.sh"
 gtest=$(bash "$root/tools/setup-test-dependencies.sh")
 cxx=$(command -v "${HOST_CXX:-clang++}")
 cc=$(command -v "${HOST_CC:-clang}")
-build="$root/build/tests"
+build="$root/${HOST_TEST_BUILD_DIR:-build/tests}"
 ninja_begin "$build/build.ninja"
 read -r -a flags <<< "${HOST_TEST_CXXFLAGS:--std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -ffunction-sections -fdata-sections}"
 read -r -a ldflags <<< "${HOST_TEST_LDFLAGS:--Wl,--gc-sections}"

@@ -58,6 +58,11 @@ RUNTIME_INPUTS := tools/rebuild-libc.sh tools/build-host-tools.sh tools/ninja-bu
 	$(wildcard tooling/native/*.cpp tooling/native/*.hpp) \
 	$(wildcard tooling/native/runtime/*.txt)
 HOST_UNIT_TEST := build/tests/unit_tests
+HOST_RACE_TEST := build/tests-race/unit_tests
+# The unit tests run in a new order every time, so that a test which leans on
+# what another left behind shows itself. The order's seed is printed;
+# TEST_SEED=<seed> runs that order again.
+TEST_SEED ?=
 
 .PHONY: all app build init doctor test test-deps test-unit test-integration libc deps opengl host-snapshots fonts pacbrew pacbrew-list assets-check format format-check tidy lint check deploy undeploy clean distclean help
 
@@ -80,10 +85,23 @@ test-deps:
 
 test-unit:
 	@bash tools/build-tests.sh
-	@printf '%s\n' '==> [test-unit] Running host-native GoogleTest application tests'
-	@ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=tests/unit/lsan.supp \
+	@seed=$(TEST_SEED); seed=$${seed:-$$(( $$(date +%s) % 99999 + 1 ))}; \
+		printf '%s\n' "==> [test-unit] Running host-native GoogleTest application tests (order seed $$seed)"; \
+		ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=tests/unit/lsan.supp \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-		$(HOST_UNIT_TEST) --gtest_brief=1 $(GTEST_ARGS)
+		$(HOST_UNIT_TEST) --gtest_brief=1 --gtest_shuffle --gtest_random_seed=$$seed $(GTEST_ARGS)
+
+# The same tests under ThreadSanitizer, which cannot share a build with the
+# address sanitizer: what two threads touch without a lock shows here. A
+# report does not stop the run; it fails it at the end.
+test-race:
+	@HOST_TEST_BUILD_DIR=build/tests-race \
+		HOST_TEST_SANITIZERS='-fsanitize=thread -fno-omit-frame-pointer -g1' \
+		bash tools/build-tests.sh
+	@seed=$(TEST_SEED); seed=$${seed:-$$(( $$(date +%s) % 99999 + 1 ))}; \
+		printf '%s\n' "==> [test-race] Running the GoogleTest suite under ThreadSanitizer (order seed $$seed)"; \
+		TSAN_OPTIONS=second_deadlock_stack=1 \
+		$(HOST_RACE_TEST) --gtest_brief=1 --gtest_shuffle --gtest_random_seed=$$seed $(GTEST_ARGS)
 
 test-integration:
 	@printf '%s\n' '==> [test-integration] Running host tooling integration tests'
@@ -151,7 +169,7 @@ lint:
 	@printf '%s\n' '==> [lint] Running source, metadata, and shell checks'
 	@bash tools/lint.sh
 
-check: lint test app
+check: lint test test-race app
 
 host-snapshots:
 	@printf '%s\n' '==> [host-snapshots] Running the tour on the PC, pictures in build/snapshots'
@@ -181,6 +199,7 @@ help:
 	  'make test            Run all host unit and integration tests' \
 	  'make test-deps       Fetch verified host-only GoogleTest source' \
 	  'make test-unit       Run host-native GoogleTest application tests' \
+	  'make test-race       Run the same tests under ThreadSanitizer' \
 	  'make test-integration  Run host tooling integration tests' \
 	  'make deps            Fetch native dependencies into .deps/' \
 	  'make pacbrew         Fetch the pinned PacBrew ports sysroot' \
@@ -191,7 +210,7 @@ help:
 	  'make format-check    Check formatting without modifying files' \
 	  'make tidy            Run the shared Clang static-analysis policy' \
 	  'make lint            Run format, tidy, metadata, and shell checks' \
-	  'make check           Run lint and build the skeleton app' \
+	  'make check           Run lint, every host test, the race check and the app build' \
 	  'make deploy PS5_HOST=<address>  Build and FTP-deploy the app folder' \
 	  'make undeploy PS5_HOST=<address>  Remove this title from /data/homebrew' \
 	  'Build variables:     APP_DEFINITIONS, APP_INCLUDE_PATHS, APP_STATIC_ARCHIVES, APP_IMPORT_STUBS, APP_RUNTIME_MODULES' \

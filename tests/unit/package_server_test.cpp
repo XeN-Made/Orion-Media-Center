@@ -4,6 +4,8 @@
 
 #include "orion/package_server.hpp"
 
+#include "free_port.hpp"
+
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
@@ -18,8 +20,6 @@ namespace
 
 using hui::orion::PackageServer;
 using hui::orion::PackageSource;
-
-constexpr int kPort = 19063;
 
 // Byte i of the file is i % 251: any slice can be checked.
 class Pattern : public PackageSource
@@ -45,12 +45,12 @@ class Pattern : public PackageSource
 };
 
 // One request on a fresh connection; the whole answer back.
-std::string ask(const std::string &request)
+std::string ask(int port, const std::string &request)
 {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in to = {};
     to.sin_family = AF_INET;
-    to.sin_port = htons(kPort);
+    to.sin_port = htons(static_cast<std::uint16_t>(port));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     EXPECT_EQ(::connect(fd, reinterpret_cast<const sockaddr *>(&to), sizeof(to)), 0);
     const std::string sent = request + "Connection: close\r\n\r\n";
@@ -100,6 +100,8 @@ TEST(PackageServer, ServesTheOnePackageInRanges)
     constexpr std::uint64_t kSize = 3u * 1024u * 1024u + 17u;
     PackageServer server;
     int opened = 0;
+    const int port = hui::testing::free_port();
+    ASSERT_GT(port, 0);
     ASSERT_TRUE(server.start(
         "t42", kSize,
         [&](std::string *)
@@ -107,17 +109,17 @@ TEST(PackageServer, ServesTheOnePackageInRanges)
             ++opened;
             return std::make_unique<Pattern>(kSize);
         },
-        kPort));
-    EXPECT_EQ(server.url(), "http://127.0.0.1:19063/t42/package.pkg");
+        port));
+    EXPECT_EQ(server.url(), "http://127.0.0.1:" + std::to_string(port) + "/t42/package.pkg");
 
-    const std::string head = ask("HEAD /t42/package.pkg HTTP/1.1\r\n");
+    const std::string head = ask(port, "HEAD /t42/package.pkg HTTP/1.1\r\n");
     EXPECT_EQ(head.rfind("HTTP/1.1 200 OK", 0), 0u);
     EXPECT_NE(head.find("Content-Length: " + std::to_string(kSize)), std::string::npos);
     EXPECT_NE(head.find("Accept-Ranges: bytes"), std::string::npos);
     EXPECT_TRUE(body_of(head).empty());
 
     const std::string part =
-        ask("GET /t42/package.pkg HTTP/1.1\r\nRange: bytes=1048570-1048585\r\n");
+        ask(port, "GET /t42/package.pkg HTTP/1.1\r\nRange: bytes=1048570-1048585\r\n");
     EXPECT_EQ(part.rfind("HTTP/1.1 206 Partial Content", 0), 0u);
     EXPECT_NE(part.find("Content-Range: bytes 1048570-1048585/" + std::to_string(kSize)),
               std::string::npos);
@@ -126,16 +128,16 @@ TEST(PackageServer, ServesTheOnePackageInRanges)
     for (std::size_t i = 0; i < bytes.size(); ++i)
         EXPECT_EQ(static_cast<unsigned char>(bytes[i]), (1048570u + i) % 251u);
 
-    const std::string whole = body_of(ask("GET /t42/package.pkg HTTP/1.1\r\n"));
+    const std::string whole = body_of(ask(port, "GET /t42/package.pkg HTTP/1.1\r\n"));
     ASSERT_EQ(whole.size(), kSize);
     EXPECT_EQ(static_cast<unsigned char>(whole[kSize - 1]), (kSize - 1) % 251u);
     EXPECT_EQ(server.sent(), kSize + 16u);
     EXPECT_GE(opened, 2);
 
-    EXPECT_EQ(ask("GET /other/package.pkg HTTP/1.1\r\n").rfind("HTTP/1.1 404", 0), 0u);
-    EXPECT_EQ(
-        ask("GET /t42/package.pkg HTTP/1.1\r\nRange: bytes=99999999-\r\n").rfind("HTTP/1.1 416", 0),
-        0u);
+    EXPECT_EQ(ask(port, "GET /other/package.pkg HTTP/1.1\r\n").rfind("HTTP/1.1 404", 0), 0u);
+    EXPECT_EQ(ask(port, "GET /t42/package.pkg HTTP/1.1\r\nRange: bytes=99999999-\r\n")
+                  .rfind("HTTP/1.1 416", 0),
+              0u);
     server.stop();
     EXPECT_FALSE(server.running());
 }
@@ -150,17 +152,21 @@ TEST(PackageServer, TakesAnAbsoluteAddressAndSaysWhatItWasAsked)
     EXPECT_EQ(request_path("nonsense"), "");
 
     PackageServer server;
+    const int port = hui::testing::free_port();
+    ASSERT_GT(port, 0);
     ASSERT_TRUE(server.start(
-        "t7", 100, [](std::string *) { return std::make_unique<Pattern>(100); }, kPort));
-    const std::string head = ask("HEAD http://127.0.0.1:19063/t7/package.pkg HTTP/1.1\r\n");
+        "t7", 100, [](std::string *) { return std::make_unique<Pattern>(100); }, port));
+    // The installer asks by the whole address it was given.
+    const std::string address = "http://127.0.0.1:" + std::to_string(port) + "/t7/package.pkg";
+    const std::string head = ask(port, "HEAD " + address + " HTTP/1.1\r\n");
     EXPECT_EQ(head.rfind("HTTP/1.1 200 OK", 0), 0u);
     EXPECT_NE(head.find("Last-Modified: Wed, 01 Jan 2025 00:00:00 GMT"), std::string::npos);
     EXPECT_NE(head.find("Date: "), std::string::npos);
-    ask("GET /t7/package.pkg.crc HTTP/1.1\r\n");
-    ask("GET /t7/package.pkg HTTP/1.1\r\nRange: bytes=10-19\r\n");
+    ask(port, "GET /t7/package.pkg.crc HTTP/1.1\r\n");
+    ask(port, "GET /t7/package.pkg HTTP/1.1\r\nRange: bytes=10-19\r\n");
     const std::vector<std::string> requests = server.requests();
     ASSERT_EQ(requests.size(), 3u);
-    EXPECT_EQ(requests[0], "HEAD http://127.0.0.1:19063/t7/package.pkg HTTP/1.1 -> 200");
+    EXPECT_EQ(requests[0], "HEAD " + address + " HTTP/1.1 -> 200");
     EXPECT_EQ(requests[1], "GET /t7/package.pkg.crc HTTP/1.1 -> 404");
     EXPECT_EQ(requests[2], "GET /t7/package.pkg HTTP/1.1 -> 206 10-19");
     server.stop();
