@@ -220,8 +220,7 @@ int main(void)
         memset(&config, 0, sizeof(config));
         config.port = 445;
         snprintf(config.computer, sizeof(config.computer), "PS5");
-        smb_set_password(&config, settings.user[0] != 0 ? settings.user : "ps5",
-                         settings.password);
+        smb_set_password(&config, settings.user[0] != 0 ? settings.user : "ps5", settings.password);
         memset(settings.password, 0, sizeof(settings.password));
         watch.drives = find_drives(&config);
         config.keep_going = keep_going;

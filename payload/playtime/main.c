@@ -14,11 +14,10 @@
 // The idea and the table's layout come from PlayTime by ghost1372 (MIT).
 //
 // Before that, the apps the system has installed: ORION's sandbox cannot see
-// /user/app (or extended storage's user/app) either, and asking a console FTP server for it (what ORION did
-// alone before) needs one to be running. For each app this copies its
-// metadata (param.json, or a PS4 title's param.sfo) and its icon into
-// /data/orion/system-apps/<ID>/, once, and lists the IDs in index.txt
-// (orion/registered_titles.hpp reads them), and the add-ons in
+// /user/app (or extended storage's user/app) either, and asking a console FTP server for it (what
+// ORION did alone before) needs one to be running. For each app this copies its metadata
+// (param.json, or a PS4 title's param.sfo) and its icon into /data/orion/system-apps/<ID>/, once,
+// and lists the IDs in index.txt (orion/registered_titles.hpp reads them), and the add-ons in
 // /user/addcont in addcont.txt. Then the home-screen pictures
 // ORION asks for in /data/orion/system-want.txt ("pic0 <ID>" a line) go to
 // /data/orion/backdrops/<ID>.png, and the console's screenshots saved as JPG
@@ -222,8 +221,8 @@ static void list_root(const char *root, int *copied)
         snprintf(own, sizeof(own), "%s/app", root);
         if (!exists(to) && !exists(sfo))
         {
-            const char *const json[] = {"/user/appmeta", "/param.json", meta, "/param.json",
-                                        own, "/sce_sys/param.json"};
+            const char *const json[] = {"/user/appmeta", "/param.json", meta,
+                                        "/param.json",   own,           "/sce_sys/param.json"};
             const char *const ps4[] = {"/system_data/priv/appmeta", "/param.sfo", own,
                                        "/sce_sys/param.sfo"};
             int got = copy_first(json, 3, id, to, 1u << 20);
@@ -234,8 +233,8 @@ static void list_root(const char *root, int *copied)
         snprintf(to, sizeof(to), "%s/icon0.png", dir);
         if (!exists(to))
         {
-            const char *const icon[] = {"/user/appmeta", "/icon0.png", meta, "/icon0.png",
-                                        own, "/sce_sys/icon0.png"};
+            const char *const icon[] = {"/user/appmeta", "/icon0.png", meta,
+                                        "/icon0.png",    own,          "/sce_sys/icon0.png"};
             copy_first(icon, 3, id, to, 8u << 20);
         }
         memcpy(app_index + index_used, id, 9);
@@ -394,8 +393,8 @@ static played_t *entry(const char *id)
 // the most played one's time, and the latest date of any.
 static void read_table(sqlite3 *db, const char *table)
 {
-    char *sql = sqlite3_mprintf(
-        "SELECT titleId, playedTimeOnConsole, lastPlayedDate FROM \"%w\"", table);
+    char *sql =
+        sqlite3_mprintf("SELECT titleId, playedTimeOnConsole, lastPlayedDate FROM \"%w\"", table);
     sqlite3_stmt *statement = NULL;
     if (sql == NULL)
         return;
@@ -440,8 +439,8 @@ static int write_out(void)
     {
         if (titles[i].seconds <= 0)
             continue;
-        const int wrote = snprintf(text + used, sizeof(text) - used, "%s\t%lld\t%s\n",
-                                   titles[i].id, titles[i].seconds, titles[i].last);
+        const int wrote = snprintf(text + used, sizeof(text) - used, "%s\t%lld\t%s\n", titles[i].id,
+                                   titles[i].seconds, titles[i].last);
         if (wrote < 0 || (size_t)wrote >= sizeof(text) - used)
             break;
         used += (size_t)wrote;
@@ -471,8 +470,8 @@ static int write_out(void)
 static void read_sizes(sqlite3 *db)
 {
     sqlite3_stmt *statement = NULL;
-    if (sqlite3_prepare_v2(db, "SELECT titleId, size FROM tbl_contentinfo", -1, &statement,
-                           NULL) != SQLITE_OK)
+    if (sqlite3_prepare_v2(db, "SELECT titleId, size FROM tbl_contentinfo", -1, &statement, NULL) !=
+        SQLITE_OK)
     {
         say("sizes: %s", sqlite3_errmsg(db));
         return;

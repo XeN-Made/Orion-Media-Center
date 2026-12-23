@@ -172,8 +172,7 @@ void smb_md5(const void *data, size_t size, uint8_t out[16])
     md_digest(md5_block, data, size, out);
 }
 
-void smb_hmac_md5(const void *key, size_t key_size, const void *data, size_t size,
-                  uint8_t out[16])
+void smb_hmac_md5(const void *key, size_t key_size, const void *data, size_t size, uint8_t out[16])
 {
     // Every key NTLM hands it is 16 bytes: no hashing of long keys needed,
     // but a long one is cut rather than overrun.

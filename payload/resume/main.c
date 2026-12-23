@@ -1,4 +1,4 @@
-// ORION Media Center - ORION's rest-mode watcher: opens ORION when the console wakes on the home screen.
+// ORION Media Center - Rest-mode watcher: opens ORION when the console wakes on the home screen.
 // Copyright (C) 2026 BlackBearReloaded
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -41,11 +41,11 @@
 #define LOG_PATH "/data/orion/resume.txt"
 #define TICK_PATH "/data/orion/resume-tick.txt" // rewritten every tick: was it alive, and when
 #define FALLBACK_TITLE "PPSA99062"
-#define WATCH_PORT 10161     // held while a watcher runs: one at a time
-#define TICK_S 2             // how often it looks at the clock
-#define REST_GAP_S 8         // a tick this much longer than asked was a rest (one of 21 s was seen)
-#define SETTLE_S 6           // after a wake: the home screen comes back first
-#define USER_WAIT_S 120      // waiting for someone to sign in after the wake
+#define WATCH_PORT 10161  // held while a watcher runs: one at a time
+#define TICK_S 2          // how often it looks at the clock
+#define REST_GAP_S 8      // a tick this much longer than asked was a rest (one of 21 s was seen)
+#define SETTLE_S 6        // after a wake: the home screen comes back first
+#define USER_WAIT_S 120   // waiting for someone to sign in after the wake
 #define LAUNCH_WAIT_S 300 // a wake often stops on the profile screen: until one is picked
 
 typedef struct launch_param
@@ -85,8 +85,8 @@ static void say(const char *format, ...)
 static void tick(long long wall, long long up)
 {
     char text[96];
-    const int length = snprintf(text, sizeof(text), "wall %lld up %lld pid %d\n", wall, up,
-                                (int)getpid());
+    const int length =
+        snprintf(text, sizeof(text), "wall %lld up %lld pid %d\n", wall, up, (int)getpid());
     const int fd = open(TICK_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0)
         return;
@@ -235,8 +235,7 @@ static void open_orion(void)
             return;
         }
     }
-    say("the system did not take %s in %d s: giving up until the next wake", title,
-        LAUNCH_WAIT_S);
+    say("the system did not take %s in %d s: giving up until the next wake", title, LAUNCH_WAIT_S);
 }
 
 int main(void)

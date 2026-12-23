@@ -30,61 +30,62 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
 #define SMB_MAX_SHARES 16
 
-typedef struct
-{
-    char name[32];  // as Windows shows it: "usb0"
-    char path[256]; // where it is: "/mnt/usb0"
-} smb_share_t;
+    typedef struct
+    {
+        char name[32];  // as Windows shows it: "usb0"
+        char path[256]; // where it is: "/mnt/usb0"
+    } smb_share_t;
 
-typedef struct
-{
-    int port;
-    char computer[16]; // the name it gives itself ("PS5"), upper case
-    char user[64];     // compared without regard to case
-    uint8_t nt_hash[16];
-    int read_only;
-    smb_share_t shares[SMB_MAX_SHARES];
-    int share_count;
-    // Asked about once a second; 0 ends smb_serve. NULL: forever.
-    int (*keep_going)(void *context);
-    void *context;
-    // A line for the log (no newline), or NULL for none.
-    void (*log)(void *context, const char *line);
-    // How long a connection may take to sign in before it loses its place,
-    // in milliseconds; 0 for the usual thirty seconds (the tests wait less).
-    int sign_in_ms;
-} smb_config_t;
+    typedef struct
+    {
+        int port;
+        char computer[16]; // the name it gives itself ("PS5"), upper case
+        char user[64];     // compared without regard to case
+        uint8_t nt_hash[16];
+        int read_only;
+        smb_share_t shares[SMB_MAX_SHARES];
+        int share_count;
+        // Asked about once a second; 0 ends smb_serve. NULL: forever.
+        int (*keep_going)(void *context);
+        void *context;
+        // A line for the log (no newline), or NULL for none.
+        void (*log)(void *context, const char *line);
+        // How long a connection may take to sign in before it loses its place,
+        // in milliseconds; 0 for the usual thirty seconds (the tests wait less).
+        int sign_in_ms;
+    } smb_config_t;
 
-void smb_set_password(smb_config_t *config, const char *user, const char *password);
-int smb_add_share(smb_config_t *config, const char *name, const char *path);
+    void smb_set_password(smb_config_t *config, const char *user, const char *password);
+    int smb_add_share(smb_config_t *config, const char *name, const char *path);
 
-// Listens on config->port (all addresses) and serves until keep_going says
-// stop. 0 when it stopped as asked, else the errno of what failed (EADDRINUSE:
-// another server has the port).
-int smb_serve(const smb_config_t *config);
+    // Listens on config->port (all addresses) and serves until keep_going says
+    // stop. 0 when it stopped as asked, else the errno of what failed (EADDRINUSE:
+    // another server has the port).
+    int smb_serve(const smb_config_t *config);
 
-// ---- exposed for the tests ----
+    // ---- exposed for the tests ----
 
-// Checks an NTLMv2 response against the password's hash; on success the
-// session's base key goes to session_key. 1 when it matches.
-int smb_ntlmv2_check(const uint8_t nt_hash[16], const char *user, const char *domain,
-                     const uint8_t server_challenge[8], const uint8_t *response,
-                     size_t response_size, uint8_t session_key[16]);
+    // Checks an NTLMv2 response against the password's hash; on success the
+    // session's base key goes to session_key. 1 when it matches.
+    int smb_ntlmv2_check(const uint8_t nt_hash[16], const char *user, const char *domain,
+                         const uint8_t server_challenge[8], const uint8_t *response,
+                         size_t response_size, uint8_t session_key[16]);
 
-// A path a client asked for (UTF-16LE, backslashes) under a share's root, as
-// UTF-8 with slashes. 0 for a name that leaves the share ("..") or names a
-// stream (":"), else the length written.
-size_t smb_share_path(const char *root, const uint8_t *name, size_t name_size, char *out,
-                      size_t out_size);
+    // A path a client asked for (UTF-16LE, backslashes) under a share's root, as
+    // UTF-8 with slashes. 0 for a name that leaves the share ("..") or names a
+    // stream (":"), else the length written.
+    size_t smb_share_path(const char *root, const uint8_t *name, size_t name_size, char *out,
+                          size_t out_size);
 
-// Windows' wildcards over a name: * ? and the DOS forms < > ". Without
-// regard to case.
-int smb_wildcard_match(const char *pattern, const char *name);
+    // Windows' wildcards over a name: * ? and the DOS forms < > ". Without
+    // regard to case.
+    int smb_wildcard_match(const char *pattern, const char *name);
 
 #ifdef __cplusplus
 }

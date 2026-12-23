@@ -5,9 +5,9 @@
 // For a jailbreak's autoloader: add this ELF to the payloads it sends after
 // the exploit (it ships as /data/homebrew/<ORION's title ID>/assets/payloads/
 // orion-autostart.elf). It opens the title in /data/orion/title.txt, which
-// ORION writes as it starts, so it follows ORION to a new title ID. A title cannot start while another app is in
-// front, and a browser-based jailbreak still has the browser in front when
-// its payloads run, so the payload waits:
+// ORION writes as it starts, so it follows ORION to a new title ID. A title cannot start while
+// another app is in front, and a browser-based jailbreak still has the browser in front when its
+// payloads run, so the payload waits:
 //
 //   - nothing in front (the autoloader ran from the home screen): ORION
 //     opens after a moment, once the system has settled;

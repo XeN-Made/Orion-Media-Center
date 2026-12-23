@@ -78,8 +78,10 @@ exceptions, or RTTI without a separate runtime and firmware validation.
 
 The repository uses the same focused Clang policy as the CPython PS5 project:
 `make format-check` enforces `.clang-format`, while `make tidy` runs the Clang
-core and security analyzers configured by `.clang-tidy`. `make lint` runs both
-plus attribution, JSON, shell-syntax, local-path, and whitespace checks.
+core and security analyzers configured by `.clang-tidy`. Both cover the app,
+the PC renderer, the tests and the helper programs in `payload/`. `make lint`
+runs both plus attribution, JSON, shell-syntax, local-path, and whitespace
+checks.
 
 ## Commands
 

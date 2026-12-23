@@ -49,7 +49,6 @@
 // The helper stays until the title closes when it has something to watch
 // for, and ends at once otherwise.
 
-
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -68,7 +67,7 @@
 #include <unistd.h>
 
 #define REQUEST_PATH "/data/orion/launch-request.txt"
-#define FRESH_REQUEST_S 120     // a launch request older than this is a leftover
+#define FRESH_REQUEST_S 120 // a launch request older than this is a leftover
 #define LOG_PATH "/data/orion/launch-helper.txt"
 // ORION's own folder, for when /data/orion does not take the helper's files.
 #define LOG_FALLBACK "/data/orion/launch-helper.txt"
@@ -76,7 +75,7 @@
 #define SMP_PORT 10101 // ShadowMountPlus's API, for removing games
 #define WAIT_FOR_LAUNCH_MS 15000
 #define WAIT_FOR_TITLE_MS 20000
-#define TITLE_READS_MS 15000 // after it is up, before its files go back
+#define TITLE_READS_MS 15000  // after it is up, before its files go back
 #define REFUSED_GRACE_MS 8000 // a refused title that still comes up, within this
 // The system's answer while the app before is still being torn down. Seen on
 // players' consoles for web-based homebrew a second after ORION closed, and
@@ -85,7 +84,7 @@
 #define LAUNCH_BUSY 0x80940033
 #define BUSY_RETRY_MS 12000
 #define BUSY_STEP_MS 1000
-#define GONE_FOR_MS 1000     // no app in front this long: the title has closed
+#define GONE_FOR_MS 1000 // no app in front this long: the title has closed
 #define POLL_MS 100
 #define MAX_ARGUMENTS 16
 #define MAX_INSTALLS 4
@@ -113,7 +112,8 @@ int sceSystemServiceGetAppIdOfRunningBigApp(void);
 int sceSystemServiceLaunchApp(const char *title_id, char **argv, launch_param_t *param);
 int sceUserServiceInitialize(void *params);
 int sceUserServiceGetForegroundUser(int *user);
-int sceKernelSendNotificationRequest(int device, notify_request_t *request, size_t size, int blocking);
+int sceKernelSendNotificationRequest(int device, notify_request_t *request, size_t size,
+                                     int blocking);
 
 static void say(const char *format, ...)
 {
@@ -268,8 +268,7 @@ static void restore(installed_t *file)
     snprintf(backup, sizeof(backup), "%s.orion-backup", file->path);
     snprintf(absent, sizeof(absent), "%s.orion-absent", file->path);
     if (access(backup, F_OK) == 0)
-        say(rename(backup, file->path) == 0 ? "restored %s" : "could not restore %s",
-            file->path);
+        say(rename(backup, file->path) == 0 ? "restored %s" : "could not restore %s", file->path);
     else if (access(absent, F_OK) == 0)
     {
         remove(file->path);
@@ -358,7 +357,8 @@ static int smp_post(const char *path, const char *json, char *body, size_t size)
                                 "application/json\r\nContent-Length: %zu\r\nConnection: "
                                 "close\r\n\r\n%s",
                                 path, strlen(json), json);
-    if (length <= 0 || length >= (int)sizeof(request) || send(fd, request, (size_t)length, 0) != length)
+    if (length <= 0 || length >= (int)sizeof(request) ||
+        send(fd, request, (size_t)length, 0) != length)
     {
         close(fd);
         return -1;
@@ -472,11 +472,12 @@ static int remove_once(int erase, const char *id, const char *name, int first, i
     static char body[16384];
     *busy = 0;
     char json[128];
-    snprintf(json, sizeof(json), "{\"title_id\": \"%s\"%s}", id, erase ? ", \"confirm\": true" : "");
+    snprintf(json, sizeof(json), "{\"title_id\": \"%s\"%s}", id,
+             erase ? ", \"confirm\": true" : "");
     if (!erase)
     {
-        const int ok = smp_call("/api/v1/games/uninstall", json, body, sizeof(body), error,
-                                error_size);
+        const int ok =
+            smp_call("/api/v1/games/uninstall", json, body, sizeof(body), error, error_size);
         *busy = !ok && still_closing(body, "error_reason", error);
         say("uninstall %s: %s", id, ok ? "done" : error);
         return ok;
@@ -521,7 +522,8 @@ static int remove_once(int erase, const char *id, const char *name, int first, i
     }
     if (active)
     {
-        snprintf(error, error_size, "the delete is taking too long; ShadowMountPlus is still on it");
+        snprintf(error, error_size,
+                 "the delete is taking too long; ShadowMountPlus is still on it");
         return 0;
     }
     // The files are gone, which is what was asked: a refused uninstall now
@@ -564,7 +566,8 @@ static void write_result(const char *path, const char *kind, int ok, const char 
     char line[512];
     const int length = snprintf(line, sizeof(line), "%s %d %s\t%s\n", kind, ok, id, message);
     if (length > 0)
-        write_shared(path, line, (size_t)(length < (int)sizeof(line) ? length : (int)sizeof(line) - 1));
+        write_shared(path, line,
+                     (size_t)(length < (int)sizeof(line) ? length : (int)sizeof(line) - 1));
 }
 
 typedef struct launch_job
@@ -575,6 +578,13 @@ typedef struct launch_job
     volatile int done;
     volatile int result;
 } launch_job_t;
+
+// A title ID into a job. Every caller has checked it (is_title_id: nine
+// characters), and the copy is bounded all the same.
+static void set_title(launch_job_t *job, const char *title)
+{
+    snprintf(job->title, sizeof(job->title), "%s", title);
+}
 
 // The launch request can block while the system brings the title up, so it
 // runs on its own thread and the main one keeps the log going.
@@ -741,13 +751,15 @@ static void refresh_home_screen(const char *title, const char *target)
         {
             snprintf(to, sizeof(to), places[p], title, pictures[i]);
             if (access(to, F_OK) == 0 && !same_file(from, to))
-                say(copy_file(from, to) ? "home screen: %s" : "home screen: could not write %s", to);
+                say(copy_file(from, to) ? "home screen: %s" : "home screen: could not write %s",
+                    to);
         }
         if (i == 0)
         {
             snprintf(to, sizeof(to), "/user/app/%s/icon0.png", title);
             if (access(to, F_OK) == 0 && !same_file(from, to))
-                say(copy_file(from, to) ? "home screen: %s" : "home screen: could not write %s", to);
+                say(copy_file(from, to) ? "home screen: %s" : "home screen: could not write %s",
+                    to);
         }
     }
 }
@@ -856,8 +868,7 @@ static int apply_update(const char *title, const char *stage, const char *target
 // <target>/update-result.txt: "1 <version>" or "0 <version>\t<why>".
 // In ORION's own folder (<target>/update-result.txt), where the helper can
 // write, as it does remove-result.txt; ORION's data folder it may not.
-static void write_update_result(const char *stage, const char *target, int ok,
-                                const char *error)
+static void write_update_result(const char *stage, const char *target, int ok, const char *error)
 {
     char version[64] = "";
     char path[1024];
@@ -869,8 +880,8 @@ static void write_update_result(const char *stage, const char *target, int ok,
         *newline = '\0';
     snprintf(path, sizeof(path), "%s/update-result.txt", target);
     char text[512];
-    const int length = snprintf(text, sizeof(text), "%d %s%s%s\n", ok, version, ok ? "" : "\t",
-                                ok ? "" : error);
+    const int length =
+        snprintf(text, sizeof(text), "%d %s%s%s\n", ok, version, ok ? "" : "\t", ok ? "" : error);
     write_shared(path, text, (size_t)length);
 }
 
@@ -897,8 +908,8 @@ static int update_allowed(const char *title, const char *stage, const char *targ
     const size_t title_length = strlen(title);
     const size_t target_length = strlen(target);
     return staged_for(title, stage) && strncmp(stage, UPDATE_ROOT, strlen(UPDATE_ROOT)) == 0 &&
-           strstr(stage, "..") == NULL &&
-           strstr(target, "..") == NULL && target_length > title_length + 1 &&
+           strstr(stage, "..") == NULL && strstr(target, "..") == NULL &&
+           target_length > title_length + 1 &&
            strcmp(target + target_length - title_length, title) == 0 &&
            target[target_length - title_length - 1] == '/' &&
            (strncmp(target, "/data/homebrew/", 15) == 0 || strncmp(target, "/mnt/", 5) == 0);
@@ -909,9 +920,9 @@ static int update_allowed(const char *title, const char *stage, const char *targ
 // @space: every drive that answers, as Settings, Storage shows them.
 static int write_space(void)
 {
-    static const char *const mounts[] = {"/user",      "/mnt/ext0", "/mnt/ext1", "/mnt/usb0",
-                                         "/mnt/usb1",  "/mnt/usb2", "/mnt/usb3", "/mnt/usb4",
-                                         "/mnt/usb5",  "/mnt/usb6", "/mnt/usb7"};
+    static const char *const mounts[] = {"/user",     "/mnt/ext0", "/mnt/ext1", "/mnt/usb0",
+                                         "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/usb4",
+                                         "/mnt/usb5", "/mnt/usb6", "/mnt/usb7"};
     static char text[2048];
     size_t used = 0;
     for (size_t i = 0; i < sizeof(mounts) / sizeof(mounts[0]); ++i)
@@ -921,7 +932,8 @@ static int write_space(void)
         if (statfs(mounts[i], &info) != 0 || info.f_blocks == 0)
             continue;
         const unsigned long long unit = (unsigned long long)info.f_bsize;
-        const unsigned long long available = info.f_bavail > 0 ? (unsigned long long)info.f_bavail : 0;
+        const unsigned long long available =
+            info.f_bavail > 0 ? (unsigned long long)info.f_bavail : 0;
         // The console's own storage is /data to ORION; /user is the same partition.
         const char *name = i == 0 ? "/data" : mounts[i];
         const int wrote = snprintf(text + used, sizeof(text) - used, "%s\t%llu\t%llu\n", name,
@@ -971,8 +983,8 @@ int main(void)
         return 1;
     // A request is used once.
     remove(REQUEST_PATH);
-    if (strncmp(request, "@space", 6) == 0 && (request[6] == '\0' || request[6] == '\n' ||
-                                                request[6] == '\r'))
+    if (strncmp(request, "@space", 6) == 0 &&
+        (request[6] == '\0' || request[6] == '\n' || request[6] == '\r'))
         return write_space();
 
     static launch_job_t job;
@@ -987,8 +999,8 @@ int main(void)
     const char *remove_id = NULL;
     const char *remove_name = NULL;
     const char *remove_result = NULL;
-    const char *fallback_to = NULL;   // @fallback
-    const char *update_stage = NULL;  // @update
+    const char *fallback_to = NULL;  // @fallback
+    const char *update_stage = NULL; // @update
     const char *update_target = NULL;
     int line_number = 0;
     int arguments = 0;
@@ -1011,7 +1023,7 @@ int main(void)
                 say("request is not a title ID: \"%.20s\"", line);
                 return 1;
             }
-            strcpy(job.title, line);
+            set_title(&job, line);
         }
         else if (strncmp(line, "@install ", 9) == 0)
         {
@@ -1147,7 +1159,7 @@ int main(void)
             {
                 static launch_job_t back;
                 memset(&back, 0, sizeof(back));
-                strcpy(back.title, return_to != NULL ? return_to : fallback_to);
+                set_title(&back, return_to != NULL ? return_to : fallback_to);
                 launch_patiently(&back);
             }
             return 1;
@@ -1180,7 +1192,7 @@ int main(void)
             {
                 static launch_job_t back;
                 memset(&back, 0, sizeof(back));
-                strcpy(back.title, return_to != NULL ? return_to : fallback_to);
+                set_title(&back, return_to != NULL ? return_to : fallback_to);
                 launch_patiently(&back);
             }
             return 1;
@@ -1205,8 +1217,7 @@ int main(void)
     int note_out = 0;
     for (int i = 0; i < file_count; ++i)
         note_out |= strcmp(files[i].path, kPs5sx2Note) == 0;
-    const int watching =
-        (return_to != NULL || record_id != NULL || note_out) && title_app > 0;
+    const int watching = (return_to != NULL || record_id != NULL || note_out) && title_app > 0;
     while (!restored || watching)
     {
         usleep(POLL_MS * 1000);
@@ -1247,7 +1258,7 @@ int main(void)
         {
             static launch_job_t back;
             memset(&back, 0, sizeof(back));
-            strcpy(back.title, return_to);
+            set_title(&back, return_to);
             launch_patiently(&back);
         }
         break;

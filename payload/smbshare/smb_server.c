@@ -101,7 +101,7 @@ enum
 #define FLAG_RELATED 0x4u
 #define FLAG_SIGNED 0x8u
 
-#define MAX_IO (1u << 20)                // reads and writes, with large MTU
+#define MAX_IO (1u << 20)                  // reads and writes, with large MTU
 #define MAX_MESSAGE (MAX_IO + (64u << 10)) // the largest message taken in
 #define MAX_REPLY 0xffffffu // all the three bytes before a message can say of its length
 #define MAX_HANDLES 512
@@ -1057,7 +1057,7 @@ typedef struct
     const uint8_t *body; // its body
     size_t size;         // header and body, to the next command or the end
     int related;
-    size_t response;     // where its response's header starts in c->out
+    size_t response; // where its response's header starts in c->out
 } request_t;
 
 #define RESPONSE(c, r) ((c)->out.data + (r)->response)
@@ -1206,7 +1206,8 @@ static uint32_t do_tree_connect(conn_t *c, const request_t *r, uint32_t *tree_id
         return ST_INVALID_PARAMETER;
     const uint8_t *path16 = request_bytes(r, rd16(r->body + 4), rd16(r->body + 6));
     char path[300];
-    if (path16 == NULL || utf16_to_utf8(path16, rd16(r->body + 6), path, sizeof(path)) == (size_t)-1)
+    if (path16 == NULL ||
+        utf16_to_utf8(path16, rd16(r->body + 6), path, sizeof(path)) == (size_t)-1)
         return ST_BAD_NETWORK_NAME;
     const char *name = strrchr(path, '\\');
     name = name != NULL ? name + 1 : path;
@@ -1239,7 +1240,7 @@ static uint32_t do_tree_connect(conn_t *c, const request_t *r, uint32_t *tree_id
         return ST_UNSUCCESSFUL;
     uint8_t *b = c->out.data + at;
     wr16(b, 16);
-    b[2] = share < 0 ? 2 : 1; // PIPE or DISK
+    b[2] = share < 0 ? 2 : 1;            // PIPE or DISK
     wr32(b + 4, share < 0 ? 0u : 0x30u); // no client-side caching
     wr32(b + 12, c->config->read_only || share < 0 ? 0x001200a9u : 0x001f01ffu);
     if (share >= 0)
@@ -1322,7 +1323,7 @@ static uint32_t do_create(conn_t *c, const request_t *r, int share, uint32_t tre
         if (at == (size_t)-1)
             return ST_UNSUCCESSFUL;
         uint8_t *b = c->out.data + at;
-        wr32(b + 4, 1); // opened
+        wr32(b + 4, 1);     // opened
         wr32(b + 56, 0x80); // NORMAL
         wr64(b + 64, (uint64_t)slot + 1);
         wr64(b + 72, (uint64_t)slot + 1);
@@ -1398,7 +1399,9 @@ static uint32_t do_create(conn_t *c, const request_t *r, int share, uint32_t tre
         h->is_dir = 1;
     else
     {
-        const int flags = (action == 0 || action == 3) ? O_RDWR | O_TRUNC : writes ? O_RDWR : O_RDONLY;
+        const int flags = (action == 0 || action == 3) ? O_RDWR | O_TRUNC
+                          : writes                     ? O_RDWR
+                                                       : O_RDONLY;
         h->fd = open(h->path, flags);
         if (h->fd < 0 && flags == O_RDWR && (errno == EACCES || errno == EROFS))
             h->fd = open(h->path, O_RDONLY); // asked for more than it needs, often
@@ -1497,7 +1500,7 @@ static void rpc_answer(conn_t *c, handle_t *h, const uint8_t *in, size_t n)
     if (type == 11 && n >= 28) // bind
     {
         ndr32(&out, 4280u | 4280u << 16); // max transmit and receive fragments
-        ndr32(&out, 0x53f0);             // association group
+        ndr32(&out, 0x53f0);              // association group
         static const char kAddress[] = "\\PIPE\\srvsvc";
         const size_t at = buf_add(&out, 2);
         if (at != (size_t)-1)
@@ -1626,8 +1629,8 @@ static uint32_t do_read(conn_t *c, const request_t *r)
     size_t got = 0;
     while (got < length)
     {
-        const ssize_t n = pread(h->fd, c->out.data + at + 16 + got, length - got,
-                                (off_t)(offset + got));
+        const ssize_t n =
+            pread(h->fd, c->out.data + at + 16 + got, length - got, (off_t)(offset + got));
         if (n < 0 && errno == EINTR)
             continue;
         if (n < 0)
@@ -2129,8 +2132,8 @@ static uint32_t do_query_info(conn_t *c, const request_t *r)
             wr32(c->out.data + at + 8, (uint32_t)size);
             return ST_BUFFER_TOO_SMALL;
         }
-        if (!(type == 1 && (info_class == 9 || info_class == 18 || info_class == 48 ||
-                            info_class == 22)) &&
+        if (!(type == 1 &&
+              (info_class == 9 || info_class == 18 || info_class == 48 || info_class == 22)) &&
             !(type == 2 && (info_class == 1 || info_class == 5)))
             return ST_INFO_LENGTH_MISMATCH;
         size = room;
@@ -2173,14 +2176,15 @@ static uint32_t do_set_info(conn_t *c, const request_t *r)
         {
             const uint64_t accessed = rd64(in + 8);
             const uint64_t written = rd64(in + 16);
-            if ((written != 0 && written != UINT64_MAX) || (accessed != 0 && accessed != UINT64_MAX))
+            if ((written != 0 && written != UINT64_MAX) ||
+                (accessed != 0 && accessed != UINT64_MAX))
             {
                 struct stat st;
                 if (stat_handle(h, &st) == 0)
                 {
                     struct timeval times[2];
-                    times[0].tv_sec = accessed != 0 && accessed != UINT64_MAX ? unix_time(accessed)
-                                                                              : st.st_atime;
+                    times[0].tv_sec =
+                        accessed != 0 && accessed != UINT64_MAX ? unix_time(accessed) : st.st_atime;
                     times[0].tv_usec = 0;
                     times[1].tv_sec =
                         written != 0 && written != UINT64_MAX ? unix_time(written) : st.st_mtime;
@@ -2220,8 +2224,8 @@ static uint32_t do_set_info(conn_t *c, const request_t *r)
     case 13: // Disposition
     case 64: // DispositionEx
     {
-        const int remove = info_class == 13 ? (length >= 1 && in[0] != 0)
-                                            : (length >= 4 && (rd32(in) & 1u) != 0);
+        const int remove =
+            info_class == 13 ? (length >= 1 && in[0] != 0) : (length >= 4 && (rd32(in) & 1u) != 0);
         if (remove && h->is_dir && !folder_is_empty(h->path))
             return ST_DIRECTORY_NOT_EMPTY;
         h->delete_pending = remove;
@@ -2651,7 +2655,7 @@ static void *serve_connection(void *argument)
         // time. (The patience was once per read, and a byte now and then
         // kept a place for ever.)
         int64_t deadline = now_ms() + (c->config->sign_in_ms > 0 ? c->config->sign_in_ms
-                                                                    : SIGN_IN_WITHIN_S * 1000);
+                                                                 : SIGN_IN_WITHIN_S * 1000);
         for (;;)
         {
             // Signed in: an idle drive stays connected as long as it likes.

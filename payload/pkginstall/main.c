@@ -281,8 +281,7 @@ int main(void)
     }
     // Unknown firmware: the newer rules, as most consoles run 10 or later.
     const uint64_t init_as = firmware == 0 || firmware >= 10 ? SYSTEM_AUTHID : SHELLCORE_AUTHID;
-    const uint64_t install_as =
-        firmware == 0 || firmware >= 11 ? SYSTEM_AUTHID : SHELLCORE_AUTHID;
+    const uint64_t install_as = firmware == 0 || firmware >= 11 ? SYSTEM_AUTHID : SHELLCORE_AUTHID;
     kernel_set_ucred_authid(self, init_as);
     say("firmware %d; initializing the installer as %016llx", firmware,
         (unsigned long long)init_as);

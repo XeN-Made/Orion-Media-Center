@@ -51,6 +51,25 @@ if (( ${#app_c_sources[@]} )); then
     run_tidy app_c_sources -std=c11 -isystem "$sdk/target/include"
 fi
 
+# The helper programs ORION sends to the console (payload/). Each is built on
+# its own with the payload SDK's compiler, so nothing above reaches them. The
+# SMB server's portable part is analysed as the PC builds it (the unit tests
+# and tools/smb-share-host.sh do); the programs themselves against the SDK's
+# headers, and PacBrew's for the play-time reader's SQLite.
+mapfile -d '' helper_host_sources < <(find "$root/payload/smbshare" -maxdepth 1 -type f \
+    -name '*.c' ! -name 'main.c' -print0)
+if (( ${#helper_host_sources[@]} )); then
+    run_tidy helper_host_sources -std=c11
+fi
+mapfile -d '' helper_sources < <(find "$root/payload" -mindepth 2 -maxdepth 2 -type f \
+    -name 'main.c' -print0)
+if (( ${#helper_sources[@]} )); then
+    pacbrew_root=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["root"])' \
+        "$(bash "$root/tools/setup-pacbrew-dependencies.sh" --resolve)")
+    run_tidy helper_sources -std=c11 -isystem "$sdk/target/include" \
+        -isystem "$pacbrew_root/user/homebrew/include"
+fi
+
 # The headers of the PacBrew ports the app links (libcurl, for ORION's box
 # art), as system headers: the analyzer checks this code, not theirs.
 pacbrew_includes=()
