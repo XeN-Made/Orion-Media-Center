@@ -213,6 +213,49 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  # The same tests under ThreadSanitizer, for the code that works on threads of its own
+  # (the picture decoder, the copies, the downloads, the SMB share). A job of its own that
+  # the release does not wait for: a race found here fails this check and holds nothing back.
+  race:
+    name: Race check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.deps/ccache
+      CCACHE_MAXSIZE: 500M
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install native toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-18 make ninja-build ccache tar wget
+
+      # Objects built for ThreadSanitizer are no use to the other job, and its objects are
+      # none to this one: a cache of its own, under a key the other never restores.
+      - name: Restore compiler cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .deps/ccache
+          key: ccache-race-${{ runner.os }}-${{ runner.arch }}-clang18-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-race-${{ runner.os }}-${{ runner.arch }}-clang18-
+
+      # ThreadSanitizer expects the address space laid out its way. Under the widest
+      # randomisation a kernel offers it stops before the first test ("unexpected memory
+      # mapping"); 28 bits is what it is known to work with.
+      - name: Narrow address space randomisation
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Run host GoogleTest suite under ThreadSanitizer
+        run: BUILD_JOBS=$(nproc) USE_CCACHE=1 make test-race
+
+      - name: Report compiler cache statistics
+        if: always()
+        run: ccache --show-stats
+
   release:
     name: GitHub release
     if: needs.build.outputs.release == 'true'

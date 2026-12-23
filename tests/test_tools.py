@@ -236,6 +236,36 @@ class ToolTests(unittest.TestCase):
         self.assertIn("--json assets --jq '.assets[].name'", workflow)
         self.assertIn("::warning title=Release files not from this run::", workflow)
 
+    def test_race_check_is_a_job_the_release_does_not_wait_for(self):
+        workflow = (ROOT / ".github/workflows/tooling.yml").read_text(encoding="utf-8")
+        build = workflow.index("\n  build:\n")
+        race = workflow.index("\n  race:\n")
+        release = workflow.index("\n  release:\n")
+        self.assertLess(build, race)
+        self.assertLess(race, release)
+        job = workflow[race:release]
+        self.assertIn("make test-race\n", job)
+        self.assertNotIn("make test-race", workflow[build:race])
+        # A race found fails its own check; the release waits for the build alone.
+        self.assertEqual(workflow.count("needs:"), 1)
+        self.assertIn("    needs: build\n", workflow[release:])
+        self.assertNotIn("needs.race", workflow)
+        # ThreadSanitizer's objects have a cache of their own: neither job restores
+        # the other's.
+        self.assertIn("key: ccache-race-", job)
+        self.assertIn("            ccache-race-", job)
+        self.assertNotIn("ccache-race-", workflow[build:race])
+        self.assertNotIn(" ccache-${{", job)
+        # It runs the same pinned actions as the build, and no others.
+        used = [line.strip() for line in job.splitlines() if "uses:" in line]
+        self.assertEqual(len(used), 2)
+        for line in used:
+            self.assertIn(line, workflow[build:race])
+        # No write access and no secrets in a job that only tests.
+        self.assertNotIn("permissions:", job)
+        self.assertNotIn("secrets.", job)
+        self.assertNotIn("github.token", job)
+
     def test_pull_request_builds_are_named_and_labelled(self):
         workflow = (ROOT / ".github/workflows/tooling.yml").read_text(encoding="utf-8")
         self.assertIn(

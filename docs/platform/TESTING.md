@@ -17,10 +17,12 @@ hardware can prove.
 
 GitHub Actions runs `make test-unit` and `make test-integration` as separate
 Ubuntu steps, so every pull request executes both layers with clear failure
-reporting. Host tests must remain deterministic, must never contact a console,
-and must be safe to run in parallel with unrelated console work. The first
-unit-test run downloads a pinned GoogleTest archive after verifying its
-SHA-256; later runs reuse `.deps/test/`.
+reporting, and `make test-race` in a job of its own ("Race check") beside
+them: a race it finds fails that check, and a release, which waits for the
+build alone, is not held back by it. Host tests must remain deterministic,
+must never contact a console, and must be safe to run in parallel with
+unrelated console work. The first unit-test run downloads a pinned GoogleTest
+archive after verifying its SHA-256; later runs reuse `.deps/test/`.
 
 Run one test or suite with normal GoogleTest arguments:
 

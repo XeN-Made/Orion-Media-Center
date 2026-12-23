@@ -1,7 +1,8 @@
 # Pull-request builds
 
 Every pull request is built in full by the [Build workflow](../.github/workflows/tooling.yml):
-lint, host tests, and the same packaging a release gets. The result is an installable copy
+lint, host tests (and, as a check of its own, the same tests under the race checker), and the
+same packaging a release gets. The result is an installable copy
 of the app, **ORION Media Center** (`PPSA99062`), kept for 14 days, that a reviewer can
 put on a console before merging.
 
