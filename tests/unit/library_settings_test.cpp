@@ -62,16 +62,6 @@ class LibrarySettings : public hui::testing::LibraryScenes
         hui::save::read_file(path, &bytes, 1u << 20);
         return bytes;
     }
-    // What was drawn last (Settings, a menu, a note) on one line, for a
-    // failure to say what was there.
-    std::string screen(const hui::app::Concept &design)
-    {
-        const std::vector<std::string> texts = said(design);
-        std::string all;
-        for (std::size_t i = texts.size() > 40 ? texts.size() - 40 : 0; i < texts.size(); ++i)
-            all += (all.empty() ? "" : " | ") + texts[i];
-        return all;
-    }
 };
 
 // The Library section's switches and choices are kept the moment they change.

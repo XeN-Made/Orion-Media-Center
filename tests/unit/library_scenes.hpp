@@ -157,6 +157,17 @@ class LibraryScenes : public ConceptFixture
         return false;
     }
 
+    // What was drawn last (Settings, a menu, a note) on one line, for a
+    // failure to say what was there.
+    std::string screen(const app::Concept &design)
+    {
+        const std::vector<std::string> texts = said(design);
+        std::string all;
+        for (std::size_t i = texts.size() > 40 ? texts.size() - 40 : 0; i < texts.size(); ++i)
+            all += (all.empty() ? "" : " | ") + texts[i];
+        return all;
+    }
+
     // The rows of the menu that is open, top to bottom. A menu is drawn
     // last, a row under a row up one column; what is written beside a row's
     // label (a shortcut, where the title is now) is on its line, a smaller

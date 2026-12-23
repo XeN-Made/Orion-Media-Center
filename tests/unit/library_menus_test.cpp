@@ -520,19 +520,28 @@ TEST_F(LibraryMenus, TickedTitlesAreStarredUnstarredAndLetGo)
 }
 
 // Ticked games are deleted together, once Cross has been held on Delete:
-// their files go and they leave their shelves; a game that was not ticked
-// keeps its file.
+// their files go and they leave their shelves, whichever system each is
+// for; a game that was not ticked keeps its file and its place.
 TEST_F(LibraryMenus, TickedGamesAreDeletedTogetherOnceCrossIsHeld)
 {
+    // A second game for the first system, so its shelf is not left empty.
+    hui::library::Title wake = game("Amber Vault");
+    wake.id = "rom-000000000099";
+    wake.name = "Amber Wake";
+    wake.rom = dir_ + "/Amber Wake.bin";
+    wake.path = wake.rom;
+    put(wake.rom, "game");
+    library_.titles.push_back(wake);
+    library_.emulator.systems.front().games = 2;
     const std::string amber = game("Amber Vault").rom;
     const std::string brass = game("Brass Meridian").rom;
-    const std::string cinder = game("Cinder Atlas").rom;
     auto design = show();
     to_emulators(*design);
-    choose(*design, "Select several…"); // ticks Amber Vault
-    EXPECT_TRUE(shows(*design, "Cross ticks titles"));
     next_system(*design);
-    send(*design, press(Action::confirm)); // and Brass Meridian
+    choose(*design, "Select several…"); // ticks Brass Meridian
+    EXPECT_TRUE(shows(*design, "Cross ticks titles"));
+    send(*design, press(Action::jump_prev)); // the first system again
+    send(*design, press(Action::confirm));   // and Amber Vault
     send(*design, press(Action::menu));
     EXPECT_TRUE(says(*design, "2 titles ticked"));
     pick(*design, "Delete…");
@@ -549,13 +558,15 @@ TEST_F(LibraryMenus, TickedGamesAreDeletedTogetherOnceCrossIsHeld)
         send(*design, held, 0.0f);
     EXPECT_FALSE(there(amber));
     EXPECT_FALSE(there(brass));
-    EXPECT_TRUE(there(cinder));
+    EXPECT_TRUE(there(wake.rom));
     EXPECT_TRUE(says(*design, "2 files deleted"));
-    send(*design, idle()); // the question fades away
+    send(*design, idle(), 1.0f); // the question fades away
     EXPECT_FALSE(says(*design, "Delete 2 titles?"));
-    EXPECT_FALSE(says(*design, "Brass Meridian"));
-    // The ticks went with them: nothing is being selected any more.
-    EXPECT_FALSE(shows(*design, "Cross ticks titles"));
+    EXPECT_FALSE(says(*design, "Amber Vault"));
+    EXPECT_TRUE(says(*design, "Amber Wake"));
+    // Selecting ended with them: Options on the game left is its own menu.
+    send(*design, press(Action::menu));
+    EXPECT_TRUE(says(*design, "Rename…")) << screen(*design);
 }
 
 } // namespace
