@@ -303,6 +303,59 @@ struct RemovalShown : testing::ComponentFixture
     orion::LanguageLibrary languages_;
 };
 
+// A path too long for a line is shown whole, over as many lines as it takes:
+// the folders it lies in and, at its end, the file's name. In every theme
+// and language the question about it shows all it says with nothing cut;
+// nine lines hold that and a path of a hundred and fifty characters. A word
+// wider than a line was once cut at the line's end, and a path without a
+// space is one word: the question named the folder and not the file.
+TEST_F(RemovalShown, ALongPathIsShownWholeInEveryThemeAndLanguage)
+{
+    // What is read, whatever the lines it is broken into.
+    const auto letters = [](std::string text)
+    {
+        std::erase_if(text, [](char c) { return c == ' ' || c == '\n'; });
+        return text;
+    };
+    library::Title title;
+    title.name = "Doomed";
+    const std::string paths[] = {
+        "/mnt/usb0/roms/Doomed.cue",
+        "/mnt/usb0/homebrew/emulator/content/Lantern - Handheld/Legend of the Hollow Deep (Disc "
+        "2).cue",
+        "/mnt/ext0/homebrew/emulator/downloads/Lantern_-_Handheld/Legend_of_the_Hollow_Deep_and_"
+        "the_Keepers_of_the_Lantern_(Europe)_(En,Fr,De,Es,It)_(Disc_2).cue",
+    };
+    EXPECT_GE(paths[2].size(), 150u);
+    int asked = 0;
+    for (const i18n::Language *language : every_language())
+    {
+        i18n::use(language);
+        for (const std::string &path : paths)
+        {
+            title.path = path;
+            for (int kind = 0; kind < 4; ++kind)
+            {
+                title.source = kind == 3 ? library::Source::payload : library::Source::folder;
+                const orion::Removal removal = kind == 0   ? orion::Removal::home
+                                               : kind == 1 ? orion::Removal::erase
+                                                           : orion::Removal::file;
+                const ui::DialogContent ask = orion::removal_question(removal, title, {});
+                ASSERT_NE(ask.body.find(path), std::string::npos);
+                for (const ui::Theme &theme : ui::themes())
+                {
+                    const std::string text = shown(ask, theme);
+                    EXPECT_EQ(letters(text), letters(ask.body))
+                        << (language != nullptr ? language->code : "en") << ", " << theme.name
+                        << ", kind " << kind << ": " << text;
+                    ++asked;
+                }
+            }
+        }
+    }
+    EXPECT_GE(asked, 6 * 3 * 4 * 30);
+}
+
 // The reason for the order and for the lines ORION's dialog is given. In
 // every theme and language, whatever is ticked, the dialog shows all of the
 // warning, how many ticked titles stay, and the first of the names.

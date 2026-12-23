@@ -1013,24 +1013,46 @@ TEST_F(LibraryDesign, ADiscsDeleteQuestionShowsTheWarningThenItsTracks)
                  " MODE2/2352\n    INDEX 01 00:00:00\n";
     }
     ASSERT_TRUE(hui::save::write_atomic(roms + "/Doomed.cue", sheet).empty());
-    auto design = with_games({roms + "/Doomed.cue"});
+    const std::string sheet_path = roms + "/Doomed.cue";
+    auto design = with_games({sheet_path});
     to_emulators(*design);
     ask_to_delete(*design);
 
-    const std::vector<int> places =
-        places_of(*design, {"Delete Doomed?", "Its game files are erased for good.",
-                            "This cannot be undone.", roms + "/Doomed.cue", "Doomed (Track 1).bin",
-                            "Doomed (Track 2).bin", "Doomed (Track 3).bin", "Doomed (Track 4).bin",
-                            "Doomed (Track 5).bin", "…", "Cancel", "Hold Cross to delete"});
-    for (std::size_t i = 0; i < places.size(); ++i)
+    // The question's lines: the dialog is drawn over everything, so its
+    // texts are the last, its title, then its body down to the answers.
+    const std::vector<std::string> all = said(*design);
+    const auto title = std::find(all.begin(), all.end(), "Delete Doomed?");
+    const auto answers = std::find(all.begin(), all.end(), "Cancel");
+    ASSERT_NE(title, all.end());
+    ASSERT_NE(answers, all.end());
+    ASSERT_LT(title, answers);
+    const std::vector<std::string> lines(title + 1, answers);
+    ASSERT_GE(lines.size(), 4u);
+    EXPECT_EQ(lines[0], "Its game files are erased for good.");
+    EXPECT_EQ(lines[1], "This cannot be undone.");
+    // Then the sheet, all of its path: on one line, or over as many as its
+    // folder needs (the one the tests are given may lie deep).
+    std::size_t at = 2;
+    std::string path;
+    while (at < lines.size() && path.size() < sheet_path.size())
+        path += lines[at++];
+    EXPECT_EQ(path, sheet_path);
+    // Then its tracks, five and a line that says there are more; where the
+    // path left the nine lines no room for all that, the last one says so.
+    std::vector<std::string> wanted(lines.begin(), lines.begin() + static_cast<long>(at));
+    for (int track = 1; track <= 5; ++track)
+        wanted.push_back("Doomed (Track " + std::to_string(track) + ").bin");
+    wanted.emplace_back("…");
+    const bool fits = wanted.size() <= static_cast<std::size_t>(hui::orion::kQuestionLines);
+    if (!fits)
     {
-        EXPECT_GE(places[i], 0) << "text " << i << " is not on screen";
-        if (i > 0)
-            EXPECT_GT(places[i], places[i - 1]) << "text " << i << " comes too early";
+        wanted.resize(static_cast<std::size_t>(hui::orion::kQuestionLines));
+        wanted.back() += "...";
     }
-    // Five tracks are named and no more, and nothing of it all is cut.
+    EXPECT_EQ(lines, wanted);
+    EXPECT_EQ(cut_in_question(*design, "Delete Doomed?"), fits ? "" : wanted.back());
     EXPECT_FALSE(says(*design, "Doomed (Track 6).bin"));
-    EXPECT_EQ(cut_in_question(*design, "Delete Doomed?"), "");
+    EXPECT_EQ(*(answers + 1), "Hold Cross to delete");
     expect_drawable(*design);
 }
 
