@@ -7,9 +7,11 @@
 #
 # The version in sce_sys/param.json is new (above the last tag, not tagged
 # yet) and is the one assets/whats-new.txt describes; the working tree has
-# nothing uncommitted; the tests, the PS5 build and lint pass; the music
-# meets its loudness rules. It changes nothing, tags nothing and pushes
-# nothing. One line a check, then the verdict; exit status 1 if any failed.
+# nothing uncommitted; the tests pass, also under the race checker; the
+# inputs that once found a fault (tests/fuzz/found) find none; the PS5 build
+# and lint pass; the music meets its loudness rules. It changes nothing, tags
+# nothing and pushes nothing. One line a check, then the verdict; exit status
+# 1 if any failed.
 
 set -uo pipefail
 
@@ -59,6 +61,10 @@ else
 fi
 
 step tests make test-unit
+step races make test-race
+# No fuzzing here, which takes as long as it is given: the starting inputs
+# once, the ones that found a fault among them.
+step found env FUZZ_SECONDS=0 make fuzz
 step build make
 step lint make lint
 step music python3 tools/audio-check.py

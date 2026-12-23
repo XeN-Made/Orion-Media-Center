@@ -64,7 +64,7 @@ HOST_RACE_TEST := build/tests-race/unit_tests
 # TEST_SEED=<seed> runs that order again.
 TEST_SEED ?=
 
-.PHONY: all app build init doctor test test-deps test-unit test-integration libc deps opengl host-snapshots fonts pacbrew pacbrew-list assets-check format format-check tidy lint check deploy undeploy clean distclean help
+.PHONY: all app build init doctor test test-deps test-unit test-race test-integration fuzz libc deps opengl host-snapshots fonts pacbrew pacbrew-list assets-check format format-check tidy lint check deploy undeploy clean distclean help
 
 all: app
 build: app
@@ -106,6 +106,11 @@ test-race:
 test-integration:
 	@printf '%s\n' '==> [test-integration] Running host tooling integration tests'
 	@python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+# FUZZ_SECONDS=<n> sets how long each program runs (60; 0 goes over the
+# starting inputs once), FUZZ_PROGRAMS='audio smb' picks some of them.
+fuzz:
+	@bash tools/fuzz.sh $(FUZZ_PROGRAMS)
 
 deps: test-deps
 	@printf '%s\n' '==> [deps] Fetching declared native dependencies'
@@ -201,6 +206,7 @@ help:
 	  'make test-unit       Run host-native GoogleTest application tests' \
 	  'make test-race       Run the same tests under ThreadSanitizer' \
 	  'make test-integration  Run host tooling integration tests' \
+	  'make fuzz            Fuzz the readers of files and network answers (tests/fuzz)' \
 	  'make deps            Fetch native dependencies into .deps/' \
 	  'make pacbrew         Fetch the pinned PacBrew ports sysroot' \
 	  'make pacbrew-list    List PacBrew pkg-config module names' \

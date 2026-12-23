@@ -22,3 +22,5 @@ tooling/prospero-clang18 text eol=lf
 *.bin binary
 # Vendored upstream code is kept byte for byte, the blank line at its end too.
 src/third_party/** -whitespace
+# Inputs that found a fault once (tests/fuzz/README.md): bytes, not text.
+tests/fuzz/found/** binary
