@@ -612,7 +612,9 @@ bool http_download(const std::string &url, const std::vector<std::string> &heade
     std::string why = fetch(url, &target, 0L);
     if (why.empty() && !target.flush())
         why = "could not write the file (disk full?)";
-    const bool closed = ::fsync(fd) == 0 && ::close(fd) == 0;
+    // Both, whatever the first says: a failed fsync used to leave the file open.
+    const bool synced = ::fsync(fd) == 0;
+    const bool closed = ::close(fd) == 0 && synced;
     if (why.empty() && !closed)
         why = "could not finish the file";
     if (why.empty() && ::rename(part.c_str(), path.c_str()) != 0)
