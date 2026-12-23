@@ -8,7 +8,9 @@ pictures you have looked at and behaviour tests.
 Before committing a change:
 
 1. Run `make test` and `make lint`; add a focused unit or integration regression
-   for behavior changed by the patch.
+   for behavior changed by the patch. A change with a thread in it also passes
+   `make test-race`; one that reads a file or a network answer also passes
+   `make fuzz` (`tests/fuzz/README.md`).
 2. Run `make`; it must reproduce the clean-room `runtime/libc.prx` digest.
 3. Confirm the build reports zero static FSELF errors.
 4. Do not commit `.env`, `build/`, `dist/`, `.local/`, `results/`, proprietary

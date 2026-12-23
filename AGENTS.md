@@ -77,6 +77,8 @@ tools/host-snapshots.sh build/snapshots <design id>   # build for the PC, run th
 make test-unit                                        # GoogleTest suite, sanitizers on
 make                                                  # PS5 app folder in dist/
 make lint                                             # format, static analysis, metadata
+make test-race                                        # the suite under ThreadSanitizer (code with threads)
+make fuzz                                             # the readers of outside bytes, a minute each
 ```
 
 1. Change code.
@@ -146,7 +148,7 @@ Other outputs of the same program:
 | `HUI_SHOWCASE=build/showcase tools/host-snapshots.sh out`, then `HUI_LIBRARY=build/showcase` (with `HUI_FAVOURITE_ALL=1` to star everything) | A console library of the catalogue's 24 invented games: PS5, PS4, homebrew, and DS, GBA and SNES games in a RetroArch folder (hide its tile, `PPSA92100`), for pictures with no real product in them (`docs/screenshots/`) |
 | `HUI_LAUNCH_SCENE=out/launch tools/host-snapshots.sh out` | Frames of the launch scene (`src/orion/launch_scene.hpp`): a disc into a console (plain, and with a picture of its own), a cartridge into a console and into a handheld |
 | `HUI_HOME_ART=out/art tools/host-snapshots.sh out` | ORION's home-screen art: `icon0.png`, `pic0.png`, `pic1.png` (3840 x 2160; `tools/prepare-assets.sh` makes the DDS files) |
-| `tools/release-check.sh` | Before a release: the version is new and matches `whats-new.txt`, nothing is uncommitted, and the tests, the PS5 build, lint and the music checks pass. Changes nothing |
+| `tools/release-check.sh` | Before a release: the version is new and matches `whats-new.txt`, nothing is uncommitted, and the tests (also under the race checker), the inputs that once found a fault, the PS5 build, lint and the music checks pass. Changes nothing |
 | `tools/build-site.sh` | The project site (GitHub Pages) in `build/site`: the pages in `site/` with the screenshots, `docs/themes/template.theme` and the fonts copied in; `.github/workflows/pages.yml` publishes it with each release |
 
 What the preview cannot tell you, and must be reported as not verified until
@@ -241,6 +243,18 @@ navigation with a controller in hand.
   "draws in every theme and variant".
 - Tests need no OpenGL. Keep GL out of anything `tests/unit/sources.txt`
   lists.
+- The tests run in a new order every time and must not lean on one another:
+  each makes what it needs and removes it, and a server in a test takes a
+  free port (`tests/unit/free_port.hpp`). Every run prints its order's seed;
+  `make test-unit TEST_SEED=<seed>` runs that order again.
+- Code that works on a thread of its own (the picture decoder, the copies,
+  the downloads, the SMB share) must pass `make test-race`, the same tests
+  under ThreadSanitizer.
+- Code that reads bytes it did not write (files, pictures, music, archives,
+  answers from the network, SMB messages) is fed by a fuzz program in
+  `tests/fuzz`; a new reader joins one or brings one
+  ([tests/fuzz/README.md](tests/fuzz/README.md)). An input that finds a
+  fault gets a unit test and stays in `tests/fuzz/found/`.
 
 **Git**
 

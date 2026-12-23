@@ -8,10 +8,12 @@ hardware can prove.
 | Command | Scope |
 | --- | --- |
 | `make test-deps` | Fetch and verify the pinned host-only GoogleTest source. |
-| `make test-unit` | Compile and run the host-native GoogleTest application tests. |
+| `make test-unit` | Compile and run the host-native GoogleTest application tests, under the address and undefined-behaviour sanitizers, in a new random order each time. |
+| `make test-race` | The same tests built with ThreadSanitizer (in `build/tests-race`), for the code that runs on threads of its own. |
 | `make test-integration` | Exercise repository scripts through subprocesses and temporary files. |
 | `make test` | Run both host test suites. |
-| `make check` | Run linting, all host tests, and a complete folder build. |
+| `make fuzz` | Build the fuzz programs in `tests/fuzz` and run each for a minute; see [tests/fuzz/README.md](../../tests/fuzz/README.md). |
+| `make check` | Run linting, all host tests, the race check, and a complete folder build. |
 
 GitHub Actions runs `make test-unit` and `make test-integration` as separate
 Ubuntu steps, so every pull request executes both layers with clear failure
@@ -25,6 +27,23 @@ Run one test or suite with normal GoogleTest arguments:
 ```bash
 make test-unit GTEST_ARGS='--gtest_filter=AssetTextTest.MissingAssetUsesFallback'
 ```
+
+The order of the tests changes with every run, so that a test which leans on
+what another left behind shows itself. Each run prints its order's seed; run
+the same order again with it:
+
+```bash
+make test-unit TEST_SEED=4242
+```
+
+A test that starts a server takes a free port (`tests/unit/free_port.hpp`),
+never a number written in the test: two runs of the suite on one machine (the
+tests and the race check, two checkouts) would fight over it.
+
+`make test-race` takes the same two variables. ThreadSanitizer and the
+address sanitizer cannot share a program, which is why the race check is a
+build of its own; it reports two threads touching the same memory without a
+lock between them, even when the run happened to go well.
 
 ## Unit-test policy
 
@@ -79,5 +98,7 @@ for console coordination, evidence collection, and milestone policy.
   their host-only compilation.
 - Add Python subprocess tests as `tests/test_*.py`; discovery is automatic.
 - Preserve the GPL header on every test source.
-- Run `make test`, `make lint`, and `make` before submitting a change.
+- Run `make test`, `make lint`, and `make` before submitting a change; add
+  `make test-race` when the change has a thread in it, and `make fuzz` when it
+  reads bytes from a file or the network.
 - Reserve real-console claims for recorded hardware results.
