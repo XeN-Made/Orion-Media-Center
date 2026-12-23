@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <string>
+#include <vector>
 
 namespace hui::testing
 {
@@ -74,6 +75,30 @@ class ConceptFixture : public ::testing::Test
         for (const audio::CueEvent &event : last_cues_)
         {
             if (event.cue == cue)
+                return true;
+        }
+        return false;
+    }
+
+    // What the design says on screen now: every text it draws, the screen's
+    // first and then what lies over it (dialogs, drawers), each as it was
+    // drawn. A label cut to fit comes with its dots.
+    std::vector<std::string> said(const app::Concept &design)
+    {
+        frame_.scene.keep_text(true);
+        frame_.overlay.keep_text(true);
+        frame_.reset();
+        design.draw(frame_);
+        std::vector<std::string> all = frame_.scene.kept_text();
+        all.insert(all.end(), frame_.overlay.kept_text().begin(), frame_.overlay.kept_text().end());
+        return all;
+    }
+    // One of those texts is exactly this.
+    bool says(const app::Concept &design, const std::string &text)
+    {
+        for (const std::string &one : said(design))
+        {
+            if (one == text)
                 return true;
         }
         return false;

@@ -2,9 +2,13 @@
 // Copyright (C) 2026 BlackBearReloaded
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "font_loader.hpp"
 #include "gfx/draw_list.hpp"
 
 #include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -126,6 +130,35 @@ TEST(DrawList, ClearResetsEverything)
     EXPECT_EQ(list.instances().size(), 1u);
     EXPECT_FALSE(list.runs()[0].clipped);
     EXPECT_FLOAT_EQ(list.instances()[0].rect[0], 1.0f);
+}
+
+// A list that was asked to keeps the text it is given, as it was drawn and
+// in that order, for a test to read what a screen says. One that was not
+// asked keeps none.
+TEST(DrawList, KeepsItsTextOnlyWhenAsked)
+{
+    const hui::gfx::Font font = hui::testing::load_font("inter-regular");
+    DrawList list;
+    list.text(font, 1, "nobody asked", 0.0f, 20.0f, 20.0f, Color{});
+    EXPECT_FALSE(list.empty());
+    EXPECT_TRUE(list.kept_text().empty());
+
+    list.keep_text(true);
+    list.text(font, 1, "Delete 2 titles?", 0.0f, 20.0f, 20.0f, Color{});
+    const std::string cut = "Hold Cross to d...";
+    list.text(font, 1, std::string_view(cut).substr(0, 4), 0.0f, 20.0f, 20.0f, Color{});
+    list.text(font, 1, cut, 0.0f, 20.0f, 20.0f, Color{});
+    EXPECT_EQ(list.kept_text(),
+              (std::vector<std::string>{"Delete 2 titles?", "Hold", "Hold Cross to d..."}));
+
+    // A frame starts with clear(): the last one's text goes, the asking stays.
+    list.clear();
+    EXPECT_TRUE(list.kept_text().empty());
+    list.text(font, 1, "the next frame", 0.0f, 20.0f, 20.0f, Color{});
+    EXPECT_EQ(list.kept_text(), (std::vector<std::string>{"the next frame"}));
+    list.keep_text(false);
+    list.text(font, 1, "no longer", 0.0f, 20.0f, 20.0f, Color{});
+    EXPECT_EQ(list.kept_text().size(), 1u);
 }
 
 TEST(Viewport, LetterboxesToAspect)

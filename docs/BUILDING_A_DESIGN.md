@@ -242,7 +242,11 @@ survives 600 random inputs while always drawing finite shapes. A new design
 is covered the moment it is registered.
 
 Add behaviour tests of your own next to it; `tests/unit/aurora_test.cpp` shows
-the pattern (send input, assert on the cues requested).
+the pattern (send input, assert on the cues requested). A test can also read
+what the screen says: `said(design)` in `tests/unit/concept_fixture.hpp` draws
+the design and returns every text it drew, a label cut to fit with its dots,
+and `says(design, "Delete 2 titles?")` looks for one (a draw list keeps its
+texts once `keep_text(true)` asked it to).
 
 ## 7. Sample content
 

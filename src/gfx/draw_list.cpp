@@ -52,6 +52,7 @@ void DrawList::clear()
     opacities_.clear();
     transform_ = Transform{};
     opacity_ = 1.0f;
+    kept_text_.clear();
 }
 
 Instance &DrawList::append(std::uint32_t texture)
@@ -290,6 +291,8 @@ void DrawList::quad(std::uint32_t texture, const Point (&corners)[4], const Rect
 float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_view text, float x,
                      float baseline, float size, Color color, Align align, float tracking)
 {
+    if (keep_text_)
+        kept_text_.emplace_back(text);
     glyph_scratch_.clear();
     const float width = font.layout(text, x, baseline, size, align, glyph_scratch_, tracking);
     // A font handle names a slot the shader samples by itself: such glyphs

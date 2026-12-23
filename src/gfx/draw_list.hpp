@@ -7,6 +7,7 @@
 #include "gfx/font.hpp"
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -224,6 +225,20 @@ class DrawList
         return instances_.empty() && mesh_.empty();
     }
 
+    // ---- for tests ----
+    // The strings text() was given since the last clear(), in the order they
+    // were drawn: where a test reads what a screen says (a label cut to fit
+    // is there as it was drawn, with its dots). Kept only once asked for;
+    // a frame that does not ask pays one test of a flag for each text.
+    void keep_text(bool keep)
+    {
+        keep_text_ = keep;
+    }
+    const std::vector<std::string> &kept_text() const
+    {
+        return kept_text_;
+    }
+
   private:
     struct Transform
     {
@@ -254,6 +269,8 @@ class DrawList
     std::vector<GlyphQuad> glyph_scratch_;
     std::vector<MeshVertex> mesh_;
     std::vector<std::uint32_t> index_scratch_;
+    bool keep_text_ = false;
+    std::vector<std::string> kept_text_;
 };
 
 // The whole texture, for images uploaded top row first.
