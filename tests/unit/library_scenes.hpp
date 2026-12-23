@@ -11,12 +11,15 @@
 #include "orion/prefs.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace hui::testing
@@ -154,40 +157,91 @@ class LibraryScenes : public ConceptFixture
         return false;
     }
 
-    // In the menu that is open, the entry of this name: down from `first`,
-    // the entry the menu opens on, past the entries between, then Cross. A
-    // menu is drawn last, its entries in order; a shortcut named beside an
-    // entry is no entry.
-    void pick(app::Concept &design, const std::string &first, const std::string &entry)
+    // The rows of the menu that is open, top to bottom. A menu is drawn
+    // last, a row under a row up one column; what is written beside a row's
+    // label (a shortcut, where the title is now) is on its line, a smaller
+    // text a pixel or two higher.
+    static constexpr float kSameLine = 12.0f; // baselines this close are one row's
+    struct MenuRow
     {
-        const std::vector<std::string> all = said(design);
-        std::size_t at = all.size();
-        while (at > 0 && all[at - 1] != first)
-            --at;
-        ASSERT_GT(at, 0u) << "no menu that opens on \"" << first << "\"";
-        int downs = 0;
-        for (--at; at < all.size() && all[at] != entry; ++at)
-            downs += all[at] == "Square" || all[at] == "SteamGridDB" ? 0 : 1;
-        ASSERT_LT(at, all.size()) << "no \"" << entry << "\" in the menu";
-        for (int i = 0; i < downs; ++i)
-            send(design, nav(Direction::down), 0.0f);
+        std::string label;
+        bool here = false; // marked Here: where things are now, not to be chosen
+    };
+    std::vector<MenuRow> menu_rows(const app::Concept &design)
+    {
+        const std::vector<Placed> all = placed(design);
+        std::vector<MenuRow> rows;
+        float column = 0.0f;
+        float above = 0.0f; // the baseline of the row read last, the one below
+        for (std::size_t end = all.size(); end > 0;)
+        {
+            // One row: the texts on the baseline of the last one not read yet.
+            std::size_t begin = end - 1;
+            while (begin > 0 && std::fabs(all[begin - 1].y - all[end - 1].y) < kSameLine)
+                --begin;
+            std::size_t label = begin;
+            MenuRow row;
+            for (std::size_t i = begin; i < end; ++i)
+            {
+                label = all[i].x < all[label].x ? i : label;
+                row.here = row.here || all[i].text == "Here";
+            }
+            if (!rows.empty() &&
+                (all[label].y > above - kSameLine || std::fabs(all[label].x - column) > 1.0f))
+                break; // not a row of this menu any more
+            row.label = all[label].text;
+            column = all[label].x;
+            above = all[label].y;
+            rows.insert(rows.begin(), row);
+            end = begin;
+        }
+        return rows;
+    }
+    // The menu that is open on one line, its rows top to bottom: "Launch |
+    // Details… | …", a row marked Here with "(here)" after it.
+    std::string menu_text(const app::Concept &design)
+    {
+        std::string text;
+        for (const MenuRow &row : menu_rows(design))
+            text += (text.empty() ? "" : " | ") + row.label + (row.here ? " (here)" : "");
+        return text;
+    }
+    // In the menu that is open, the entry of this name, then Cross. A menu
+    // opens on its first row or where its screen puts it: a held Down stops
+    // at the last row wherever it started, and from there it is counted up.
+    void pick(app::Concept &design, const std::string &entry)
+    {
+        const std::vector<MenuRow> rows = menu_rows(design);
+        std::size_t to = 0;
+        while (to < rows.size() && rows[to].label != entry)
+            ++to;
+        ASSERT_LT(to, rows.size()) << "no \"" << entry << "\" in the menu";
+        ASSERT_FALSE(rows[to].here) << "\"" << entry << "\" is where things are already";
+        InputFrame held = nav(Direction::down);
+        held.nav_repeat = true;
+        for (std::size_t row = 0; row < rows.size(); ++row)
+            send(design, held, 0.0f);
+        for (std::size_t row = rows.size() - 1; row > to; --row)
+            send(design, nav(Direction::up), 0.0f);
         send(design, press(Action::confirm));
     }
     // Options on the title in focus, then that entry of its menu.
     void choose(app::Concept &design, const std::string &entry)
     {
         send(design, press(Action::menu));
-        pick(design, "Launch", entry);
+        pick(design, entry);
     }
 
     // Types on the on-screen keyboard as a player does: to the key from the
-    // keyboard's first, Cross, and back. Small letters, digits and ' , . ?
-    // have keys there; a space is Triangle. A text that starts gets its
-    // capital from the keyboard.
+    // keyboard's first, Cross, and back. Letters, digits and ' , . ? have
+    // keys there; a capital takes L2 first, a sign is on the layout R2
+    // turns to, and a space is Triangle.
     void type(app::Concept &design, std::string_view text)
     {
-        static constexpr std::string_view kRows[] = {"1234567890", "qwertyuiop", "asdfghjkl'",
-                                                     "zxcvbnm,.?"};
+        static constexpr std::string_view kLetters[] = {"1234567890", "qwertyuiop", "asdfghjkl'",
+                                                        "zxcvbnm,.?"};
+        static constexpr std::string_view kSigns[] = {"1234567890", "!@#$%^&*()", "-_=+[]{}<>",
+                                                      "/\\|:;\"'~`?"};
         for (const char letter : text)
         {
             if (letter == ' ')
@@ -195,15 +249,26 @@ class LibraryScenes : public ConceptFixture
                 send(design, press(Action::north), 0.0f);
                 continue;
             }
+            const bool capital = letter >= 'A' && letter <= 'Z';
+            const char key = capital ? static_cast<char>(letter - 'A' + 'a') : letter;
             int row = 0;
-            std::size_t column = std::string_view::npos;
-            for (; row < 4; ++row)
+            std::size_t column = 0;
+            const auto find = [&](const std::string_view *rows)
             {
-                column = kRows[row].find(letter);
-                if (column != std::string_view::npos)
-                    break;
-            }
-            ASSERT_LT(row, 4) << "no key types '" << letter << "'";
+                for (row = 0; row < 4; ++row)
+                {
+                    column = rows[row].find(key);
+                    if (column != std::string_view::npos)
+                        return true;
+                }
+                return false;
+            };
+            const bool sign = !find(kLetters);
+            ASSERT_TRUE(!sign || find(kSigns)) << "no key types '" << letter << "'";
+            if (sign)
+                send(design, press(Action::jump_next), 0.0f);
+            if (capital)
+                send(design, press(Action::jump_prev), 0.0f);
             for (int i = 0; i < row; ++i)
                 send(design, nav(Direction::down), 0.0f);
             for (std::size_t i = 0; i < column; ++i)
@@ -213,6 +278,8 @@ class LibraryScenes : public ConceptFixture
                 send(design, nav(Direction::left), 0.0f);
             for (int i = 0; i < row; ++i)
                 send(design, nav(Direction::up), 0.0f);
+            if (sign)
+                send(design, press(Action::jump_next), 0.0f);
         }
     }
     // Square takes the last letter away.
@@ -227,26 +294,77 @@ class LibraryScenes : public ConceptFixture
         send(design, press(Action::menu));
     }
 
-    // Settings (R3), on the row that explains itself like this: a row shows
-    // its description while it has the focus, so the rows are walked,
-    // section after section, until it is there.
+    // Settings, on the row that explains itself like this: a row unfolds
+    // its description while it has the focus (the one left folds away, which
+    // takes a moment: kUnfold), so the rows are walked from the first
+    // section's first to the last one's last until it is there. R3 opens
+    // Settings when they are not open; a page inside a section (a tab's, a
+    // label's) is left for the sections on the way.
+    static constexpr float kUnfold = 0.6f;
     void to_setting(app::Concept &design, std::string_view description)
     {
-        if (!says(design, "Settings"))
-            send(design, press(Action::r3));
-        send(design, nav(Direction::right), 0.2f);
-        for (int section = 0; section < 14; ++section)
+        if (!says(design, "Appearance")) // a section's name on Settings' rail
         {
-            for (int row = 0; row < 70; ++row)
+            send(design, press(Action::r3));
+            send(design, nav(Direction::right), 0.0f); // from the rail into the rows
+        }
+        send(design, idle(), kUnfold);
+        if (shows(design, description))
+            return;
+        for (int section = 0; section < 16; ++section)
+        {
+            send(design, press(Action::page_prev), 0.0f);
+            if (played(audio::Cue::error))
+                break; // the first section: L1 has nowhere to go
+        }
+        // L1 refused at once: the focus is where it was, not on the first row.
+        for (int row = 0; row < 80; ++row)
+        {
+            send(design, nav(Direction::up), 0.0f);
+            if (!played(audio::Cue::focus))
+                break;
+        }
+        for (int section = 0; section < 16; ++section)
+        {
+            for (int row = 0; row < 80; ++row)
             {
+                send(design, idle(), kUnfold);
                 if (shows(design, description))
                     return;
-                send(design, nav(Direction::down), 0.2f);
+                send(design, nav(Direction::down), 0.0f);
+                if (!played(audio::Cue::focus))
+                    break; // the section's last row
             }
-            send(design, press(Action::page_next), 0.2f);
-            send(design, nav(Direction::right), 0.2f);
+            send(design, press(Action::page_next), 0.0f);
+            if (played(audio::Cue::error))
+                break; // the last section
         }
         FAIL() << "no row in Settings says \"" << description << "\"";
+    }
+    // That row, then Cross on it: an action done, a switch flipped.
+    void press_setting(app::Concept &design, std::string_view description)
+    {
+        to_setting(design, description);
+        send(design, press(Action::confirm));
+    }
+    // That row, a choice, moved on to its next one with Right.
+    void next_setting(app::Concept &design, std::string_view description)
+    {
+        to_setting(design, description);
+        send(design, nav(Direction::right));
+    }
+    // Lets the design run until the screen says something that starts like
+    // this: an answer another thread brings takes real time to come.
+    bool wait_for(app::Concept &design, std::string_view start)
+    {
+        for (int tries = 0; tries < 800; ++tries)
+        {
+            if (shows(design, start))
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            send(design, idle(), 0.05f);
+        }
+        return false;
     }
 
     std::string dir_;
