@@ -32,7 +32,10 @@ inline bool is_local_host(std::string_view host)
         {
             value = (value < 0 ? 0 : value) * 10 + (c - '0');
             if (value > 255)
+            {
                 numeric = false;
+                value = 256; // a longer run of digits stays here: nothing to overflow
+            }
         }
         else if (c == '.' && value >= 0 && count < 3)
         {

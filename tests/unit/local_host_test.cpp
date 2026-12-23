@@ -23,6 +23,16 @@ TEST(LocalHost, AllowsOnlyTheLocalNetwork)
         EXPECT_FALSE(net::is_local_host(host)) << host;
 }
 
+// A run of digits no number holds (the phone page takes any text for an
+// address) is simply not an address: the count must not run over.
+TEST(LocalHost, TakesAnEndlessNumberForNoAddress)
+{
+    EXPECT_FALSE(net::is_local_host("99999999999999999999.1.1.1"));
+    EXPECT_FALSE(net::is_local_host("192.168.1.11111111111111111111"));
+    EXPECT_FALSE(net::is_local_host("10.4294967306.0.1"));
+    EXPECT_FALSE(net::is_local_host("192.168.11111111111111111111111111111111111111111.1"));
+}
+
 TEST(LocalHost, ReadsAUrlsHost)
 {
     EXPECT_EQ(net::url_host("http://192.168.1.20:8080/api/roms"), "192.168.1.20");
