@@ -27,9 +27,16 @@ for file in "${repository_files[@]}"; do
     case "$file" in
         *.c|*.cc|*.cpp|*.h|*.hpp|*.ld|*.py|*.ps1|*.sh|*.yml|*.yaml|Makefile|.clang-format|.clang-tidy|.env.example)
             header=$(head -n 20 "$file")
-            grep -Eq 'ORION Media Center|ps5-native-app-boilerplate' <<<"$header"
-            grep -Fq 'Copyright (C) 2026 BlackBearReloaded' <<<"$header"
-            grep -Fq 'SPDX-License-Identifier: GPL-3.0-or-later' <<<"$header"
+            # The copyright and the licence each end a line of their own. A first line over
+            # the formatter's 100 columns is reflowed into the two after it: the three lines
+            # then read as one paragraph, which the words alone would not show.
+            if ! grep -Eq 'ORION Media Center|ps5-native-app-boilerplate' <<<"$header" ||
+                ! grep -Eq '^[[:space:]/*#;<!-]*Copyright \(C\) 2026 BlackBearReloaded[[:space:]]*$' <<<"$header" ||
+                ! grep -Eq '^[[:space:]/*#;<!-]*SPDX-License-Identifier: GPL-3\.0-or-later[[:space:]]*$' <<<"$header"; then
+                echo "$file: does not start with the three header lines (name and purpose," \
+                    "copyright, SPDX identifier), a line each" >&2
+                exit 2
+            fi
             ((checked += 1))
             ;;
         *.cs|*.csproj)

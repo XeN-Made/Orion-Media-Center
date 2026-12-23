@@ -1,5 +1,6 @@
-// ORION Media Center - Tests: the data components (table, details, timeline, charts, calendar,
-// status). Copyright (C) 2026 BlackBearReloaded SPDX-License-Identifier: GPL-3.0-or-later
+// ORION Media Center - Tests: data components, from tables and charts to the calendar and status.
+// Copyright (C) 2026 BlackBearReloaded
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "component_fixture.hpp"
 #include "ui/components/calendar.hpp"

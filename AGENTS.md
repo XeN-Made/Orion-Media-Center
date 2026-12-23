@@ -334,6 +334,9 @@ Facts about a title's sandbox that the tooling depends on:
 
 - Shell heredocs mangle backslashes. Write source files with an editor tool,
   not through `cat <<EOF`.
+- A file's first line (its name and purpose) over 100 columns is reflowed by
+  `make format` into the copyright and SPDX lines: the three become one
+  paragraph. `make lint` fails on it; keep the line short.
 - `list.glow()` fills its interior: draw it *under* the thing it lights.
   `Painter::halo()` and `Painter::focus_ring()` light only the outside.
 - Springs need a `snap()` at start-up, or the first frame animates in from

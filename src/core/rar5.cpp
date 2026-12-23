@@ -1,5 +1,6 @@
-// ORION Media Center - A RAR5 archive whose files are stored as they are: where each one's bytes
-// lie. Copyright (C) 2026 BlackBearReloaded SPDX-License-Identifier: GPL-3.0-or-later
+// ORION Media Center - A RAR5 archive whose files are stored as they are: where their bytes lie.
+// Copyright (C) 2026 BlackBearReloaded
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The layout is RARLAB's "RAR 5.0 archive format" technote: a signature, then
 // blocks of <CRC32> <size> <type> <flags> [extra size] [data size] <fields>

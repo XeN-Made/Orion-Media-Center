@@ -1,5 +1,6 @@
-// ORION Media Center - Tests: a stored RAR5 archive planned from its headers, and what it hands to
-// libarchive. Copyright (C) 2026 BlackBearReloaded SPDX-License-Identifier: GPL-3.0-or-later
+// ORION Media Center - Tests: a stored RAR5 archive planned from its headers, for libarchive.
+// Copyright (C) 2026 BlackBearReloaded
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "core/save_file.hpp"
 #include "core/rar5.hpp"
