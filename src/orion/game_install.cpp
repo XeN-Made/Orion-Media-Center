@@ -161,6 +161,7 @@ std::vector<std::string> archive_volumes(const std::vector<std::string> &names,
         return {first};
     std::sort(found.begin(), found.end());
     std::vector<std::string> volumes;
+    volumes.reserve(found.size());
     for (auto &[at, name] : found)
         volumes.push_back(std::move(name));
     return volumes;

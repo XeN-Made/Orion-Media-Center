@@ -102,8 +102,9 @@ std::vector<std::uint8_t> interleaved(const std::vector<std::uint8_t> &data, int
     std::size_t at = 0;
     for (int i = 0; i < blocks; ++i)
     {
-        const auto length =
-            static_cast<std::size_t>(short_length - correction + (i < short_blocks ? 0 : 1));
+        const std::size_t length = static_cast<std::size_t>(short_length) -
+                                   static_cast<std::size_t>(correction) +
+                                   (i < short_blocks ? 0U : 1U);
         std::vector<std::uint8_t> block(data.begin() + static_cast<std::ptrdiff_t>(at),
                                         data.begin() + static_cast<std::ptrdiff_t>(at + length));
         at += length;
@@ -404,7 +405,7 @@ bool make_qr(std::string_view text, QrCode *code)
 
     Grid grid;
     grid.size = version * 4 + 17;
-    grid.dark.assign(static_cast<std::size_t>(grid.size * grid.size), 0);
+    grid.dark.assign(static_cast<std::size_t>(grid.size) * static_cast<std::size_t>(grid.size), 0);
     grid.fixed.assign(grid.dark.size(), 0);
     draw_fixed(grid, version);
     draw_codewords(grid, interleaved(data, version));

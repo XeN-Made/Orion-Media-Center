@@ -2280,6 +2280,7 @@ SettingsPanel::Change SettingsPanel::edit_tab_page(int id, LibraryPrefs *prefs)
     case kPageRight:
     {
         std::vector<std::string> keys;
+        keys.reserve(tabs_.size());
         for (const TabEntry &tab : tabs_)
             keys.push_back(tab.key);
         return prefs->move_tab_key(page_, id == kPageLeft ? -1 : 1, keys) ? Change::prefs

@@ -497,7 +497,7 @@ std::string trim_text(std::string_view text)
 // colour ("#ffc94a") is never one.
 std::string without_comment(std::string_view line)
 {
-    const std::string trimmed = trim_text(line);
+    std::string trimmed = trim_text(line);
     if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';' || trimmed.rfind("//", 0) == 0)
         return "";
     bool quoted = false;

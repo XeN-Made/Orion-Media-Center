@@ -450,6 +450,7 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
     {
         form_.add_header(tr("Your games"));
         std::vector<std::string> places;
+        places.reserve(static_cast<std::size_t>(kShelfCount) + prefs.tabs.size());
         for (int i = 0; i < kShelfCount; ++i)
             places.push_back(tab_name(kShelfKeys[i], kShelfNames[i]));
         for (const CustomTab &tab : prefs.tabs)

@@ -226,7 +226,7 @@ std::string update_source(const std::string &state_dir)
     if (state_dir.empty() || !save::read_file(state_dir + "/update-feed.txt", &text, 1024))
         return kLatestRelease;
     const std::size_t end = text.find_first_of("\r\n");
-    const std::string url = text.substr(0, end);
+    std::string url = text.substr(0, end);
     const std::string_view api = kReleasesApi;
     if (url.size() <= api.size() || url.compare(0, api.size(), api) != 0 ||
         url.find_first_of(" \t?#") != std::string::npos)

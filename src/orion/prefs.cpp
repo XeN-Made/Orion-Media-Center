@@ -9,6 +9,7 @@
 #include "library/library.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <utility>
@@ -717,6 +718,7 @@ int art_place(const std::string &art_dir)
 std::vector<library::GameFolder> game_folders(const LibraryPrefs &prefs)
 {
     std::vector<library::GameFolder> folders;
+    folders.reserve(prefs.rom_folders.size());
     for (const RomFolder &folder : prefs.rom_folders)
         folders.push_back({folder.path, folder.system, folder.emulator});
     return folders;
@@ -905,7 +907,8 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
     text +=
         std::string("  \"blurred_covers\": ") + (prefs.blurred_covers ? "true" : "false") + ",\n";
     text += "  \"background_strength\": " +
-            std::to_string(static_cast<int>(prefs.background_strength * 100.0f + 0.5f) / 100.0) +
+            std::to_string(static_cast<double>(std::lround(prefs.background_strength * 100.0f)) /
+                           100.0) +
             ",\n";
     text += "  \"picture_effect\": " + json::quote(prefs.picture_effect) + ",\n";
     text += std::string("  \"christmas\": ") + (prefs.christmas ? "true" : "false") + ",\n";

@@ -3231,6 +3231,7 @@ class Library final : public app::Concept
         if (any_hidden())
             tabs.push_back({kHiddenTab, tab_label(kHiddenTab, tr("Hidden"))});
         std::vector<std::string> keys;
+        keys.reserve(tabs.size());
         for (const orion::TabEntry &tab : tabs)
             keys.push_back(tab.key);
         std::vector<orion::TabEntry> ordered;
@@ -3431,6 +3432,7 @@ class Library final : public app::Concept
     void set_browse_places()
     {
         std::vector<std::pair<std::string, std::string>> places;
+        places.reserve(12);
         for (int i = 0; i < 8; ++i)
             places.emplace_back(trf("USB drive {0}", {std::to_string(i + 1)}),
                                 "/mnt/usb" + std::to_string(i));
@@ -5823,6 +5825,7 @@ class Library final : public app::Concept
         const std::vector<std::string> *order = prefs_.title_order(key);
         arrange_order_was_ = order != nullptr ? *order : std::vector<std::string>();
         std::vector<std::string> ids;
+        ids.reserve(view_.size());
         for (const int index : view_)
             ids.push_back(titles()[static_cast<std::size_t>(index)].id);
         prefs_.set_title_order(key, ids);
@@ -7113,8 +7116,12 @@ class Library final : public app::Concept
         }
         if (!found.empty())
             art_sweep_ = 2;
-        if (art_sweep_ > 0 && --art_sweep_ == 0)
-            refresh_covers();
+        if (art_sweep_ > 0)
+        {
+            --art_sweep_;
+            if (art_sweep_ == 0)
+                refresh_covers();
+        }
         // A picture loaded again (a newer copy of a home-screen icon) is a
         // new texture, and the old one's number goes to whatever loads next,
         // often a game's: a cover holding the old number showed that game's
@@ -8108,7 +8115,7 @@ class Library final : public app::Concept
     std::string core_for(const Title &title) const
     {
         const std::string shelf = library::shelf_system(title.system);
-        const std::string chosen = prefs_.system_core(shelf);
+        std::string chosen = prefs_.system_core(shelf);
         for (const library::System &system : context_.library.emulator.systems)
         {
             if (system.name != shelf)
@@ -8386,7 +8393,7 @@ class Library final : public app::Concept
     // under it, so each system keeps its own theme, sort and covers.
     std::string active_key() const
     {
-        const std::string bar = bar_key();
+        std::string bar = bar_key();
         const int sub = subtabs_.active();
         if (sub >= 0 && sub < static_cast<int>(sub_keys_.size()))
             return sub_keys_[static_cast<std::size_t>(sub)];
@@ -8499,7 +8506,7 @@ class Library final : public app::Concept
     }
 
     // A built-in tab's name on the tab bar: the player's, or its own.
-    std::string tab_label(const std::string &key, std::string own) const
+    std::string tab_label(const std::string &key, const std::string &own) const
     {
         std::string name = prefs_.tab_name(key);
         return name.empty() ? own : name;

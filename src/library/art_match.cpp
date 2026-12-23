@@ -182,7 +182,7 @@ std::string art_key(std::string_view name)
 std::string match_art(std::string_view rom_file, const std::vector<std::string> &pictures)
 {
     const std::string stem = stem_of(rom_file);
-    const std::string exact = thumbnail_name(stem) + ".png";
+    std::string exact = thumbnail_name(stem) + ".png";
     if (std::find(pictures.begin(), pictures.end(), exact) != pictures.end())
         return exact;
     const std::string want = art_key(stem);

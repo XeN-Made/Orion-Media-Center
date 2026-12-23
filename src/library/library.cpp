@@ -708,6 +708,7 @@ ScanOptions console_defaults()
     ScanOptions options;
     options.roots = {"/data/homebrew", "/data/etaHEN/games"};
     std::vector<std::string> drives;
+    drives.reserve(10);
     for (int usb = 0; usb < 8; ++usb)
         drives.push_back("/mnt/usb" + std::to_string(usb));
     drives.emplace_back("/mnt/ext0");

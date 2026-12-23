@@ -111,6 +111,7 @@ void check_library(const SelfTestInput &in, std::vector<CheckResult> *results)
     if (!systems.empty())
     {
         std::vector<std::pair<int, std::string>> counts;
+        counts.reserve(systems.size());
         for (const auto &[system, games] : systems)
             counts.emplace_back(games, system);
         std::sort(counts.begin(), counts.end());
@@ -453,6 +454,7 @@ void check_installs(const SelfTestInput &in, std::vector<CheckResult> *results)
         return;
     }
     std::vector<std::string> names;
+    names.reserve(entries.size());
     for (const sys::SmbEntry &entry : entries)
         names.push_back(entry.path);
 
@@ -601,7 +603,7 @@ void check_share_errors(const SelfTestInput &in, std::vector<CheckResult> *resul
     }
     std::string problems;
     std::string said;
-    const auto expect = [&](sys::SmbLogin login, const char *wanted, const char *what)
+    const auto expect = [&](const sys::SmbLogin &login, const char *wanted, const char *what)
     {
         std::vector<sys::SmbEntry> entries;
         std::string error;
