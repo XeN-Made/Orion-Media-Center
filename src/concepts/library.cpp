@@ -49,6 +49,7 @@
 #include "orion/storage.hpp"
 #include "orion/theme_browser.hpp"
 #include "orion/theme_file.hpp"
+#include "orion/title_menu.hpp"
 #include "orion/console_share.hpp"
 #include "orion/drives.hpp"
 #include "orion/title_details.hpp"
@@ -214,68 +215,8 @@ enum class Typing : std::uint8_t
     console_password,    // and its password (shown as stars)
 };
 
-// Tags of the menu items.
-enum : int
-{
-    kItemFavourite = 1,
-    kItemNewTab,
-    kItemUnplace,
-    kItemLaunch,
-    kItemHide,
-    kItemSelect,     // Select several: ticks titles, then moves them together
-    kItemArrange,    // Move within this tab: the title's place in the tab's own order
-    kItemSelectDone, // the selection's menu: stop selecting
-    kItemPlayWith,
-    kItemRemove,
-    kItemRemoveHome,
-    kItemRemoveErase,
-    kItemRemoveRom,
-    kItemHdArt,
-    kItemRename,
-    kItemPicture,             // Choose picture…
-    kItemOwnPicture,          // Use its own picture
-    kItemFindArt,             // Find other art… (SteamGridDB)
-    kItemMusic,               // Choose music…
-    kItemOwnMusic,            // Use its own music
-    kItemPickUp,              // the picture browser: up one folder
-    kItemPickMore,            // its next page
-    kItemPickLess,            // its page before
-    kItemMoveMenu,            // Move to tab…: the list of tabs
-    kItemDetails,             // Details…: the title's page
-    kItemOpenCase,            // Open case: a look inside it, nothing started
-    kItemFindArtName,         // Find art by name… (SteamGridDB)
-    kItemContinue,            // Continue from the last save state (RetroArch)
-    kItemLabelMenu,           // Label…: ORION's label, then the player's
-    kItemLabelOwn,            // ORION's label again
-    kItemNewLabel,            // New label…: typed, then worn
-    kItemInstallUp,           // the install browser: up one folder
-    kItemInstallMore,         // its next page
-    kItemInstallLess,         // its page before
-    kItemInstallHere,         // Install this game folder
-    kItemInstallMissing,      // Install every package here that is not in
-    kItemSelFavourite,        // the selection's menu: star (or unstar) them all
-    kItemSelHide,             // hide them all, or show them again on Hidden
-    kItemSelDelete,           // Delete…: every one that can be
-    kItemSelAll,              // tick every title in the tab, or untick them all
-    kItemCopyMenu,            // Also show in…: the player's tabs
-    kItemUncopy,              // Remove from this tab, where it is a copy
-    kItemPageMore,            // a paged menu of tabs or labels: its next page
-    kItemPageLess,            // its page before
-    kItemMove = 100,          // + the tab's index
-    kItemShelf = 250,         // + a built-in shelf's index in kShelves
-    kItemPlayer = 300,        // 0: the default, then 1 + an index in library::players_for
-    kItemPickPlace = 500,     // + an index in pick_places_
-    kItemPickDir = 1000,      // + an index in pick_dirs_
-    kItemPickFile = 3000,     // + an index in pick_files_
-    kItemLabel = 5000,        // + an index in custom_labels()
-    kItemLabelBuiltin = 5400, // + an index in every_label()
-    kItemInstallPlace = 6000, // + an index in install_places_
-    kItemInstallItem = 6100,  // + an index in install_entries_
-    kItemFoundServer = 11000, // + an index in found_servers_
-    kItemFoundShare = 11500,  // + an index in found_shares_
-    kItemTabPlace = 12000, // where a new tab goes: 0 the tab bar, else 1 + an index in place_keys_
-    kItemCopy = 13000,     // + the tab's index: shown there too (or not any more)
-};
+// The tags of the menu items (orion/title_menu.hpp).
+using namespace orion::menu_tags;
 
 // The picture browser shows this many folders and pictures at a time: the
 // menu does not scroll.
@@ -5507,171 +5448,42 @@ class Library final : public app::Concept
     {
         const Title &title = focused();
         menu_title_ = title.id;
-        const orion::CustomTab *placed = prefs_.placement(title.id);
-
-        std::vector<ui::MenuItem> items;
-        ui::MenuItem launch = menu_item(tr("Launch"));
-        launch.tag = kItemLaunch;
-        launch.disabled = launch_pending_ > 0.0f;
-        items.push_back(launch);
-        if (!continue_state(title).empty() ||
-            (title.is_rom() && romm_state_of(title, player_of(title)).has_value()))
-        {
-            ui::MenuItem resume = menu_item(tr("Continue from the last save state"));
-            resume.tag = kItemContinue;
-            items.push_back(resume);
-        }
-        ui::MenuItem details = menu_item(tr("Details…"));
-        details.tag = kItemDetails;
-        items.push_back(details);
-        // What the launch scene shows, without the launch: the case open,
-        // its disc or cartridge in it.
-        if (title.is_rom() || title.category == library::Category::game)
-        {
-            ui::MenuItem look = menu_item(tr("Open case"));
-            look.tag = kItemOpenCase;
-            items.push_back(look);
-        }
-        ui::MenuItem gap;
-        gap.separator = true;
-        items.push_back(gap);
-        ui::MenuItem favourite = menu_item(favourite_of(title.id) ? tr("Remove from Favourites")
-                                                                  : tr("Add to Favourites"));
-        favourite.shortcut = tr("Square");
-        favourite.tag = kItemFavourite;
-        items.push_back(favourite);
-        // A game more than one emulator plays: which one, for this game.
+        orion::TitleMenu facts;
+        facts.launching = launch_pending_ > 0.0f;
+        facts.can_continue = !continue_state(title).empty() ||
+                             (title.is_rom() && romm_state_of(title, player_of(title)).has_value());
+        facts.has_case = title.is_rom() || title.category == library::Category::game;
+        facts.favourite = favourite_of(title.id);
         if (library::players_for(context_.library.emulator, title).size() >= 2)
-        {
-            ui::MenuItem with = menu_item(tr("Play with…"));
-            with.shortcut = player_label(title);
-            with.tag = kItemPlayWith;
-            items.push_back(with);
-        }
-        const bool hidden = prefs_.title_hidden(title.id);
-        ui::MenuItem hide = menu_item(hidden ? tr("Show this title") : tr("Hide this title"));
-        hide.tag = kItemHide;
-        items.push_back(hide);
-        ui::MenuItem rename = menu_item(tr("Rename…"));
-        rename.tag = kItemRename;
-        items.push_back(rename);
-        ui::MenuItem label = menu_item(tr("Label…"));
-        label.tag = kItemLabelMenu;
-        items.push_back(label);
-        ui::MenuItem picture = menu_item(tr("Choose picture…"));
-        picture.tag = kItemPicture;
-        items.push_back(picture);
-        ui::MenuItem other = menu_item(tr("Find other art…"));
-        other.tag = kItemFindArt;
-        other.shortcut = "SteamGridDB";
-        items.push_back(other);
-        ui::MenuItem by_name = menu_item(tr("Find art by name…"));
-        by_name.tag = kItemFindArtName;
-        items.push_back(by_name);
-        if (!title.own_icon.empty())
-        {
-            ui::MenuItem own = menu_item(tr("Use its own picture"));
-            own.tag = kItemOwnPicture;
-            items.push_back(own);
-        }
-        ui::MenuItem music = menu_item(tr("Choose music…"));
-        music.tag = kItemMusic;
-        items.push_back(music);
-        if (!custom_music(title).empty())
-        {
-            ui::MenuItem own = menu_item(tr("Use its own music"));
-            own.tag = kItemOwnMusic;
-            items.push_back(own);
-        }
+            facts.play_with = player_label(title);
+        facts.hidden = prefs_.title_hidden(title.id);
+        facts.own_picture = !title.own_icon.empty();
+        facts.own_music = !custom_music(title).empty();
         // A sharper picture: the home screen's for a console title shown from
         // ShadowMountPlus's small copy, box art again for a game.
-        if (title.is_rom() || title.icon.find("/icon-cache/") != std::string::npos ||
-            title.icon.find("/icons/") != std::string::npos)
-        {
-            ui::MenuItem art = menu_item(title.is_rom() ? tr("Download box art again")
-                                                        : tr("Download HD picture"));
-            art.tag = kItemHdArt;
-            items.push_back(art);
-        }
-        ui::MenuItem line;
-        line.separator = true;
-        items.push_back(line);
-        // One item, whatever the number of tabs: the menu does not scroll, and
-        // an item per tab pushed the list off the screen. It opens them.
-        ui::MenuItem move =
-            menu_item(prefs_.tabs.empty() ? tr("Move to a new tab…") : tr("Move to tab…"));
-        move.tag = prefs_.tabs.empty() ? kItemNewTab : kItemMoveMenu;
-        move.shortcut = placed != nullptr ? placed->name : "";
-        items.push_back(move);
-        if (!prefs_.tabs.empty())
-        {
-            ui::MenuItem copy = menu_item(tr("Also show in…"));
-            copy.tag = kItemCopyMenu;
-            items.push_back(copy);
-        }
-        ui::MenuItem select = menu_item(tr("Select several…"));
-        select.tag = kItemSelect;
-        items.push_back(select);
-        if (view() != View::cases && query_.empty())
-        {
-            ui::MenuItem arrange = menu_item(tr("Move within this tab"));
-            arrange.tag = kItemArrange;
-            items.push_back(arrange);
-        }
-        // On a tab it is shown on as a copy, Remove takes that copy away.
+        facts.sharper = title.is_rom() ? orion::TitleMenu::Sharper::box_art
+                        : title.icon.find("/icon-cache/") != std::string::npos ||
+                                title.icon.find("/icons/") != std::string::npos
+                            ? orion::TitleMenu::Sharper::hd
+                            : orion::TitleMenu::Sharper::none;
+        facts.tabs = !prefs_.tabs.empty();
+        if (const orion::CustomTab *placed = prefs_.placement(title.id))
+            facts.placed = placed->name;
+        facts.arrange = view() != View::cases && query_.empty();
         if (const orion::CustomTab *shown = copy_tab_here(title.id))
-        {
-            ui::MenuItem uncopy = menu_item(trf("Remove from {0}", {shown->name}));
-            uncopy.tag = kItemUncopy;
-            uncopy.danger = true;
-            items.push_back(uncopy);
-        }
-        else if (placed != nullptr)
-        {
-            ui::MenuItem unplace = menu_item(trf("Remove from {0}", {placed->name}));
-            unplace.tag = kItemUnplace;
-            unplace.danger = true;
-            items.push_back(unplace);
-        }
-        // Sorting is the picker over the covers and Settings is R3, both in
-        // view all the time: the menu keeps to the title.
-        ui::MenuItem rule;
-        rule.separator = true;
-        items.push_back(rule);
-        if (removable(title))
-        {
-            ui::MenuItem remove = menu_item(tr("Remove…"));
-            remove.tag = kItemRemove;
-            remove.danger = true;
-            items.push_back(remove);
-        }
-        menu_.set_items(std::move(items));
+            facts.copy_here = shown->name;
+        facts.removable = removable(title);
+        menu_.set_items(orion::title_menu(facts));
         menu_.open(grid_.cell_rect(grid_.focus()), feedback);
     }
 
     // The orders for the active tab: its own choice, or the Library's.
     // ---- removing ----
 
-    // What Remove… is offered for: a game for an emulator or an ELF program
-    // (its file), or a console title ShadowMountPlus registered from a
-    // folder or an image. An emulator other games play with is not, while
-    // it has them.
+    // What Remove… is offered for (orion::removable).
     bool removable(const Title &title) const
     {
-        if (title.is_rom() || title.source == library::Source::payload)
-            return !title.path.empty();
-        // An installed app goes through the system's own uninstall; never
-        // ORION itself, which is open.
-        if (title.source == library::Source::installed && title.id == own_title_id())
-            return false;
-        if (title.path.empty() && title.source != library::Source::installed)
-            return false;
-        for (const library::EmulatorApp &app : context_.library.emulator.apps)
-        {
-            if (app.title_id == title.id && app.games > 0)
-                return false;
-        }
-        return true;
+        return orion::removable(title, context_.library, own_title_id());
     }
 
     void open_remove_menu(app::Feedback &feedback)
@@ -5679,34 +5491,7 @@ class Library final : public app::Concept
         const Title *title = find_title(menu_title_);
         if (title == nullptr)
             return;
-        std::vector<ui::MenuItem> items;
-        if (title->is_rom() || title->source == library::Source::payload)
-        {
-            // Both are one file, which ORION erases itself.
-            ui::MenuItem erase = menu_item(title->is_rom() ? tr("Delete the game file…")
-                                                           : tr("Delete the ELF file…"));
-            erase.tag = kItemRemoveRom;
-            erase.danger = true;
-            items.push_back(erase);
-        }
-        else if (title->source == library::Source::installed)
-        {
-            ui::MenuItem erase = menu_item(tr("Delete from the console…"));
-            erase.tag = kItemRemoveErase;
-            erase.danger = true;
-            items.push_back(erase);
-        }
-        else
-        {
-            ui::MenuItem home = menu_item(tr("Remove from home screen…"));
-            home.tag = kItemRemoveHome;
-            items.push_back(home);
-            ui::MenuItem erase = menu_item(tr("Delete from the console…"));
-            erase.tag = kItemRemoveErase;
-            erase.danger = true;
-            items.push_back(erase);
-        }
-        menu_.set_items(std::move(items));
+        menu_.set_items(orion::remove_menu(*title));
         menu_.open(grid_.cell_rect(grid_.focus()), feedback);
     }
 
@@ -5911,52 +5696,14 @@ class Library final : public app::Concept
             feedback.play(audio::Cue::error);
             return;
         }
-        // What the ticked titles can do together (issue #30); Move to tab
-        // keeps the tabs on a page of their own, as for one title.
-        std::vector<ui::MenuItem> items;
-        ui::MenuItem heading = menu_item(i18n::plural(static_cast<long long>(selected_.size()),
-                                                      "{0} title ticked", "{0} titles ticked"));
-        heading.disabled = true;
-        items.push_back(heading);
-        ui::MenuItem move =
-            menu_item(prefs_.tabs.empty() ? tr("Move to a new tab…") : tr("Move to tab…"));
-        move.tag = prefs_.tabs.empty() ? kItemNewTab : kItemMoveMenu;
-        items.push_back(move);
-        if (!prefs_.tabs.empty())
-        {
-            ui::MenuItem copy = menu_item(tr("Also show in…"));
-            copy.tag = kItemCopyMenu;
-            items.push_back(copy);
-        }
-        ui::MenuItem star = menu_item(all_favourites(selected_) ? tr("Remove from Favourites")
-                                                                : tr("Add to Favourites"));
-        star.tag = kItemSelFavourite;
-        items.push_back(star);
-        ui::MenuItem hide =
-            menu_item(active_key() == kHiddenTab ? tr("Show titles") : tr("Hide titles"));
-        hide.tag = kItemSelHide;
-        items.push_back(hide);
-        ui::MenuItem label = menu_item(tr("Label…"));
-        label.tag = kItemLabelMenu;
-        items.push_back(label);
-        ui::MenuItem all =
-            menu_item(every_ticked() ? tr("Untick all") : tr("Tick all in this tab"));
-        all.tag = kItemSelAll;
-        items.push_back(all);
-        ui::MenuItem line;
-        line.separator = true;
-        items.push_back(line);
-        if (removable_count() > 0)
-        {
-            ui::MenuItem remove = menu_item(tr("Delete…"));
-            remove.tag = kItemSelDelete;
-            remove.danger = true;
-            items.push_back(remove);
-        }
-        ui::MenuItem done = menu_item(tr("Stop selecting"));
-        done.tag = kItemSelectDone;
-        items.push_back(done);
-        menu_.set_items(std::move(items));
+        orion::SelectionMenu facts;
+        facts.ticked = static_cast<int>(selected_.size());
+        facts.tabs = !prefs_.tabs.empty();
+        facts.all_favourites = all_favourites(selected_);
+        facts.on_hidden = active_key() == kHiddenTab;
+        facts.every_ticked = every_ticked();
+        facts.removable = removable_count() > 0;
+        menu_.set_items(orion::selection_menu(facts));
         menu_.open(grid_.cell_rect(grid_.focus()), feedback);
         menu_.set_focus(1); // the first action, under the heading
     }

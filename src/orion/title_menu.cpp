@@ -1,0 +1,173 @@
+// ORION Media Center - The menus of a title and of the ticked titles: what each offers, and when.
+// Copyright (C) 2026 BlackBearReloaded
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "orion/title_menu.hpp"
+
+#include "core/i18n.hpp"
+
+#include <utility>
+
+namespace hui::orion
+{
+namespace
+{
+
+using namespace menu_tags;
+
+ui::MenuItem item(std::string label, int tag)
+{
+    ui::MenuItem made;
+    made.label = std::move(label);
+    made.tag = tag;
+    return made;
+}
+
+ui::MenuItem danger(std::string label, int tag)
+{
+    ui::MenuItem made = item(std::move(label), tag);
+    made.danger = true;
+    return made;
+}
+
+ui::MenuItem line()
+{
+    ui::MenuItem made;
+    made.separator = true;
+    return made;
+}
+
+} // namespace
+
+std::vector<ui::MenuItem> title_menu(const TitleMenu &facts)
+{
+    std::vector<ui::MenuItem> items;
+    ui::MenuItem launch = item(i18n::tr("Launch"), kItemLaunch);
+    launch.disabled = facts.launching;
+    items.push_back(launch);
+    if (facts.can_continue)
+        items.push_back(item(i18n::tr("Continue from the last save state"), kItemContinue));
+    items.push_back(item(i18n::tr("Details…"), kItemDetails));
+    // What the launch scene shows, without the launch: the case open, its
+    // disc or cartridge in it.
+    if (facts.has_case)
+        items.push_back(item(i18n::tr("Open case"), kItemOpenCase));
+    items.push_back(line());
+    ui::MenuItem favourite =
+        item(facts.favourite ? i18n::tr("Remove from Favourites") : i18n::tr("Add to Favourites"),
+             kItemFavourite);
+    favourite.shortcut = i18n::tr("Square");
+    items.push_back(favourite);
+    // A game more than one emulator plays: which one, for this game.
+    if (facts.play_with)
+    {
+        ui::MenuItem with = item(i18n::tr("Play with…"), kItemPlayWith);
+        with.shortcut = *facts.play_with;
+        items.push_back(with);
+    }
+    items.push_back(
+        item(facts.hidden ? i18n::tr("Show this title") : i18n::tr("Hide this title"), kItemHide));
+    items.push_back(item(i18n::tr("Rename…"), kItemRename));
+    items.push_back(item(i18n::tr("Label…"), kItemLabelMenu));
+    items.push_back(item(i18n::tr("Choose picture…"), kItemPicture));
+    ui::MenuItem other = item(i18n::tr("Find other art…"), kItemFindArt);
+    other.shortcut = "SteamGridDB";
+    items.push_back(other);
+    items.push_back(item(i18n::tr("Find art by name…"), kItemFindArtName));
+    if (facts.own_picture)
+        items.push_back(item(i18n::tr("Use its own picture"), kItemOwnPicture));
+    items.push_back(item(i18n::tr("Choose music…"), kItemMusic));
+    if (facts.own_music)
+        items.push_back(item(i18n::tr("Use its own music"), kItemOwnMusic));
+    if (facts.sharper != TitleMenu::Sharper::none)
+        items.push_back(item(facts.sharper == TitleMenu::Sharper::box_art
+                                 ? i18n::tr("Download box art again")
+                                 : i18n::tr("Download HD picture"),
+                             kItemHdArt));
+    items.push_back(line());
+    // One item, whatever the number of tabs: the menu does not scroll, and
+    // an item per tab pushed the list off the screen. It opens them.
+    ui::MenuItem move = item(facts.tabs ? i18n::tr("Move to tab…") : i18n::tr("Move to a new tab…"),
+                             facts.tabs ? kItemMoveMenu : kItemNewTab);
+    move.shortcut = facts.placed.value_or("");
+    items.push_back(move);
+    if (facts.tabs)
+        items.push_back(item(i18n::tr("Also show in…"), kItemCopyMenu));
+    items.push_back(item(i18n::tr("Select several…"), kItemSelect));
+    if (facts.arrange)
+        items.push_back(item(i18n::tr("Move within this tab"), kItemArrange));
+    // On a tab it is shown on as a copy, Remove takes that copy away.
+    if (facts.copy_here)
+        items.push_back(danger(i18n::trf("Remove from {0}", {*facts.copy_here}), kItemUncopy));
+    else if (facts.placed)
+        items.push_back(danger(i18n::trf("Remove from {0}", {*facts.placed}), kItemUnplace));
+    // Sorting is the picker over the covers and Settings is R3, both in view
+    // all the time: the menu keeps to the title.
+    items.push_back(line());
+    if (facts.removable)
+        items.push_back(danger(i18n::tr("Remove…"), kItemRemove));
+    return items;
+}
+
+bool removable(const library::Title &title, const library::Library &library,
+               const std::string &own_id)
+{
+    if (title.is_rom() || title.source == library::Source::payload)
+        return !title.path.empty();
+    // An installed app goes through the system's own uninstall; never ORION
+    // itself, which is open.
+    if (title.source == library::Source::installed && title.id == own_id)
+        return false;
+    if (title.path.empty() && title.source != library::Source::installed)
+        return false;
+    for (const library::EmulatorApp &app : library.emulator.apps)
+    {
+        if (app.title_id == title.id && app.games > 0)
+            return false;
+    }
+    return true;
+}
+
+std::vector<ui::MenuItem> remove_menu(const library::Title &title)
+{
+    // A game and an ELF program are one file, which ORION erases itself.
+    if (title.is_rom() || title.source == library::Source::payload)
+        return {danger(title.is_rom() ? i18n::tr("Delete the game file…")
+                                      : i18n::tr("Delete the ELF file…"),
+                       kItemRemoveRom)};
+    if (title.source == library::Source::installed)
+        return {danger(i18n::tr("Delete from the console…"), kItemRemoveErase)};
+    return {item(i18n::tr("Remove from home screen…"), kItemRemoveHome),
+            danger(i18n::tr("Delete from the console…"), kItemRemoveErase)};
+}
+
+std::vector<ui::MenuItem> selection_menu(const SelectionMenu &facts)
+{
+    // What the ticked titles can do together (issue #30); Move to tab keeps
+    // the tabs on a page of their own, as for one title.
+    std::vector<ui::MenuItem> items;
+    ui::MenuItem heading =
+        item(i18n::plural(facts.ticked, "{0} title ticked", "{0} titles ticked"), 0);
+    heading.disabled = true;
+    items.push_back(heading);
+    items.push_back(item(facts.tabs ? i18n::tr("Move to tab…") : i18n::tr("Move to a new tab…"),
+                         facts.tabs ? kItemMoveMenu : kItemNewTab));
+    if (facts.tabs)
+        items.push_back(item(i18n::tr("Also show in…"), kItemCopyMenu));
+    items.push_back(item(facts.all_favourites ? i18n::tr("Remove from Favourites")
+                                              : i18n::tr("Add to Favourites"),
+                         kItemSelFavourite));
+    items.push_back(
+        item(facts.on_hidden ? i18n::tr("Show titles") : i18n::tr("Hide titles"), kItemSelHide));
+    items.push_back(item(i18n::tr("Label…"), kItemLabelMenu));
+    items.push_back(
+        item(facts.every_ticked ? i18n::tr("Untick all") : i18n::tr("Tick all in this tab"),
+             kItemSelAll));
+    items.push_back(line());
+    if (facts.removable)
+        items.push_back(danger(i18n::tr("Delete…"), kItemSelDelete));
+    items.push_back(item(i18n::tr("Stop selecting"), kItemSelectDone));
+    return items;
+}
+
+} // namespace hui::orion
