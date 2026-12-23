@@ -48,6 +48,7 @@
 #include "orion/sizes.hpp"
 #include "orion/setup_panel.hpp"
 #include "orion/storage.hpp"
+#include "orion/tab_titles.hpp"
 #include "orion/text_entry.hpp"
 #include "orion/theme_browser.hpp"
 #include "orion/theme_file.hpp"
@@ -119,10 +120,10 @@ constexpr const char *kNextTitleId = "PPSA99062";
 constexpr float kSortWidth = 330.0f; // the sort picker in the header
 constexpr float kViewWidth = 250.0f; // the view picker, left of it
 constexpr float kGridTop = 280.0f;
-constexpr float kSubTop = 262.0f;                  // the systems' row under the Emulators tab
-constexpr float kSubRoom = 56.0f;                  // how far the covers move down for it
-constexpr const char *kEmulatorsTab = "emulators"; // its key
-constexpr const char *kHiddenTab = "hidden";       // the titles the player hid, last
+constexpr float kSubTop = 262.0f; // the systems' row under the Emulators tab
+constexpr float kSubRoom = 56.0f; // how far the covers move down for it
+constexpr const char *kEmulatorsTab = orion::kEmulatorsTabKey; // its key
+constexpr const char *kHiddenTab = orion::kHiddenTabKey;       // the titles the player hid, last
 constexpr float kContinueRoom = 196.0f;    // the Continue playing row over the All tab's covers
 constexpr std::size_t kContinueCount = 10; // titles in it
 constexpr float kGridBottom = 972.0f;
@@ -1441,9 +1442,15 @@ class Library final : public app::Concept
         int square = 0;
         int portrait = 0;
         int landscape = 0;
-        for (const Title &title : titles())
+        // The tab's titles from one walk: the rule asked of each title reads
+        // the settings through every time, and this is asked at every visit
+        // to a tab and whenever a picture arrives.
+        const std::vector<std::vector<int>> on =
+            orion::titles_on_tabs(titles(), {tab_row(key)}, tab_facts());
+        for (const int index : on.front())
         {
-            if (title.icon_width <= 0 || title.icon_height <= 0 || !on_tab(title, key))
+            const Title &title = titles()[static_cast<std::size_t>(index)];
+            if (title.icon_width <= 0 || title.icon_height <= 0)
                 continue;
             const float aspect =
                 static_cast<float>(title.icon_width) / static_cast<float>(title.icon_height);
@@ -8356,75 +8363,27 @@ class Library final : public app::Concept
         return bar_key() == kEmulatorsTab;
     }
 
-    // A tab with tabs inside it holds theirs too: it is the All at the head
-    // of its row of sub-tabs, and its count on the bar is all of them.
-    bool on_tab(const Title &title, const std::string &key) const
+    // Which titles a tab holds is orion::titles_on_tabs()'s to say
+    // (orion/tab_titles.hpp), from these: the settings, the titles removed
+    // since the scan, the starred ones.
+    orion::TabFacts tab_facts() const
     {
-        if (on_tab_itself(title, key))
-            return true;
-        if (const auto row = child_rows_.find(key); row != child_rows_.end())
-        {
-            for (const auto &[child, item] : row->second)
-            {
-                if (on_tab_itself(title, child))
-                    return true;
-            }
-        }
-        return false;
+        return {prefs_, removed_ids_, favourites_};
     }
 
-    bool on_tab_itself(const Title &title, const std::string &key) const
+    // A tab as it is asked about there. A tab with tabs inside it holds
+    // theirs too: it is the All at the head of its row of sub-tabs, and its
+    // count on the bar is all of them.
+    orion::TabRow tab_row(const std::string &key) const
     {
-        // A title removed since the scan is on no tab.
-        if (removed_ids_.count(title.id) != 0)
-            return false;
-        // A hidden title is on the Hidden tab and nowhere else.
-        if (prefs_.title_hidden(title.id))
-            return key == kHiddenTab;
-        if (key == kHiddenTab)
-            return false;
-        // Games for an emulator live on their system's tab (and in
-        // Favourites and the player's tabs), never on the console's shelves:
-        // a few hundred ROMs would bury everything else.
-        if (title.is_rom())
+        orion::TabRow row;
+        row.key = key;
+        if (const auto inside = child_rows_.find(key); inside != child_rows_.end())
         {
-            const std::string &shelf = library::shelf_of(title.system);
-            if (!prefs_.system_enabled(shelf))
-                return false;
-            if (key == kEmulatorsTab)
-                return true;
-            if (key == "favourites")
-                return favourite_of(title.id);
-            if (key.rfind("sys:", 0) == 0)
-                return key.compare(4, std::string::npos, shelf) == 0;
-            if (key.rfind("tab:", 0) == 0)
-            {
-                const orion::CustomTab *placed = prefs_.placement(title.id);
-                return (placed != nullptr && key.compare(4, std::string::npos, placed->id) == 0) ||
-                       prefs_.copied_to(title.id, key.substr(4));
-            }
-            return false;
+            for (const auto &[child, item] : inside->second)
+                row.inside.push_back(child);
         }
-        if (key.rfind("sys:", 0) == 0)
-            return false;
-        if (key == "all")
-            return true;
-        if (key == "favourites")
-            return favourite_of(title.id);
-        const orion::CustomTab *placed = prefs_.placement(title.id);
-        if (key.rfind("tab:", 0) == 0)
-            return (placed != nullptr && key.compare(4, std::string::npos, placed->id) == 0) ||
-                   prefs_.copied_to(title.id, key.substr(4));
-        // A built-in shelf; a moved title may have left it, or been moved
-        // to another.
-        if (const std::string shelf = prefs_.placed_shelf(title.id); !shelf.empty())
-            return key == shelf;
-        if (placed != nullptr && prefs_.moved_leave_shelf)
-            return false;
-        const library::Shelf shelf = library::shelf_of(title);
-        return (key == "games" && shelf == library::Shelf::games) ||
-               (key == "homebrew" && shelf == library::Shelf::homebrew) ||
-               (key == "media" && shelf == library::Shelf::media);
+        return row;
     }
 
     // The built-in shelf a title belongs on by itself.
@@ -8457,7 +8416,8 @@ class Library final : public app::Concept
     // The tab row: the built-in shelves, then the player's tabs. The active
     // tab is chosen by key, so it survives tabs being added, moved or removed.
     // A tab inside another (TabPrefs::parent) leaves the bar for that tab's
-    // row of sub-tabs, while the other is on the bar.
+    // row of sub-tabs, while the other is on the bar. The tabs get their
+    // numbers from rebuild(), which follows it every time.
     void rebuild_tabs(const std::string &active)
     {
         tab_keys_.clear();
@@ -8466,8 +8426,6 @@ class Library final : public app::Concept
         {
             ui::TabItem item;
             item.label = std::move(name);
-            item.badge = static_cast<int>(std::count_if(
-                titles().begin(), titles().end(), [&](const Title &t) { return on_tab(t, key); }));
             tabs.push_back(std::move(item));
             tab_keys_.push_back(std::move(key));
         };
@@ -8485,7 +8443,6 @@ class Library final : public app::Concept
                 continue;
             ui::TabItem item;
             item.label = tab_label("sys:" + system.name, system.short_name);
-            item.badge = system.games;
             systems.push_back(std::move(item));
             sub_keys_.push_back("sys:" + system.name);
         }
@@ -8617,15 +8574,24 @@ class Library final : public app::Concept
         std::string keep;
         if (!view_.empty())
             keep = grid_focused().id;
-        // The counts follow favourites and placements.
+        // The counts follow favourites and placements. Every tab's titles,
+        // the shown tab's last, come from one walk over the library: a walk
+        // for each tab held the picture still at every visit to a tab, in a
+        // library of thousands.
+        const std::string key = active_key();
+        std::vector<orion::TabRow> rows;
+        rows.reserve(tab_keys_.size() + sub_keys_.size() + 1);
+        for (const std::string &tab : tab_keys_)
+            rows.push_back(tab_row(tab));
+        for (const std::string &tab : sub_keys_)
+            rows.push_back(tab_row(tab));
+        rows.push_back(tab_row(key));
+        const std::vector<std::vector<int>> on = orion::titles_on_tabs(titles(), rows, tab_facts());
         for (std::size_t i = 0; i < tab_keys_.size(); ++i)
-            tabs_.tab(static_cast<int>(i)).badge =
-                static_cast<int>(std::count_if(titles().begin(), titles().end(), [&](const Title &t)
-                                               { return on_tab(t, tab_keys_[i]); }));
+            tabs_.tab(static_cast<int>(i)).badge = static_cast<int>(on[i].size());
         for (std::size_t i = 0; i < sub_keys_.size(); ++i)
             subtabs_.tab(static_cast<int>(i)).badge =
-                static_cast<int>(std::count_if(titles().begin(), titles().end(), [&](const Title &t)
-                                               { return on_tab(t, sub_keys_[i]); }));
+                static_cast<int>(on[tab_keys_.size() + i].size());
         rebuild_continue();
         // The covers make room for the systems' row on the Emulators tab, and
         // for Continue playing on All.
@@ -8634,18 +8600,15 @@ class Library final : public app::Concept
                                              : kGridTop;
         apply_view(top);
 
-        const std::string key = active_key();
         const std::string needle = folded(query_);
         view_.clear();
-        for (std::size_t i = 0; i < titles().size(); ++i)
+        for (const int index : on.back())
         {
-            const Title &title = titles()[i];
-            if (!on_tab(title, key))
-                continue;
+            const Title &title = titles()[static_cast<std::size_t>(index)];
             if (!needle.empty() && folded(title.name).find(needle) == std::string::npos &&
                 folded(title.id).find(needle) == std::string::npos)
                 continue;
-            view_.push_back(static_cast<int>(i));
+            view_.push_back(index);
         }
         // By name first: the scan sorted the console's titles, but games for
         // an emulator come after them, and a tab (Favourites, your own) can

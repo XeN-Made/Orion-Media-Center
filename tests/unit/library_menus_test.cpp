@@ -537,6 +537,8 @@ TEST_F(LibraryMenus, TickedGamesAreDeletedTogetherOnceCrossIsHeld)
     const std::string brass = game("Brass Meridian").rom;
     auto design = show();
     to_emulators(*design);
+    EXPECT_EQ(on_bar(*design, "Emulators"), 6);
+    EXPECT_EQ(on_row(*design, "GBA"), 2);
     next_system(*design);
     choose(*design, "Select several…"); // ticks Brass Meridian
     EXPECT_TRUE(shows(*design, "Cross ticks titles"));
@@ -564,6 +566,10 @@ TEST_F(LibraryMenus, TickedGamesAreDeletedTogetherOnceCrossIsHeld)
     EXPECT_FALSE(says(*design, "Delete 2 titles?"));
     EXPECT_FALSE(says(*design, "Amber Vault"));
     EXPECT_TRUE(says(*design, "Amber Wake"));
+    // The tabs count what is left.
+    EXPECT_EQ(on_bar(*design, "Emulators"), 4);
+    EXPECT_EQ(on_row(*design, "GBA"), 1);
+    EXPECT_EQ(on_row(*design, "SNES"), 0);
     // Selecting ended with them: Options on the game left is its own menu.
     send(*design, press(Action::menu));
     EXPECT_TRUE(says(*design, "Rename…")) << screen(*design);

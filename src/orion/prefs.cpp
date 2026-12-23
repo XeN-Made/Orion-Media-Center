@@ -109,15 +109,10 @@ const CustomTab *LibraryPrefs::placement(const std::string &title) const
     return nullptr;
 }
 
-namespace
-{
-
 bool is_shelf_key(const std::string &key)
 {
     return key == "games" || key == "homebrew" || key == "media";
 }
-
-} // namespace
 
 std::string LibraryPrefs::placed_shelf(const std::string &title) const
 {

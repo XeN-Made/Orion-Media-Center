@@ -137,8 +137,11 @@ struct Label
 struct Placement
 {
     std::string title; // "PPSA01234"
-    std::string tab;   // a CustomTab id
+    std::string tab;   // a CustomTab id, or a built-in shelf's key
 };
+// The built-in shelves a title can be moved to, as it can to a tab:
+// "games", "homebrew", "media".
+bool is_shelf_key(const std::string &key);
 
 // Everything the Library remembers between launches, kept in
 // <state_dir>/library.json:

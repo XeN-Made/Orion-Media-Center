@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -437,6 +438,39 @@ class LibraryScenes : public ConceptFixture
         }
         return false;
     }
+
+    // The number a tab wears after its name, on the tab bar (on_bar) or on
+    // the row of tabs under it (on_row): how many titles it holds. 0 when it
+    // wears none, -1 when no tab of that name is there. The bar writes a
+    // name and then its number, a little to the right on the same line.
+    int on_bar(const app::Concept &design, std::string_view tab)
+    {
+        return number_after(design, tab, kBarLine);
+    }
+    int on_row(const app::Concept &design, std::string_view tab)
+    {
+        return number_after(design, tab, kRowLine);
+    }
+    int number_after(const app::Concept &design, std::string_view name, float line)
+    {
+        const std::vector<Placed> all = placed(design);
+        for (std::size_t i = 0; i < all.size(); ++i)
+        {
+            if (all[i].text != name || std::fabs(all[i].y - line) > 12.0f)
+                continue;
+            if (i + 1 == all.size() || all[i + 1].x <= all[i].x ||
+                std::fabs(all[i + 1].y - all[i].y) > 8.0f)
+                return 0;
+            const std::string &number = all[i + 1].text;
+            const bool digits =
+                !number.empty() && std::all_of(number.begin(), number.end(), [](char letter)
+                                               { return letter >= '0' && letter <= '9'; });
+            return digits ? std::atoi(number.c_str()) : 0;
+        }
+        return -1;
+    }
+    static constexpr float kBarLine = 237.0f; // where the tab bar writes its names
+    static constexpr float kRowLine = 288.0f; // and the row under it
 
     std::string dir_;
 };
