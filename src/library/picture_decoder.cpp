@@ -65,15 +65,18 @@ void PictureDecoder::ask(const std::string &key, const std::string &path, int ma
         if (!keys_.insert(key).second)
             return;
         jobs_.push_back(std::move(job));
-        if (jobs_.size() > kMaxWaiting)
+        // Only wishes that may be dropped count towards the limit. Counted
+        // with the kept ones, a launch's covers (hundreds, all kept) made
+        // every other wish the oldest droppable one the moment it came: the
+        // cover in front of the player was dropped on each frame that asked
+        // for it, until the launch's were done.
+        const auto droppable = [](const Job &waiting) { return !waiting.keep; };
+        if (!keep && static_cast<std::size_t>(
+                         std::count_if(jobs_.begin(), jobs_.end(), droppable)) > kMaxWaiting)
         {
-            const auto oldest = std::find_if(jobs_.begin(), jobs_.end(),
-                                             [](const Job &waiting) { return !waiting.keep; });
-            if (oldest != jobs_.end())
-            {
-                keys_.erase(oldest->key);
-                jobs_.erase(oldest);
-            }
+            const auto oldest = std::find_if(jobs_.begin(), jobs_.end(), droppable);
+            keys_.erase(oldest->key);
+            jobs_.erase(oldest);
         }
     }
     wake_.notify_one();
@@ -109,8 +112,22 @@ void PictureDecoder::run()
             wake_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
             if (stop_)
                 return;
-            job = std::move(jobs_.back());
-            jobs_.pop_back();
+            // The newest of the kind whose turn it is, or of the other kind
+            // when none of that waits. In turns, because either alone holds
+            // the other up: a launch's covers (kept, hundreds) the one in
+            // front of the player, a shelf run through at speed the covers.
+            std::size_t at = jobs_.size() - 1;
+            for (std::size_t i = jobs_.size(); i-- > 0;)
+            {
+                if (jobs_[i].keep == kept_next_)
+                {
+                    at = i;
+                    break;
+                }
+            }
+            kept_next_ = !jobs_[at].keep;
+            job = std::move(jobs_[at]);
+            jobs_.erase(jobs_.begin() + static_cast<std::ptrdiff_t>(at));
         }
         Picture picture = decode(job);
         const std::lock_guard<std::mutex> lock(mutex_);

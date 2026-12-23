@@ -49,7 +49,9 @@ class PictureDecoder
     // The newest asked is decoded first: what is on screen now, before what
     // was passed on the way. When too many wait the oldest is dropped, for a
     // caller that asks again on every frame it still wants the picture; one
-    // that asks once says keep, and its picture always comes.
+    // that asks once says keep, and its picture always comes. Kept pictures
+    // do not count as waiting, and the two kinds are decoded in turns:
+    // however many are kept, the newest wish stays and comes next but one.
     void ask(const std::string &key, const std::string &path, int max_size, bool keep = false);
     bool busy(const std::string &key) const;
     // At most `budget` decoded pictures, oldest first.
@@ -72,6 +74,7 @@ class PictureDecoder
     std::vector<Picture> done_;
     std::unordered_set<std::string> keys_;
     bool stop_ = false;
+    bool kept_next_ = false; // whose turn it is: a kept picture's, or a wish's
     bool threaded_ = false;
     StackThread thread_;
 };

@@ -11,6 +11,10 @@
 #include <gtest/gtest.h>
 #include <thread>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 namespace hui
 {
 namespace
@@ -133,7 +137,79 @@ TEST_P(PictureDecoderTest, NeverDropsAPictureAskedToBeKept)
     EXPECT_EQ(kept, 400u);
 }
 
+// The cover in front of the player is asked for while a launch's covers
+// still wait, all of them kept. It is the newest wish: it stays, and comes
+// before the launch's are through.
+TEST_P(PictureDecoderTest, KeptPicturesDoNotCrowdOutTheNewestWish)
+{
+    const std::string file = write_picture(root_ / "c.tga");
+    library::PictureDecoder decoder(GetParam());
+    for (int i = 0; i < 400; ++i)
+        decoder.ask("i:" + std::to_string(i), file, 256, true);
+    decoder.ask("s:focused", file, 1024);
+    EXPECT_TRUE(decoder.busy("s:focused"));
+    const auto all = wait_for(decoder, 401);
+    ASSERT_EQ(all.size(), 401u);
+    std::size_t place = all.size();
+    for (std::size_t i = 0; i < all.size(); ++i)
+    {
+        if (all[i].key == "s:focused")
+            place = i;
+    }
+    ASSERT_LT(place, all.size());
+    EXPECT_TRUE(all[place].ok);
+    // On its own thread the newest is decoded next, not after the 400.
+    if (GetParam())
+        EXPECT_LT(place, 200u);
+}
+
 INSTANTIATE_TEST_SUITE_P(ThreadedAndNot, PictureDecoderTest, testing::Bool());
+
+// The order things are decoded in, with the decoder held on a first file (a
+// FIFO it reads until the test closes its end) while the rest is asked.
+TEST(PictureDecoderOrder, WishesAndKeptPicturesTakeTurns)
+{
+    const fs::path root =
+        fs::temp_directory_path() / ("hui-decoder-order-" + std::to_string(::getpid()));
+    fs::create_directories(root);
+    const std::string held = (root / "held").string();
+    if (::mkfifo(held.c_str(), 0600) != 0)
+    {
+        fs::remove_all(root);
+        GTEST_SKIP() << "no FIFOs in " << root;
+    }
+    const std::string file = write_picture(root / "c.tga");
+    std::vector<std::string> order;
+    {
+        library::PictureDecoder decoder(true);
+        decoder.ask("held", held, 256, true);
+        // Opens once the decoder has the FIFO open to read: it is busy now.
+        int gate = -1;
+        for (int i = 0; i < 5000 && gate < 0; ++i)
+        {
+            gate = ::open(held.c_str(), O_WRONLY | O_NONBLOCK);
+            if (gate < 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_GE(gate, 0);
+        // The cover in front of the player, then a launch's covers (a
+        // flood, all kept), then the cover the player moved on to.
+        decoder.ask("s:before", file, 1024);
+        for (int i = 0; i < 300; ++i)
+            decoder.ask("i:" + std::to_string(i), file, 256, true);
+        decoder.ask("s:after", file, 1024);
+        ::close(gate);
+        for (const auto &picture : wait_for(decoder, 303))
+            order.push_back(picture.key);
+    }
+    fs::remove_all(root);
+    ASSERT_EQ(order.size(), 303u);
+    // Neither wish was dropped for the flood, and neither waits it out.
+    const std::vector<std::string> first(order.begin(), order.begin() + 6);
+    EXPECT_EQ(first,
+              (std::vector<std::string>{"held", "s:after", "i:299", "s:before", "i:298", "i:297"}));
+    EXPECT_EQ(order.back(), "i:0");
+}
 
 TEST(EdgeColour, IsTheMeanOfTheLeftEdgeWithoutWhatIsTransparent)
 {
