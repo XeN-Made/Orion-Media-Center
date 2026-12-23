@@ -519,4 +519,43 @@ TEST_F(LibraryMenus, TickedTitlesAreStarredUnstarredAndLetGo)
     EXPECT_TRUE(says(*design, "Rename…")); // a title's own menu again
 }
 
+// Ticked games are deleted together, once Cross has been held on Delete:
+// their files go and they leave their shelves; a game that was not ticked
+// keeps its file.
+TEST_F(LibraryMenus, TickedGamesAreDeletedTogetherOnceCrossIsHeld)
+{
+    const std::string amber = game("Amber Vault").rom;
+    const std::string brass = game("Brass Meridian").rom;
+    const std::string cinder = game("Cinder Atlas").rom;
+    auto design = show();
+    to_emulators(*design);
+    choose(*design, "Select several…"); // ticks Amber Vault
+    EXPECT_TRUE(shows(*design, "Cross ticks titles"));
+    next_system(*design);
+    send(*design, press(Action::confirm)); // and Brass Meridian
+    send(*design, press(Action::menu));
+    EXPECT_TRUE(says(*design, "2 titles ticked"));
+    pick(*design, "Delete…");
+    EXPECT_TRUE(says(*design, "Delete 2 titles?"));
+    EXPECT_TRUE(says(*design, "Amber Vault, Brass Meridian"));
+
+    // The question opens on Cancel. Onto Delete, and Cross held for its
+    // second and a half.
+    send(*design, nav(Direction::right));
+    send(*design, press(Action::confirm), 0.0f);
+    hui::InputFrame held = idle();
+    held.held = hui::action_bit(Action::confirm);
+    for (int frame = 0; frame < 100; ++frame)
+        send(*design, held, 0.0f);
+    EXPECT_FALSE(there(amber));
+    EXPECT_FALSE(there(brass));
+    EXPECT_TRUE(there(cinder));
+    EXPECT_TRUE(says(*design, "2 files deleted"));
+    send(*design, idle()); // the question fades away
+    EXPECT_FALSE(says(*design, "Delete 2 titles?"));
+    EXPECT_FALSE(says(*design, "Brass Meridian"));
+    // The ticks went with them: nothing is being selected any more.
+    EXPECT_FALSE(shows(*design, "Cross ticks titles"));
+}
+
 } // namespace
