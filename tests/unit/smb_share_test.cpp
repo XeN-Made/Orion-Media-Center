@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -130,6 +131,15 @@ TEST(SmbShareCrypto, ChecksMicrosoftsNtlmv2Example)
     EXPECT_EQ(
         smb_ntlmv2_check(wrong, "User", "Domain", challenge, response.data(), response.size(), key),
         0);
+    // A proof wrong in any one place is wrong, the last as much as the first.
+    for (const std::size_t at : {std::size_t{0}, std::size_t{7}, std::size_t{15}})
+    {
+        std::vector<std::uint8_t> off = response;
+        off[at] ^= 0x01;
+        EXPECT_EQ(smb_ntlmv2_check(hash, "User", "Domain", challenge, off.data(), off.size(), key),
+                  0)
+            << "byte " << at;
+    }
 }
 
 std::string share_path(const char *root, const std::string &name)
@@ -163,6 +173,80 @@ TEST(SmbShare, MatchesWindowsWildcards)
     EXPECT_TRUE(smb_wildcard_match("g?me*", "game.rar"));
     EXPECT_TRUE(smb_wildcard_match("<.<", "x.y")); // DOS forms
     EXPECT_FALSE(smb_wildcard_match("a", "ab"));
+    EXPECT_TRUE(smb_wildcard_match("", ""));
+    EXPECT_FALSE(smb_wildcard_match("", "a"));
+    EXPECT_FALSE(smb_wildcard_match("?", "")); // a letter, not none
+    EXPECT_TRUE(smb_wildcard_match(">\"t>t", "a.txt"));
+    EXPECT_TRUE(smb_wildcard_match("**a**", "a"));
+    EXPECT_TRUE(smb_wildcard_match("*ab*ab", "abab"));
+    EXPECT_TRUE(smb_wildcard_match("*aab", "aaab")); // the star gives back what it took
+    EXPECT_FALSE(smb_wildcard_match("*ab*ab", "aba"));
+    EXPECT_TRUE(smb_wildcard_match("a*", "a"));
+    EXPECT_FALSE(smb_wildcard_match("a*b", "a"));
+}
+
+// The same question answered the plain way, with a table of which end of
+// the pattern matches which end of the name.
+bool matches_plainly(const std::string &pattern, const std::string &name)
+{
+    const auto lower = [](char c) { return std::tolower(static_cast<unsigned char>(c)); };
+    std::vector<std::vector<char>> ok(pattern.size() + 1, std::vector<char>(name.size() + 1, 0));
+    ok[pattern.size()][name.size()] = 1;
+    for (std::size_t p = pattern.size(); p-- > 0;)
+    {
+        char c = pattern[p];
+        c = c == '<' ? '*' : c == '>' ? '?' : c == '"' ? '.' : c;
+        for (std::size_t n = name.size() + 1; n-- > 0;)
+        {
+            if (c == '*')
+                ok[p][n] = ok[p + 1][n] != 0 || (n < name.size() && ok[p][n + 1] != 0);
+            else if (n < name.size() && (c == '?' || lower(c) == lower(name[n])))
+                ok[p][n] = ok[p + 1][n + 1];
+        }
+    }
+    return ok[0][0] != 0;
+}
+
+// Every short pattern over every short name, by the thousand: the quick
+// matcher says what the plain one does.
+TEST(SmbShare, WildcardsAgreeWithThePlainWay)
+{
+    const std::string pattern_letters = "aAb.*?<>\"*";
+    const std::string name_letters = "aBb.";
+    std::uint32_t state = 20261222u;
+    const auto next = [&state](std::size_t below)
+    {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<std::size_t>((state >> 8) % below);
+    };
+    for (int round = 0; round < 40000; ++round)
+    {
+        std::string pattern(next(9), ' ');
+        for (char &c : pattern)
+            c = pattern_letters[next(pattern_letters.size())];
+        std::string name(next(9), ' ');
+        for (char &c : name)
+            c = name_letters[next(name_letters.size())];
+        ASSERT_EQ(smb_wildcard_match(pattern.c_str(), name.c_str()) != 0,
+                  matches_plainly(pattern, name))
+            << "\"" << pattern << "\" over \"" << name << "\"";
+    }
+}
+
+// A pattern is the client's to choose. One of many stars over a long name
+// that all but matches took the old matcher longer than anyone would wait
+// (eight stars over sixty letters: twelve seconds); now it is a few thousand
+// steps, so ten thousand such questions are answered at once.
+TEST(SmbShare, ManyStarsCostNoMoreThanFew)
+{
+    std::string pattern;
+    for (int i = 0; i < 100; ++i)
+        pattern += "*a";
+    pattern += "*b";
+    const std::string name(250, 'a');
+    for (int i = 0; i < 10000; ++i)
+        ASSERT_FALSE(smb_wildcard_match(pattern.c_str(), name.c_str()));
+    EXPECT_TRUE(smb_wildcard_match(pattern.c_str(), (name + "b").c_str()));
 }
 
 } // namespace

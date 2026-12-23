@@ -24,6 +24,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +60,7 @@
 #define ST_DELETE_PENDING 0xC0000056u
 #define ST_LOGON_FAILURE 0xC000006Du
 #define ST_DISK_FULL 0xC000007Fu
+#define ST_INSUFFICIENT_RESOURCES 0xC000009Au
 #define ST_MEDIA_WRITE_PROTECTED 0xC00000A2u
 #define ST_FILE_IS_A_DIRECTORY 0xC00000BAu
 #define ST_NOT_SUPPORTED 0xC00000BBu
@@ -101,6 +103,7 @@ enum
 
 #define MAX_IO (1u << 20)                // reads and writes, with large MTU
 #define MAX_MESSAGE (MAX_IO + (64u << 10)) // the largest message taken in
+#define MAX_REPLY 0xffffffu // all the three bytes before a message can say of its length
 #define MAX_HANDLES 512
 #define MAX_TREES 16
 #define MAX_CONNECTIONS 16
@@ -394,7 +397,17 @@ static void say(const smb_config_t *config, const char *format, ...)
 int smb_wildcard_match(const char *pattern, const char *name)
 {
     // DOS forms: < is *, > is ?, " is . (Explorer sends "*" or a name).
-    while (*pattern != 0)
+    //
+    // A star takes as little of the name as it can, and one letter more each
+    // time what follows it fails. Only the last star met is ever gone back
+    // to: an earlier one that took more would leave that last one the same
+    // choices over less of the name. So the work is at most the pattern's
+    // length times the name's. Going back to every star in turn, as this
+    // once did, took twelve seconds over one name of sixty letters with
+    // eight stars, and whoever is signed in chooses the pattern.
+    const char *after_star = NULL; // the pattern past the last star met
+    const char *taken_to = NULL;   // where in the name that star's share ends
+    while (*name != 0)
     {
         char p = *pattern;
         if (p == '<')
@@ -405,24 +418,25 @@ int smb_wildcard_match(const char *pattern, const char *name)
             p = '.';
         if (p == '*')
         {
-            ++pattern;
-            if (*pattern == 0)
-                return 1;
-            for (const char *rest = name; *rest != 0; ++rest)
-            {
-                if (smb_wildcard_match(pattern, rest))
-                    return 1;
-            }
-            return smb_wildcard_match(pattern, "");
+            after_star = ++pattern;
+            taken_to = name;
         }
-        if (*name == 0)
+        else if (p != 0 && (p == '?' || tolower((unsigned char)p) == tolower((unsigned char)*name)))
+        {
+            ++pattern;
+            ++name;
+        }
+        else if (after_star != NULL)
+        {
+            pattern = after_star;
+            name = ++taken_to;
+        }
+        else
             return 0;
-        if (p != '?' && tolower((unsigned char)p) != tolower((unsigned char)*name))
-            return 0;
-        ++pattern;
-        ++name;
     }
-    return *name == 0;
+    while (*pattern == '*' || *pattern == '<')
+        ++pattern;
+    return *pattern == 0;
 }
 
 size_t smb_share_path(const char *root, const uint8_t *name, size_t name_size, char *out,
@@ -917,6 +931,16 @@ static size_t ntlm_challenge(conn_t *c, uint32_t client_flags, uint8_t *out)
     return 56 + name_n + info_n;
 }
 
+// Whether two blocks are the same, in a time that does not tell where they
+// first differ.
+static int same_bytes(const uint8_t *a, const uint8_t *b, size_t n)
+{
+    uint8_t difference = 0;
+    for (size_t i = 0; i < n; ++i)
+        difference |= (uint8_t)(a[i] ^ b[i]);
+    return difference == 0;
+}
+
 int smb_ntlmv2_check(const uint8_t nt_hash[16], const char *user, const char *domain,
                      const uint8_t server_challenge[8], const uint8_t *response,
                      size_t response_size, uint8_t session_key[16])
@@ -938,7 +962,7 @@ int smb_ntlmv2_check(const uint8_t nt_hash[16], const char *user, const char *do
     memcpy(message + 8, response + 16, response_size - 16);
     uint8_t proof[16];
     smb_hmac_md5(ntowf, 16, message, 8 + response_size - 16, proof);
-    if (memcmp(proof, response, 16) != 0)
+    if (!same_bytes(proof, response, 16))
         return 0;
     smb_hmac_md5(ntowf, 16, proof, 16, session_key);
     return 1;
@@ -1450,8 +1474,9 @@ static void ndr_string(buf_t *b, const char *text)
     ndr32(b, 0);
     ndr32(b, count);
     buf_put(b, wide, n + 2);
-    while (b->size % 4 != 0)
-        buf_add(b, 1);
+    while (b->size % 4 != 0 && buf_add(b, 1) != (size_t)-1)
+    {
+    }
 }
 
 static void rpc_answer(conn_t *c, handle_t *h, const uint8_t *in, size_t n)
@@ -1464,20 +1489,27 @@ static void rpc_answer(conn_t *c, handle_t *h, const uint8_t *in, size_t n)
     const uint8_t type = in[2];
     const uint32_t call = rd32(in + 12);
     buf_t out = {NULL, 0, 0};
-    buf_add(&out, 16);
+    // Without memory there is no answer. The first block (64 KiB) holds the
+    // longest one made here several times over, so when this is had the rest
+    // is too; all the same, nothing below writes where it was given no room.
+    if (buf_add(&out, 16) == (size_t)-1)
+        return;
     if (type == 11 && n >= 28) // bind
     {
         ndr32(&out, 4280u | 4280u << 16); // max transmit and receive fragments
         ndr32(&out, 0x53f0);             // association group
         static const char kAddress[] = "\\PIPE\\srvsvc";
         const size_t at = buf_add(&out, 2);
-        wr16(out.data + at, sizeof(kAddress));
+        if (at != (size_t)-1)
+            wr16(out.data + at, sizeof(kAddress));
         buf_put(&out, kAddress, sizeof(kAddress));
-        while (out.size % 4 != 0)
-            buf_add(&out, 1);
+        while (out.size % 4 != 0 && buf_add(&out, 1) != (size_t)-1)
+        {
+        }
         const int contexts = in[24];
         const size_t results = buf_add(&out, 4);
-        out.data[results] = (uint8_t)contexts;
+        if (results != (size_t)-1)
+            out.data[results] = (uint8_t)contexts;
         size_t p = 28;
         for (int i = 0; i < contexts && p + 24 <= n; ++i)
         {
@@ -1663,6 +1695,18 @@ static int compare_names(const void *a, const void *b)
     return strcasecmp(*(char *const *)a, *(char *const *)b);
 }
 
+// A copy of a name at the end of a listing that has room for it; 0 when
+// there is no memory for the copy (a name that is not there cannot be sorted
+// or matched).
+static int list_name(handle_t *h, const char *name)
+{
+    char *copy = strdup(name);
+    if (copy == NULL)
+        return 0;
+    h->names[h->name_count++] = copy;
+    return 1;
+}
+
 static int list_folder(handle_t *h)
 {
     free_listing(h);
@@ -1671,13 +1715,13 @@ static int list_folder(handle_t *h)
         return 0;
     int cap = 64;
     h->names = (char **)malloc(sizeof(char *) * (size_t)cap);
-    if (h->names == NULL)
+    if (h->names == NULL || !list_name(h, ".") || !list_name(h, ".."))
     {
         closedir(dir);
+        free_listing(h);
+        errno = ENOMEM;
         return 0;
     }
-    h->names[h->name_count++] = strdup(".");
-    h->names[h->name_count++] = strdup("..");
     struct dirent *entry;
     while ((entry = readdir(dir)) != NULL)
     {
@@ -1691,7 +1735,8 @@ static int list_folder(handle_t *h)
                 break;
             h->names = more;
         }
-        h->names[h->name_count++] = strdup(entry->d_name);
+        if (!list_name(h, entry->d_name))
+            break;
     }
     closedir(dir);
     qsort(h->names + 2, (size_t)(h->name_count - 2), sizeof(char *), compare_names);
@@ -2399,6 +2444,14 @@ static int handle_message(conn_t *c, const uint8_t *message, size_t size)
         const int share = tree_ok ? c->trees[tree - 1].share : -2;
         if (r.related && chain_status != ST_OK)
             status = chain_status;
+        else if (c->out.size + MAX_IO + 4096 > MAX_REPLY)
+        {
+            // One message may hold 64 requests, and each READ among them may
+            // ask for MAX_IO bytes: together more than the length before
+            // the answers can say, and tens of megabytes held for one
+            // client. What no longer fits is refused, not carried out.
+            status = ST_INSUFFICIENT_RESOURCES;
+        }
         else
         {
             switch (command)
@@ -2520,6 +2573,8 @@ static int handle_message(conn_t *c, const uint8_t *message, size_t size)
     if (count == 0)
         return 1;
     const size_t length = c->out.size - 4;
+    if (length > MAX_REPLY)
+        return 0; // a length cut to three bytes would send the client astray
     c->out.data[0] = 0;
     c->out.data[1] = (uint8_t)(length >> 16);
     c->out.data[2] = (uint8_t)(length >> 8);
@@ -2527,10 +2582,31 @@ static int handle_message(conn_t *c, const uint8_t *message, size_t size)
     return send_all(c->fd, c->out.data, c->out.size);
 }
 
-static int receive_all(int fd, uint8_t *data, size_t size)
+// Milliseconds on a clock that only goes forward.
+static int64_t now_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+// deadline: the now_ms() by which all of it must have come, or 0 for no end.
+static int receive_all(int fd, uint8_t *data, size_t size, int64_t deadline)
 {
     while (size > 0)
     {
+        if (deadline != 0)
+        {
+            const int64_t left = deadline - now_ms();
+            if (left <= 0)
+                return 0;
+            struct pollfd wait = {fd, POLLIN, 0};
+            const int ready = poll(&wait, 1, (int)left);
+            if (ready < 0 && errno == EINTR)
+                continue;
+            if (ready <= 0)
+                return 0;
+        }
         const ssize_t n = recv(fd, data, size, 0);
         if (n < 0 && errno == EINTR)
             continue;
@@ -2549,7 +2625,7 @@ typedef struct
     pthread_t thread;
     int fd;
     int used;
-    int done;
+    atomic_int done; // set by the connection's thread, read by the one that accepts
     const smb_config_t *config;
     char peer[48];
 } slot_t;
@@ -2563,39 +2639,36 @@ static void *serve_connection(void *argument)
         c->handles = (handle_t *)calloc(MAX_HANDLES, sizeof(handle_t));
         c->in = (uint8_t *)malloc(MAX_MESSAGE);
     }
-    if (c != NULL && c->handles != NULL && c->in != NULL)
+    if (c != NULL && c->handles != NULL && c->in != NULL && buf_reserve(&c->out, MAX_IO + 4096))
     {
         c->fd = slot->fd;
         c->config = slot->config;
         snprintf(c->peer, sizeof(c->peer), "%s", slot->peer);
         for (int i = 0; i < MAX_HANDLES; ++i)
             c->handles[i].fd = -1;
-        buf_reserve(&c->out, MAX_IO + 4096);
-        // There are only MAX_CONNECTIONS places: one that says nothing
-        // before it has signed in does not keep its place for ever.
-        struct timeval patience = {SIGN_IN_WITHIN_S, 0};
-        setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
-        int waiting = 1;
+        // There are only MAX_CONNECTIONS places: one that has not signed in
+        // within SIGN_IN_WITHIN_S loses its place, whatever it sent in that
+        // time. (The patience was once per read, and a byte now and then
+        // kept a place for ever.)
+        int64_t deadline = now_ms() + (c->config->sign_in_ms > 0 ? c->config->sign_in_ms
+                                                                    : SIGN_IN_WITHIN_S * 1000);
         for (;;)
         {
-            if (waiting && c->session_state == 2)
-            {
-                // Signed in: an idle drive stays connected as long as it likes.
-                patience.tv_sec = 0;
-                setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
-                waiting = 0;
-            }
+            // Signed in: an idle drive stays connected as long as it likes.
+            if (c->session_state == 2)
+                deadline = 0;
             uint8_t head[4];
-            if (!receive_all(c->fd, head, 4))
+            if (!receive_all(c->fd, head, 4, deadline))
                 break;
             const size_t length = (size_t)head[1] << 16 | (size_t)head[2] << 8 | head[3];
             if (head[0] != 0) // a keep-alive or a NetBIOS request: nothing to answer
             {
-                if (length > 0 && length <= MAX_MESSAGE && !receive_all(c->fd, c->in, length))
+                if (length > 0 && length <= MAX_MESSAGE &&
+                    !receive_all(c->fd, c->in, length, deadline))
                     break;
                 continue;
             }
-            if (length > MAX_MESSAGE || !receive_all(c->fd, c->in, length))
+            if (length > MAX_MESSAGE || !receive_all(c->fd, c->in, length, deadline))
                 break;
             if (!handle_message(c, c->in, length))
                 break;
@@ -2611,7 +2684,7 @@ static void *serve_connection(void *argument)
         free(c);
     }
     close(slot->fd);
-    slot->done = 1;
+    atomic_store(&slot->done, 1);
     return NULL;
 }
 
@@ -2644,7 +2717,7 @@ int smb_serve(const smb_config_t *config)
             break;
         for (int i = 0; i < MAX_CONNECTIONS; ++i)
         {
-            if (slots[i].used && slots[i].done)
+            if (slots[i].used && atomic_load(&slots[i].done))
             {
                 pthread_join(slots[i].thread, NULL);
                 slots[i].used = 0;
@@ -2697,7 +2770,7 @@ int smb_serve(const smb_config_t *config)
     {
         if (slots[i].used)
         {
-            if (!slots[i].done)
+            if (!atomic_load(&slots[i].done))
                 shutdown(slots[i].fd, SHUT_RDWR);
             pthread_join(slots[i].thread, NULL);
         }

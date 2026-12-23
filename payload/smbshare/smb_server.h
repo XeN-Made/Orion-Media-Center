@@ -55,6 +55,9 @@ typedef struct
     void *context;
     // A line for the log (no newline), or NULL for none.
     void (*log)(void *context, const char *line);
+    // How long a connection may take to sign in before it loses its place,
+    // in milliseconds; 0 for the usual thirty seconds (the tests wait less).
+    int sign_in_ms;
 } smb_config_t;
 
 void smb_set_password(smb_config_t *config, const char *user, const char *password);
