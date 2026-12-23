@@ -28,6 +28,7 @@
 #include "orion/languages.hpp"
 #include "orion/launch_scene.hpp"
 #include "orion/registered_titles.hpp"
+#include "orion/removal.hpp"
 #include "orion/key_page.hpp"
 #include "orion/romm.hpp"
 #include "orion/romm_browser.hpp"
@@ -138,7 +139,6 @@ constexpr const char *kPlaytimePath = "/app0/assets/payloads/orion-playtime.elf"
 constexpr const char *kPkgInstallPath = "/app0/assets/payloads/orion-pkginstall.elf";
 // The server that shares the console's drives with PCs (payload/smbshare).
 constexpr const char *kSmbSharePath = "/app0/assets/payloads/orion-smbshare.elf";
-constexpr float kHoldToDelete = 1.5f; // seconds of Cross on Delete
 // The launch helper reads a request of 4 KiB; a game's path is one line of it.
 constexpr std::size_t kMaxRequestPath = 1024;
 // The FTP server payload players commonly run (ftpsrv): it can read what
@@ -802,6 +802,8 @@ class Library final : public app::Concept
         menu_.style.width = 420.0f;  // room for "Remove from home screen…"
         menu_.style.backing = 0.86f; // readable over bright covers
         menu_.style.scrim = 0.25f;
+        // The questions before a removal name what goes, after the warning.
+        dialog_.style.body_lines = orion::kQuestionLines;
 
         // Every theme ORION can wear: the app's files, then the player's.
         const std::string &state = context_.library.state_dir;
@@ -3088,7 +3090,7 @@ class Library final : public app::Concept
         std::remove((state + "/pkg-install-result.txt").c_str());
         save::write_atomic(state + "/pkg-install.txt", uninstall_token_ +
                                                            "\tuninstall:" + title.id + "\t" +
-                                                           one_line(title.name) + "\n");
+                                                           orion::one_line(title.name) + "\n");
         orion::log_share(state, "uninstall " + title.id + " (" + title.name + "): asked");
         std::thread([elf = std::move(elf)]() { sys::send_payload(elf, kLoaderPort); }).detach();
         show_note(true, trf("Asking the console to uninstall {0}…", {title.name}));
@@ -5768,68 +5770,21 @@ class Library final : public app::Concept
             return;
         remove_kind_ = kind;
         remove_id_ = title->id;
-        remove_hold_ = 0.0f;
-        ui::DialogContent content;
-        if (kind == kItemRemoveHome)
-        {
-            content.icon = ui::StatusKind::warning;
-            content.title = trf("Remove {0} from the home screen?", {title->name});
-            content.body =
-                trf("Its files stay where they are:\n{0}\nORION moves it to the Hidden tab.",
-                    {title->path});
-            content.buttons = {{tr("Cancel")}, {tr("Remove"), ui::ButtonKind::primary, false}};
-        }
-        else
-        {
-            content.icon = ui::StatusKind::danger;
-            content.title = trf("Delete {0}?", {title->name});
-            // A disc kept as a sheet and its tracks goes whole (the sheet
-            // alone is a few hundred bytes): the tracks are named with it,
-            // so the player sees all that is erased. They come last in the
-            // dialog, after the warning: it shows six lines, and what does
-            // not fit is cut at the end, which must be the list's.
-            std::string files = title->path;
-            int tracks = 0;
-            if (kind == kItemRemoveRom && title->source != library::Source::payload)
-            {
-                for (const std::string &file : library::companion_files(title->path))
-                {
-                    if (++tracks > 5)
-                    {
-                        files += "\n…";
-                        break;
-                    }
-                    files += "\n" + file.substr(file.rfind('/') + 1);
-                }
-            }
-            content.body =
-                title->source == library::Source::installed
-                    ? tr("The console uninstalls it, as Delete on its home screen does. Its "
-                         "saved data stays.\nThis cannot be undone.")
-                : kind == kItemRemoveRom && title->source == library::Source::payload
-                    ? trf("The ELF file is erased for good:\n{0}\nThis cannot be undone.",
-                          {title->path})
-                : kind == kItemRemoveRom && tracks > 0
-                    ? trf("Its game files are erased for good.\nThis cannot be undone.\n{0}",
-                          {files})
-                : kind == kItemRemoveRom
-                    ? trf("Its game file is erased for good:\n{0}\nThis cannot be undone.",
-                          {title->path})
-                    : trf("Its files are erased for good:\n{0}\nIt leaves the home screen "
-                          "too.\nThis cannot be undone.",
-                          {title->path});
-            content.buttons = {{tr("Cancel")}, {delete_label(0.0f), ui::ButtonKind::primary, true}};
-        }
-        content.default_button = 0;
-        dialog_.open(std::move(content), feedback);
+        remove_hold_.reset();
+        // A disc's tracks go with its sheet, and are named in the question.
+        const bool tracks = kind == kItemRemoveRom && title->source != library::Source::payload;
+        dialog_.open(orion::removal_question(removal_of(kind), *title,
+                                             tracks ? library::companion_files(title->path)
+                                                    : std::vector<std::string>()),
+                     feedback);
     }
 
-    static std::string delete_label(float held)
+    // What a removal asked from the menu does.
+    static orion::Removal removal_of(int tag)
     {
-        if (held <= 0.0f)
-            return tr("Hold Cross to delete"); // the fonts have no ✕
-        return trf("Keep holding… {0}%",
-                   {std::to_string(static_cast<int>(held / kHoldToDelete * 100.0f))});
+        return tag == kItemRemoveHome  ? orion::Removal::home
+               : tag == kItemRemoveRom ? orion::Removal::file
+                                       : orion::Removal::erase;
     }
 
     void update_dialog(const InputFrame &input, float dt, app::Feedback &feedback)
@@ -5850,37 +5805,25 @@ class Library final : public app::Concept
                 dialog_info_ = false;
             return;
         }
-        const bool hold = remove_kind_ != kItemRemoveHome && dialog_.focus() == 1;
-        if (hold &&
-            (input.is_pressed(Action::confirm) || (input.held & action_bit(Action::confirm)) != 0))
+        // A delete asks for Cross held down on its button (orion::DeleteHold).
+        const bool down =
+            remove_kind_ != kItemRemoveHome && dialog_.focus() == 1 &&
+            (input.is_pressed(Action::confirm) || (input.held & action_bit(Action::confirm)) != 0);
+        const orion::DeleteHold::Step step = remove_hold_.update(down, dt);
+        if (step == orion::DeleteHold::Step::fire)
         {
-            const float was = remove_hold_;
-            remove_hold_ += dt;
-            if (remove_hold_ >= kHoldToDelete)
-            {
-                dialog_.close(feedback);
-                remove_hold_ = 0.0f;
-                do_remove(feedback);
-                return;
-            }
-            // The label counts up in tenths, so it changes as you hold.
-            if (static_cast<int>(was * 10.0f) != static_cast<int>(remove_hold_ * 10.0f) ||
-                was == 0.0f)
-            {
-                ui::DialogContent content = dialog_.content();
-                content.buttons[1].label = delete_label(remove_hold_);
-                dialog_.set_content(std::move(content));
-            }
+            dialog_.close(feedback);
+            do_remove(feedback);
             return;
         }
-        if (remove_hold_ > 0.0f)
+        if (step == orion::DeleteHold::Step::label)
         {
-            // Let go too soon: nothing happens.
-            remove_hold_ = 0.0f;
             ui::DialogContent content = dialog_.content();
-            content.buttons[1].label = delete_label(0.0f);
+            content.buttons[1].label = orion::delete_label(remove_hold_.held());
             dialog_.set_content(std::move(content));
         }
+        if (down)
+            return;
         const ui::Event event = dialog_.handle(input, feedback);
         if (event == ui::Event::activated && dialog_.choice() == 1 &&
             remove_kind_ == kItemRemoveHome)
@@ -5933,12 +5876,9 @@ class Library final : public app::Concept
             why = tr("ORION does not know its own folder");
         else
         {
-            const std::string request = self + "\n@remove " +
-                                        (remove_kind_ == kItemRemoveHome ? "home" : "erase") +
-                                        "\t" + title->id + "\t" + one_line(title->name) +
-                                        "\n@remove-result " + self_path + "/remove-result.txt\n";
             std::remove((self_path + "/remove-result.txt").c_str());
-            why = send_helper(request);
+            why = send_helper(
+                orion::removal_request(self, self_path, removal_of(remove_kind_), *title));
         }
         if (!why.empty())
         {
@@ -5972,27 +5912,18 @@ class Library final : public app::Concept
             text.empty())
             return;
         std::remove((self_path + "/remove-result.txt").c_str());
-        // "<home|erase> <0|1> <title ID>\t<message>"
-        const std::size_t tab = text.find('\t');
-        const std::string head = text.substr(0, tab);
-        std::string message = tab == std::string::npos ? std::string() : text.substr(tab + 1);
-        while (!message.empty() && (message.back() == '\n' || message.back() == '\r'))
-            message.pop_back();
-        const std::size_t first = head.find(' ');
-        const std::size_t second = head.find(' ', first + 1);
-        if (first == std::string::npos || second == std::string::npos)
+        orion::RemovalResult done;
+        if (!orion::read_removal_result(text, &done))
             return;
-        const std::string kind = head.substr(0, first);
-        const bool ok = head.substr(first + 1, second - first - 1) == "1";
-        const std::string id = head.substr(second + 1);
+        const std::string &id = done.id;
         const Title *title = find_title(id);
         const std::string name = title != nullptr ? title->name : id;
-        if (!ok)
+        if (!done.ok)
         {
-            show_note(false, trf("Could not remove {0}: {1}", {name, message}));
+            show_note(false, trf("Could not remove {0}: {1}", {name, done.message}));
             return;
         }
-        if (kind == "home")
+        if (done.kind == orion::Removal::home)
         {
             prefs_.set_title_hidden(id, true);
             save_prefs();
@@ -6158,37 +6089,17 @@ class Library final : public app::Concept
             return;
         remove_kind_ = kItemSelDelete;
         remove_id_.clear();
-        remove_hold_ = 0.0f;
-        ui::DialogContent content;
-        content.icon = ui::StatusKind::danger;
-        content.title = i18n::plural(count, "Delete {0} title?", "Delete {0} titles?");
-        std::string names;
-        int listed = 0;
+        remove_hold_.reset();
+        std::vector<std::string> names;
         for (const std::string &id : selected_)
         {
             const Title *title = find_title(id);
-            if (title == nullptr || !removable_together(*title))
-                continue;
-            if (++listed > 6)
-            {
-                names += "…\n";
-                break;
-            }
-            names += title->name + "\n";
+            if (title != nullptr && removable_together(*title))
+                names.push_back(title->name);
         }
-        const int kept = static_cast<int>(selected_.size()) - count;
-        content.body =
-            names + tr("Game files and ELF files are erased; installed apps are uninstalled by the "
-                       "console. Saved data stays.\nThis cannot be undone.");
-        if (kept > 0)
-            content.body += "\n" + i18n::plural(kept,
-                                                "{0} ticked title is not deleted here: it has "
-                                                "Remove… in its own menu.",
-                                                "{0} ticked titles are not deleted here: they "
-                                                "have Remove… in their own menus.");
-        content.buttons = {{tr("Cancel")}, {delete_label(0.0f), ui::ButtonKind::primary, true}};
-        content.default_button = 0;
-        dialog_.open(std::move(content), feedback);
+        dialog_.open(
+            orion::removal_question(std::move(names), static_cast<int>(selected_.size()) - count),
+            feedback);
     }
 
     void remove_selected(app::Feedback &feedback)
@@ -6225,14 +6136,8 @@ class Library final : public app::Concept
         // (follow_uninstall starts the next).
         uninstall_queue_.insert(uninstall_queue_.end(), uninstall.begin(), uninstall.end());
         next_uninstall(feedback);
-        std::string note = i18n::plural(erased, "{0} file deleted", "{0} files deleted");
-        if (!uninstall.empty())
-            note += "   ·   " + i18n::plural(static_cast<long long>(uninstall.size()),
-                                             "{0} app to uninstall", "{0} apps to uninstall");
-        if (failed > 0)
-            note += "   ·   " +
-                    i18n::plural(failed, "{0} could not be deleted", "{0} could not be deleted");
-        show_note(failed == 0, note);
+        show_note(failed == 0,
+                  orion::removal_note(erased, static_cast<int>(uninstall.size()), failed));
         feedback.play(failed == 0 ? audio::Cue::erase : audio::Cue::error);
     }
 
@@ -7153,7 +7058,7 @@ class Library final : public app::Concept
         // Coming back: the helper waits for the game to close, then starts ORION.
         const std::string self = own_title_id();
         if (prefs_.return_on_close && !self.empty())
-            request += "@return " + self + "\n@notify Close " + one_line(title->name) +
+            request += "@return " + self + "\n@notify Close " + orion::one_line(title->name) +
                        " from the PS button menu to return to ORION\n";
         // How long it is played goes in ORION's own folder, which the helper
         // can write to (orion/playtime.hpp).
@@ -8523,17 +8428,6 @@ class Library final : public app::Concept
             return root["titleId"].string_or("");
         }();
         return id;
-    }
-
-    // A name for one line of the launch request.
-    static std::string one_line(std::string text)
-    {
-        for (char &c : text)
-        {
-            if (c == '\n' || c == '\r' || c == '\t')
-                c = ' ';
-        }
-        return text;
     }
 
     // The undoing of what the launch helper does for a game of RetroArch's,
@@ -11656,7 +11550,7 @@ class Library final : public app::Concept
     ui::Dialog dialog_;
     int remove_kind_ = 0;                         // the menu tag that asked (kItemRemoveHome, ...)
     std::string remove_id_;                       // the title or game it is about
-    float remove_hold_ = 0.0f;                    // seconds Cross has been held on a delete
+    orion::DeleteHold remove_hold_;               // Cross held on a delete
     std::unordered_set<std::string> removed_ids_; // gone since the scan: on no tab
     orion::SettingsPanel settings_;
     orion::SetupPanel setup_;
