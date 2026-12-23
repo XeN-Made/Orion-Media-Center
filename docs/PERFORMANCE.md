@@ -83,6 +83,17 @@ asked to `/data/orion/art-trace.txt` ("copies compared by size S, by listing
 L"). Whether the console's server answers `SIZE` has not been seen on a
 console yet.
 
+**A scan for emulators' games is searched for on a thread of its own.** Scan
+for emulators (and every scan a design asks for after start-up) once ran
+between two frames, and the screen stood still while every games folder was
+read. `library::Rescan` (`src/library/rescan.hpp`) now runs the search over
+its own copy of the installed titles; the frame that asked goes on, the status
+line says "Looking for emulators and their games…", and the games join the
+library on the frame after the search ends. While it runs the frames keep to
+one core and the search to the others, as while the library is first read.
+How long a scan takes, and how the frames hold meanwhile, has not been timed
+on a console yet.
+
 **Allocate at start-up.** `DrawList` keeps its vectors between frames, so
 recording allocates nothing once the lists have grown. Avoid building many
 `std::string`s per frame; format numbers with `snprintf` into a stack buffer.

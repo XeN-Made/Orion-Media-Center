@@ -26,6 +26,7 @@
 #include "library/icon.hpp"
 #include "library/library.hpp"
 #include "library/pictures.hpp"
+#include "library/rescan.hpp"
 #include "orion/prefs.hpp"
 #include "orion/romm.hpp"
 #include "orion/key_page.hpp"
@@ -345,49 +346,60 @@ int main()
     boot_step("cover art");
     library::Library titles;
     // The emulators' games: at start-up, and again when Settings asks (Scan
-    // for emulators). The prefs hold the player's folders.
-    const auto scan_emulators = [&titles](bool starting)
+    // for emulators). The prefs hold the player's folders. This is the
+    // search, everything that reads a drive: at start-up the reader's thread
+    // runs it, later a thread of its own (library/rescan.hpp) while frames
+    // are drawn. So it is given the installed titles and never touches the
+    // library, which the drawing thread goes on using.
+    const auto find_games = [](const std::vector<library::Title> &installed,
+                               const std::string &state_dir,
+                               bool starting) -> library::EmulatorGames
     {
-        const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
+        const orion::LibraryPrefs prefs = orion::load_prefs(state_dir);
         // The games on the player's network drives, as the last scan found
         // them (orion/shares.hpp), then RomM's, as the last sync listed them
         // (orion/romm.hpp). The drives first: the library lists only so many.
         std::vector<library::RemoteGame> remote;
-        const std::vector<orion::Share> shares = orion::load_shares(titles.state_dir);
-        std::string found;
-        if (!shares.empty() &&
-            save::read_file(titles.state_dir + "/share-games.tsv", &found, 32u << 20))
-            remote =
-                orion::share_remote_games(orion::read_share_files(found), shares, titles.state_dir);
+        const std::vector<orion::Share> shares = orion::load_shares(state_dir);
+        std::string listed;
+        if (!shares.empty() && save::read_file(state_dir + "/share-games.tsv", &listed, 32u << 20))
+            remote = orion::share_remote_games(orion::read_share_files(listed), shares, state_dir);
         std::string catalogue;
         const std::string base =
-            orion::romm_base(orion::read_service_key(titles.state_dir, orion::kRommUrl));
+            orion::romm_base(orion::read_service_key(state_dir, orion::kRommUrl));
         if (!base.empty() && prefs.romm_show != "off" &&
-            save::read_file(titles.state_dir + "/romm-games.tsv", &catalogue, 32u << 20))
+            save::read_file(state_dir + "/romm-games.tsv", &catalogue, 32u << 20))
         {
-            std::vector<library::RemoteGame> romm = orion::romm_remote_games(
-                orion::read_romm_catalogue(catalogue), base, titles.state_dir);
+            std::vector<library::RemoteGame> romm =
+                orion::romm_remote_games(orion::read_romm_catalogue(catalogue), base, state_dir);
             remote.insert(remote.end(), std::make_move_iterator(romm.begin()),
                           std::make_move_iterator(romm.end()));
         }
         // Games downloaded from RomM are the console's own, found where they
         // landed: RomM's list (capped, see add_remote_games) may not name them.
         std::vector<library::GameFolder> folders = orion::game_folders(prefs);
-        folders.push_back({orion::romm_folder(titles.state_dir) + "/games", "", ""});
+        folders.push_back({orion::romm_folder(state_dir) + "/games", "", ""});
         // And the network drives' games copied to the console already.
         for (const orion::Share &share : shares)
-            folders.push_back({titles.state_dir + "/shares/" + share.id, "", ""});
-        const int games = library::add_emulator_games(
-            titles, folders, orion::art_folder(prefs, titles.state_dir), prefs.every_version,
+            folders.push_back({state_dir + "/shares/" + share.id, "", ""});
+        library::EmulatorGames found = library::find_emulator_games(
+            installed, folders, orion::art_folder(prefs, state_dir), prefs.every_version,
             starting ? boot_step : std::function<void(const char *)>(), remote, true);
         // RomM covers an older ORION fetched for every game: the ones no
-        // title shows (its emulator has art, or it is not listed) go.
+        // title shows (its emulator has art, or it is not listed) go. The
+        // titles are the installed ones and the games just found: those of
+        // a search before this one are listed no longer.
         if (!remote.empty())
         {
             std::unordered_set<std::string> shown;
-            for (const library::Title &title : titles.titles)
-                shown.insert(title.icon);
-            const std::string covers = orion::romm_folder(titles.state_dir) + "/covers";
+            for (const library::Title &title : installed)
+            {
+                if (!title.is_rom())
+                    shown.insert(title.icon);
+            }
+            for (const library::Title &rom : found.roms)
+                shown.insert(rom.icon);
+            const std::string covers = orion::romm_folder(state_dir) + "/covers";
             for (const save::DirectoryEntry &entry : save::list_directory(covers))
             {
                 const std::string path = covers + "/" + entry.name;
@@ -395,7 +407,7 @@ int main()
                     std::remove(path.c_str());
             }
         }
-        return games;
+        return found;
     };
     // The library is read on a thread of its own while the start screen
     // (orion/start_screen.hpp) moves in place of the console's still picture;
@@ -472,7 +484,8 @@ int main()
         titles.themes_dir = std::string(kAssets) + "/themes";
         titles.offer_setup = true;
         library::prefer_saved_icons(titles, titles.state_dir + "/icons");
-        scan_emulators(true);
+        // Nothing else uses the library yet: found and taken in one go.
+        library::take_emulator_games(titles, find_games(titles.titles, titles.state_dir, true));
         library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names);
         library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels);
         library::apply_custom_art(titles, titles.state_dir + "/custom-art");
@@ -766,6 +779,21 @@ int main()
     // decoded on a thread of their own, a frame only uploads what is ready.
     library::Pictures pictures(titles, renderer.batch(), {.threaded = true});
     bool emulators_joined = false; // an emulator joined with the registered titles
+    // Scan again, asked for while the app runs: the search on a thread of
+    // its own, kept off the core that draws as the reader was.
+    library::Rescan rescan(
+        [&find_games, state_dir = titles.state_dir](const std::vector<library::Title> &installed)
+        { return find_games(installed, state_dir, false); }, true,
+        [all_cores, draw_core]
+        {
+            if ((all_cores & ~draw_core) != 0)
+                sys::set_thread_cores(all_cores & ~draw_core);
+        });
+    bool searching = false;     // a search was wanted or under way on the last frame
+    bool frames_pinned = false; // drawing keeps to its core while one is
+    // Games downloaded while a search ran, which may have passed where they
+    // landed: they join again when its games are taken.
+    std::vector<library::RemoteGame> joined_meanwhile;
     // The library's generation full covers were matched for.
     int full_generation = warmed_generation;
     // The start screen stays until frames come steadily; early frames that
@@ -790,12 +818,17 @@ int main()
         // Before the design's update, which rebuilds on the new generation
         // before it touches an index into the titles.
         if (shell.take_rescan_request() || std::exchange(emulators_joined, false))
+            rescan.ask();
+        if (std::optional<library::EmulatorGames> found = rescan.take())
         {
-            // The scan drops the games and lists them afresh: their
-            // pictures are held meanwhile (library::take_rom_pictures).
+            // The games are dropped and listed afresh: their pictures are
+            // held meanwhile (library::take_rom_pictures).
             std::vector<library::Title> held = library::take_rom_pictures(titles);
-            const int games = scan_emulators(false);
+            int games = library::take_emulator_games(titles, std::move(*found));
             const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
+            if (!joined_meanwhile.empty())
+                games += library::add_downloaded_games(titles, std::exchange(joined_meanwhile, {}),
+                                                       orion::art_folder(prefs, titles.state_dir));
             library::apply_names(titles, prefs.title_names);
             library::apply_kinds(titles, prefs.title_labels);
             library::apply_custom_art(titles, titles.state_dir + "/custom-art");
@@ -805,6 +838,21 @@ int main()
             ++titles.generation;
             sys::log("[ORION] emulators scanned again: %zu apps, %d games",
                      titles.emulator.apps.size(), games);
+        }
+        // After the taking: one asked for while the last ran starts over the
+        // titles as they are now.
+        rescan.start(titles.titles);
+        shell.set_rescan_running(rescan.busy());
+        // While a search runs the frames keep to one core and the search to
+        // the others, as while the library was first read: two busy threads
+        // on one core take turns whole slices at a time (sys::thread_cores).
+        if (rescan.busy() != searching)
+        {
+            searching = !searching;
+            if (searching)
+                frames_pinned = draw_core != all_cores && sys::set_thread_cores(draw_core);
+            else if (std::exchange(frames_pinned, false))
+                sys::set_thread_cores(all_cores);
         }
         // The player renamed titles.
         if (auto names = shell.take_new_names(); !names.empty())
@@ -860,6 +908,8 @@ int main()
             const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
             const int added = library::add_downloaded_games(
                 titles, games, orion::art_folder(prefs, titles.state_dir));
+            if (rescan.busy())
+                joined_meanwhile.insert(joined_meanwhile.end(), games.begin(), games.end());
             if (added > 0)
             {
                 library::apply_names(titles, prefs.title_names);
