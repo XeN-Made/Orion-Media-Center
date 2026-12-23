@@ -301,9 +301,16 @@ class LibraryScenes : public ConceptFixture
     // Settings when they are not open; a page inside a section (a tab's, a
     // label's) is left for the sections on the way.
     static constexpr float kUnfold = 0.6f;
+    // Settings are open: their hint bar names L1 and R1. (The rail of
+    // sections is no sign of it: Appearance's rows hide it, to show the
+    // library they change.)
+    bool in_settings(const app::Concept &design)
+    {
+        return says(design, "Sections");
+    }
     void to_setting(app::Concept &design, std::string_view description)
     {
-        if (!says(design, "Appearance")) // a section's name on Settings' rail
+        if (!in_settings(design))
         {
             send(design, press(Action::r3));
             send(design, nav(Direction::right), 0.0f); // from the rail into the rows
@@ -340,6 +347,59 @@ class LibraryScenes : public ConceptFixture
                 break; // the last section
         }
         FAIL() << "no row in Settings says \"" << description << "\"";
+    }
+    // From the row in focus down to the one that explains itself like this,
+    // in the section or the page that is open. A page (a tab's, a drive's)
+    // has no place among the sections: the walk from the first section
+    // would leave it.
+    void down_to_setting(app::Concept &design, std::string_view description)
+    {
+        for (int row = 0; row < 80; ++row)
+        {
+            send(design, idle(), kUnfold);
+            if (shows(design, description))
+                return;
+            send(design, nav(Direction::down), 0.0f);
+            if (!played(audio::Cue::focus))
+                break;
+        }
+        FAIL() << "no row from here down says \"" << description << "\"";
+    }
+    // The name of the row in focus: what is written over the description
+    // it has unfolded. Rows of a kind (every tab's, every label's) explain
+    // themselves alike, and are told apart by it.
+    std::string row_in_focus(const app::Concept &design, std::string_view description)
+    {
+        const std::vector<Placed> all = placed(design);
+        const Placed *under = nullptr;
+        for (const Placed &one : all)
+        {
+            if (one.text.starts_with(description))
+                under = &one;
+        }
+        const Placed *name = nullptr;
+        for (const Placed &one : all)
+        {
+            if (under != nullptr && std::fabs(one.x - under->x) < 1.0f && one.y < under->y &&
+                (name == nullptr || one.y > name->y))
+                name = &one;
+        }
+        return name != nullptr ? name->text : std::string();
+    }
+    // The row of this name among those that explain themselves like this.
+    void to_row(app::Concept &design, std::string_view description, const std::string &name)
+    {
+        to_setting(design, description);
+        for (int row = 0; row < 80; ++row)
+        {
+            if (row_in_focus(design, description) == name)
+                return;
+            send(design, nav(Direction::down), 0.0f);
+            if (!played(audio::Cue::focus))
+                break;
+            send(design, idle(), kUnfold);
+        }
+        FAIL() << "no row \"" << name << "\" says \"" << description << "\"";
     }
     // That row, then Cross on it: an action done, a switch flipped.
     void press_setting(app::Concept &design, std::string_view description)
