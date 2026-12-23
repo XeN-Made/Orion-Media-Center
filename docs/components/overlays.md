@@ -31,7 +31,8 @@ so `open()`, `close()` and `ToastStack::update()` take the `ui::Feedback`.
 | `status_color(theme, kind)` | `theme.success`, `theme.warning`, `theme.danger`; `theme.primary` for info and question |
 | `draw_status_icon(canvas, theme, kind, cx, cy, size)` | The symbol, drawn from shapes. Stroke-only themes get an outlined symbol, square themes a square plate, warning is always a triangle |
 | `draw_overlay_panel(canvas, theme, rect, frosted, tint, radius)` | The panel of anything that floats, frosted or solid (see below) |
-| `wrap_body`, `wrap_heading`, `heading_width` | Word wrap and measuring in the faces `Painter::body` and `Painter::heading` use |
+| `wrap_body`, `wrap_heading`, `heading_width` | Word wrap and measuring in the faces `Painter::body` and `Painter::heading` use. At most `max_lines` lines, the last ending in "..." when text was left over. A word wider than a line goes on over the next ones (a path after a slash where it can), so a long path keeps its end |
+| `wrap_text(text, width, max_lines, measure)` | The same with a measure of the caller's |
 | `opaque_over(base, color)` | A translucent colour as it looks on a base colour, made opaque |
 
 **Frosted or solid.** A frosted panel shows the blurred screen behind it

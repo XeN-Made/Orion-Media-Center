@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace hui::ui
 {
@@ -35,7 +36,8 @@ bool can_frost(const Canvas &canvas, const Theme &theme)
 }
 
 // Removes whole UTF-8 characters from the end until the line and "..." fit.
-template <typename Measure> std::string ellipsize(std::string line, float width, Measure measure)
+std::string ellipsize(std::string line, float width,
+                      const std::function<float(std::string_view)> &measure)
 {
     while (!line.empty() && measure(line + "...") > width)
     {
@@ -48,10 +50,51 @@ template <typename Measure> std::string ellipsize(std::string line, float width,
     return line + "...";
 }
 
+// How much of a word wider than the column one line takes, in bytes: whole
+// characters, as many as fit. A path is let go after a slash where one lies
+// in the second half of what fits, so a folder's name stays in one piece.
+// The widths of a word's beginnings rise with their lengths, so the place is
+// searched for by halves: a measure for every character would be thousands
+// of glyphs a frame for one long path. All of the word when not even its
+// first character fits: there is nothing to break it into.
+std::size_t fitting(std::string_view word, float width,
+                    const std::function<float(std::string_view)> &measure)
+{
+    const auto after = [&word](std::size_t at)
+    {
+        ++at;
+        while (at < word.size() && (static_cast<unsigned char>(word[at]) & 0xc0) == 0x80)
+            ++at;
+        return at;
+    };
+    std::size_t fits = after(0);
+    if (measure(word.substr(0, fits)) > width)
+        return word.size();
+    std::size_t wide = word.size(); // too wide: the caller measured it
+    while (after(fits) < wide)
+    {
+        std::size_t middle = fits + (wide - fits) / 2;
+        while (middle > fits && (static_cast<unsigned char>(word[middle]) & 0xc0) == 0x80)
+            --middle;
+        if (middle == fits)
+            middle = after(fits);
+        if (measure(word.substr(0, middle)) <= width)
+            fits = middle;
+        else
+            wide = middle;
+    }
+    const std::size_t slash = word.substr(0, fits).rfind('/');
+    if (slash != std::string_view::npos && slash + 1 < fits && slash + 1 >= fits / 2)
+        return slash + 1;
+    return fits;
+}
+
+} // namespace
+
 // Greedy word wrap. Measuring is the caller's, so one routine serves every
 // face a theme may pick for its body, label and heading.
-template <typename Measure>
-std::vector<std::string> wrap(std::string_view text, float width, int max_lines, Measure measure)
+std::vector<std::string> wrap_text(std::string_view text, float width, int max_lines,
+                                   const std::function<float(std::string_view)> &measure)
 {
     std::vector<std::string> lines;
     if (max_lines <= 0)
@@ -83,22 +126,45 @@ std::vector<std::string> wrap(std::string_view text, float width, int max_lines,
         std::size_t end = text.find_first_of(" \n", at);
         if (end == std::string_view::npos)
             end = text.size();
-        const std::string word(text.substr(at, end - at));
-        const std::string candidate = line.empty() ? word : line + " " + word;
-        if (line.empty() || measure(candidate) <= width)
+        std::string_view word = text.substr(at, end - at);
+        if (!line.empty())
         {
-            line = candidate;
-        }
-        else
-        {
+            const std::string candidate = line + " " + std::string(word);
+            if (measure(candidate) <= width)
+            {
+                line = candidate;
+                at = end;
+                continue;
+            }
             if (lines.size() + 1 >= limit)
             {
                 cut = true;
                 break;
             }
             lines.push_back(line);
-            line = word;
+            line.clear();
         }
+        // The word starts a line. One wider than the column goes on over the
+        // next lines, each taking what fits of it, as gfx::Font::wrap has
+        // it. It was once cut to the one line, and a long path without a
+        // space lost its end there: the name of the file a question asks
+        // about.
+        while (measure(word) > width)
+        {
+            const std::size_t fits = fitting(word, width, measure);
+            if (fits >= word.size())
+                break;
+            if (lines.size() + 1 >= limit)
+            {
+                cut = true;
+                break;
+            }
+            lines.emplace_back(word.substr(0, fits));
+            word.remove_prefix(fits);
+        }
+        line = std::string(word);
+        if (cut)
+            break;
         at = end;
     }
     if (!line.empty() || cut)
@@ -106,14 +172,12 @@ std::vector<std::string> wrap(std::string_view text, float width, int max_lines,
     for (std::size_t i = 0; i < lines.size(); ++i)
     {
         const bool last = i + 1 == lines.size();
-        // A single word wider than the column is cut as well.
+        // A column narrower than a character leaves a line too wide: cut too.
         if ((last && cut) || measure(lines[i]) > width)
             lines[i] = ellipsize(lines[i], width, measure);
     }
     return lines;
 }
-
-} // namespace
 
 Color status_color(const Theme &theme, StatusKind kind)
 {
@@ -271,15 +335,15 @@ float heading_width(const Canvas &canvas, const Theme &theme, std::string_view t
 std::vector<std::string> wrap_body(const Painter &paint, std::string_view text, float size,
                                    float width, int max_lines)
 {
-    return wrap(text, width, max_lines,
-                [&](std::string_view s) { return paint.body_width(s, size); });
+    return wrap_text(text, width, max_lines,
+                     [&](std::string_view s) { return paint.body_width(s, size); });
 }
 
 std::vector<std::string> wrap_heading(const Canvas &canvas, const Theme &theme,
                                       std::string_view text, float size, float width, int max_lines)
 {
-    return wrap(text, width, max_lines,
-                [&](std::string_view s) { return heading_width(canvas, theme, s, size); });
+    return wrap_text(text, width, max_lines,
+                     [&](std::string_view s) { return heading_width(canvas, theme, s, size); });
 }
 
 } // namespace hui::ui

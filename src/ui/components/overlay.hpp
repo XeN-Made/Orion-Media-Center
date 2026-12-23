@@ -10,6 +10,7 @@
 
 #include "ui/components/component.hpp"
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,11 +54,15 @@ float heading_width(const Canvas &canvas, const Theme &theme, std::string_view t
 
 // Text broken into at most max_lines lines no wider than width, in the face
 // Painter::body / Painter::heading / Painter::label uses. A '\n' forces a
-// break; the last line ends in "..." when text was left over.
+// break; a word wider than a line goes on over the next ones, a path after a
+// slash where it can; the last line ends in "..." when text was left over.
 std::vector<std::string> wrap_body(const Painter &paint, std::string_view text, float size,
                                    float width, int max_lines);
 std::vector<std::string> wrap_heading(const Canvas &canvas, const Theme &theme,
                                       std::string_view text, float size, float width,
                                       int max_lines);
+// The same with any measure: `measure` says how wide a line is.
+std::vector<std::string> wrap_text(std::string_view text, float width, int max_lines,
+                                   const std::function<float(std::string_view)> &measure);
 
 } // namespace hui::ui

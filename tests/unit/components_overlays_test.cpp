@@ -593,22 +593,128 @@ TEST_F(ComponentsOverlays, TooltipWaitsForItsDelayAndFollowsTheAnchor)
     EXPECT_FALSE(tip.visible());
 }
 
+// One unit a character, whatever its bytes.
+float characters(std::string_view s)
+{
+    float n = 0.0f;
+    for (const char c : s)
+        n += (static_cast<unsigned char>(c) & 0xc0) != 0x80 ? 1.0f : 0.0f;
+    return n;
+}
+
 // A label cut to fit loses whole characters: an "ü" goes whole, or stays.
 TEST(FitText, CutsWholeCharacters)
 {
-    // One unit a character, whatever its bytes.
-    const auto characters = [](std::string_view s)
-    {
-        float n = 0.0f;
-        for (const char c : s)
-            n += (static_cast<unsigned char>(c) & 0xc0) != 0x80 ? 1.0f : 0.0f;
-        return n;
-    };
     const std::string text = "Zu Favoriten hinzuf\xc3\xbc"
                              "gen!!";
     EXPECT_EQ(hui::ui::fit_text(text, 40.0f, characters), text);
     EXPECT_EQ(hui::ui::fit_text(text, 23.0f, characters), "Zu Favoriten hinzuf\xc3\xbc...");
     EXPECT_EQ(hui::ui::fit_text(text, 22.0f, characters), "Zu Favoriten hinzuf...");
+}
+
+using Lines = std::vector<std::string>;
+
+// A word wider than a line goes on over the next ones, and nothing of it is
+// lost while there are lines. It was once cut to one line: a long path with
+// no space in it lost its end, the name of the file.
+TEST(WrapText, BreaksAWordWiderThanALine)
+{
+    const std::string word = "abcdefghijklmnopqrstuvwxyz";
+    EXPECT_EQ(hui::ui::wrap_text(word, 10.0f, 4, characters),
+              (Lines{"abcdefghij", "klmnopqrst", "uvwxyz"}));
+    // It starts a line of its own, and the words after it go on in its last.
+    EXPECT_EQ(hui::ui::wrap_text("see " + word + " now", 10.0f, 5, characters),
+              (Lines{"see", "abcdefghij", "klmnopqrst", "uvwxyz now"}));
+    // One that just fits is left alone, as are words that fit.
+    EXPECT_EQ(hui::ui::wrap_text("abcdefghij", 10.0f, 3, characters), (Lines{"abcdefghij"}));
+    EXPECT_EQ(hui::ui::wrap_text("one two three four", 9.0f, 4, characters),
+              (Lines{"one two", "three", "four"}));
+    EXPECT_EQ(hui::ui::wrap_text("one\n\ntwo  three", 20.0f, 4, characters),
+              (Lines{"one", "", "two three"}));
+    // After a line break of the text's own.
+    EXPECT_EQ(hui::ui::wrap_text("Gone for good:\n" + word, 14.0f, 4, characters),
+              (Lines{"Gone for good:", "abcdefghijklmn", "opqrstuvwxyz"}));
+}
+
+// A path is let go after a slash, so a folder's name stays whole, unless
+// that would leave most of the line empty.
+TEST(WrapText, LetsAPathGoAfterASlash)
+{
+    const std::string path = "/mnt/usb0/homebrew/roms/Doomed_Disc.cue";
+    EXPECT_EQ(hui::ui::wrap_text(path, 24.0f, 3, characters),
+              (Lines{"/mnt/usb0/homebrew/roms/", "Doomed_Disc.cue"}));
+    EXPECT_EQ(hui::ui::wrap_text(path, 22.0f, 3, characters),
+              (Lines{"/mnt/usb0/homebrew/", "roms/Doomed_Disc.cue"}));
+    EXPECT_EQ(hui::ui::wrap_text(path, 12.0f, 5, characters),
+              (Lines{"/mnt/usb0/", "homebrew/", "roms/Doomed_", "Disc.cue"}));
+    // The only slash lies in the line's first half: the line is filled.
+    EXPECT_EQ(hui::ui::wrap_text("/a/bcdefghijklmnopqrstuvwxyz", 10.0f, 4, characters),
+              (Lines{"/a/bcdefgh", "ijklmnopqr", "stuvwxyz"}));
+    // Whatever the widths, the pieces put together are the path.
+    for (int width = 1; width <= 45; ++width)
+    {
+        std::string whole;
+        for (const std::string &line :
+             hui::ui::wrap_text(path, static_cast<float>(width), 64, characters))
+        {
+            EXPECT_LE(characters(line), static_cast<float>(width)) << width;
+            EXPECT_FALSE(line.empty()) << width;
+            whole += line;
+        }
+        EXPECT_EQ(whole, path) << width;
+    }
+}
+
+// Where the lines run out inside a long word, the last one holds what fits
+// of the rest and says there was more.
+TEST(WrapText, CutsWhatIsLeftOfAWordAtTheLastLine)
+{
+    const std::string word = "abcdefghijklmnopqrstuvwxyz";
+    EXPECT_EQ(hui::ui::wrap_text(word, 10.0f, 2, characters), (Lines{"abcdefghij", "klmnopq..."}));
+    EXPECT_EQ(hui::ui::wrap_text(word, 10.0f, 1, characters), (Lines{"abcdefg..."}));
+    EXPECT_EQ(hui::ui::wrap_text("so " + word, 10.0f, 1, characters), (Lines{"so..."}));
+    EXPECT_EQ(hui::ui::wrap_text("so " + word, 10.0f, 2, characters), (Lines{"so", "abcdefg..."}));
+    EXPECT_TRUE(hui::ui::wrap_text(word, 10.0f, 0, characters).empty());
+}
+
+// A word breaks between characters, never inside one, and a column no
+// character fits in ends the wrapping as it did: the word is cut.
+TEST(WrapText, KeepsCharactersWholeWhereAWordBreaks)
+{
+    const std::string word = "aaaa\xc3\xbc\xc3\xbc\xc3\xbc\xc3\xbc"
+                             "bbbb";
+    EXPECT_EQ(hui::ui::wrap_text(word, 5.0f, 4, characters), (Lines{"aaaa\xc3\xbc",
+                                                                    "\xc3\xbc\xc3\xbc\xc3\xbc"
+                                                                    "bb",
+                                                                    "bb"}));
+    EXPECT_EQ(hui::ui::wrap_text(word, 1.0f, 12, characters).size(), 12u);
+    // Nor is the width of half a character ever asked for: a face measures
+    // the bytes left of one as a sign of its own, wider or narrower.
+    int halves = 0;
+    const auto strict = [&halves](std::string_view s)
+    {
+        const bool starts_inside = !s.empty() && (static_cast<unsigned char>(s[0]) & 0xc0) == 0x80;
+        const bool ends_inside = !s.empty() && static_cast<unsigned char>(s.back()) >= 0xc0;
+        halves += starts_inside || ends_inside ? 1 : 0;
+        return characters(s);
+    };
+    std::string umlauts;
+    for (int i = 0; i < 23; ++i)
+        umlauts += "\xc3\xbc";
+    for (int width = 1; width <= 24; ++width)
+    {
+        std::string whole;
+        for (const std::string &line :
+             hui::ui::wrap_text(umlauts, static_cast<float>(width), 64, strict))
+        {
+            EXPECT_EQ(line.size() % 2, 0u) << width;
+            whole += line;
+        }
+        EXPECT_EQ(whole, umlauts) << width;
+    }
+    EXPECT_EQ(halves, 0);
+    EXPECT_EQ(hui::ui::wrap_text("abc", 0.5f, 3, characters), (Lines{"..."}));
+    EXPECT_EQ(hui::ui::wrap_text("ab cd", 0.5f, 3, characters), (Lines{"...", "..."}));
 }
 
 TEST_F(ComponentsOverlays, DrawInEveryThemeAndVariant)
