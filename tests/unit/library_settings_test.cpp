@@ -748,4 +748,92 @@ TEST_F(LibrarySettings, AGameFolderThatIsNotThereIsRefused)
     EXPECT_TRUE(saved().rom_folders.empty());
 }
 
+// Themes players shared. Their list is asked of ORION's GitHub; a PC gives
+// a folder in its place. The one in focus is tried on by the library beside
+// Settings, with nothing kept; Cross keeps one, its file beside the player's
+// own themes, and it is the look.
+TEST_F(LibrarySettings, ASharedThemeIsTriedOnAndThenKept)
+{
+    ::setenv("HUI_THEME_FEED", HUI_SOURCE_DIR "/themes/", 1);
+    auto design = show();
+    ::unsetenv("HUI_THEME_FEED"); // read once, as the library is made
+    press_setting(*design, "Themes players made and shared");
+    // The list comes and the focus rests on its first theme: the library
+    // wears it, and Settings with it, capitals and all. (How soon is another
+    // thread's business: the list is not looked at before the theme is on.)
+    ASSERT_TRUE(wait_for(*design, "ARCADE GRID")) << screen(*design);
+    EXPECT_TRUE(says(*design, "A neon floor, glowing outlines and capitals"));
+    EXPECT_TRUE(says(*design, "GAMES"));
+    EXPECT_TRUE(says(*design, "CIEL OUVERT"));
+    // On to the second, which the library changes into. Neither is kept by
+    // being looked at: no file, and the list does not say so.
+    send(*design, nav(Direction::down));
+    ASSERT_TRUE(wait_for(*design, "Deep Tide")) << screen(*design);
+    EXPECT_TRUE(says(*design, "Slow teal ribbons, pill tabs and frosted bars"));
+    for (const char *name : {"Arcade Grid", "Ember Dusk", "Morning Paper", "Try them on"})
+        EXPECT_TRUE(says(*design, name)) << name;
+    EXPECT_TRUE(says(*design, "by ORION"));
+    EXPECT_TRUE(says(*design, "Games"));
+    EXPECT_FALSE(says(*design, "On this console")) << screen(*design);
+    EXPECT_FALSE(there(dir_ + "/themes"));
+    EXPECT_FALSE(there(dir_ + "/theme.json"));
+
+    // Cross keeps it.
+    send(*design, press(Action::confirm));
+    ASSERT_TRUE(wait_for(*design, "Now wearing")) << screen(*design);
+    EXPECT_TRUE(says(*design, "Now wearing \xe2\x80\x9c"
+                              "Deep Tide\xe2\x80\x9d"));
+    EXPECT_TRUE(says(*design, "In use"));
+    EXPECT_FALSE(says(*design, "On this console"));
+    EXPECT_EQ(read(dir_ + "/themes/deep-tide.theme"),
+              read(HUI_SOURCE_DIR "/themes/deep-tide.theme"));
+    EXPECT_NE(read(dir_ + "/theme.json").find("deep-tide"), std::string::npos);
+
+    // Another is tried on from there; leaving the page gives the look back,
+    // and the theme kept is one of the player's.
+    send(*design, nav(Direction::up));
+    ASSERT_TRUE(wait_for(*design, "ARCADE GRID")) << screen(*design);
+    send(*design, press(Action::back));
+    ASSERT_TRUE(wait_for(*design, "Deep Tide (yours)")) << screen(*design);
+    EXPECT_TRUE(says(*design, "Games"));
+    EXPECT_TRUE(in_settings(*design));
+    EXPECT_NE(read(dir_ + "/theme.json").find("deep-tide"), std::string::npos);
+    EXPECT_FALSE(there(dir_ + "/themes/arcade-grid.theme"));
+}
+
+// What the list cannot give is said: no list at all, a theme that is not
+// there, a file that is no theme. Nothing is kept of any of them.
+TEST_F(LibrarySettings, ASharedThemeThatCannotBeWornSaysWhy)
+{
+    const std::string feed = dir_ + "/feed/";
+    ::setenv("HUI_THEME_FEED", feed.c_str(), 1);
+    auto design = show();
+    ::unsetenv("HUI_THEME_FEED");
+    // No list: the row that asks again says why.
+    press_setting(*design, "Themes players made and shared");
+    ASSERT_TRUE(wait_for(*design, "Could not reach GitHub")) << screen(*design);
+    EXPECT_TRUE(says(*design, "Look again"));
+    // (The folder's path is as long as the test's own: it is not read whole.)
+    EXPECT_TRUE(shows(*design, "Could not reach GitHub: cannot read"));
+
+    // A list of two: a file that is no theme, and one that is not there.
+    put(feed + "index.tsv", "broken.theme\tBroken\tsomeone\tNot a theme at all\n"
+                            "absent.theme\tAbsent\tsomeone\tListed and not there\n");
+    put(feed + "broken.theme", "<html>404</html>");
+    send(*design, press(Action::confirm)); // Look again
+    ASSERT_TRUE(wait_for(*design, "Broken")) << screen(*design);
+    EXPECT_FALSE(says(*design, "Look again"));
+    ASSERT_TRUE(wait_for(*design, "Could not use that theme")) << screen(*design);
+    send(*design, idle(), 5.5f); // the note goes
+    send(*design, nav(Direction::down));
+    ASSERT_TRUE(wait_for(*design, "Could not get the theme")) << screen(*design);
+    EXPECT_TRUE(shows(*design, "Could not get the theme: cannot read"));
+    // Cross on it keeps nothing, and says so once more.
+    send(*design, idle(), 5.5f);
+    send(*design, press(Action::confirm));
+    ASSERT_TRUE(wait_for(*design, "Could not get the theme")) << screen(*design);
+    EXPECT_FALSE(there(dir_ + "/themes"));
+    EXPECT_FALSE(there(dir_ + "/theme.json"));
+}
+
 } // namespace
