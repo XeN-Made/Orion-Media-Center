@@ -9,6 +9,7 @@
 
 #include "library/animation.hpp"
 #include "library/icon.hpp"
+#include "library/pictures.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -55,34 +56,24 @@ class Shell
     {
         return std::exchange(context_.new_icons, {});
     }
-    // Titles whose icons the designs want on screen since the last call.
-    std::vector<std::string> take_wanted_icons()
+    // What the designs want of the titles' pictures this frame, for
+    // library::Pictures::update. The covers that came into view are handed
+    // over once; the lists are the context's own, good until the next update.
+    library::Pictures::Wishes take_picture_wishes()
     {
-        return std::exchange(context_.wanted_icons, {});
-    }
-    const std::vector<std::string> &wide_icons() const
-    {
-        return context_.wide_icons;
-    }
-    // Titles whose full covers the designs show now (Context::full_covers).
-    const std::vector<std::string> &full_covers() const
-    {
-        return context_.full_covers;
-    }
-    // The disc picture the designs show now (Context::disc_wanted).
-    const std::string &disc_wanted() const
-    {
-        return context_.disc_wanted;
+        library::Pictures::Wishes wishes;
+        wishes.icons = std::exchange(context_.wanted_icons, {});
+        wishes.in_view = context_.covers_in_view;
+        wishes.sharp = context_.sharp_icons;
+        wishes.wide = context_.wide_icons;
+        wishes.full = context_.full_covers;
+        wishes.disc = context_.disc_wanted;
+        return wishes;
     }
     // Full covers downloaded since the last call (title id, path).
     std::vector<std::pair<std::string, std::string>> take_new_full_covers()
     {
         return std::exchange(context_.new_full_covers, {});
-    }
-    // Titles the designs show large now (Context::sharp_icons).
-    const std::vector<std::string> &sharp_icons() const
-    {
-        return context_.sharp_icons;
     }
     // The song the music plays now, for the designs (Context::now_playing).
     void set_now_playing(const std::string &song)

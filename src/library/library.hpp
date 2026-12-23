@@ -68,17 +68,21 @@ struct Title
     std::uint32_t texture = 0;
     int icon_width = 0;
     int icon_height = 0;
+    // The update of library::Pictures in which its cover was last in view or
+    // near it (0: never): of the games' covers, the ones longest out of view
+    // are let go when there are too many.
+    std::uint64_t cover_seen = 0;
     // The colour along the icon's left edge (edge_colour, 0xRRGGBB), known
     // once the icon was decoded: what a case's spine is printed in.
     std::uint32_t edge_colour = 0;
     bool edge_known = false;
     // The same picture kept sharp (up to kSharpSize) while a design shows it
-    // large, then released (load_sharp_icons). sharp_width < 0: it could not
+    // large, then released (library::Pictures). sharp_width < 0: it could not
     // be read; not tried again.
     std::uint32_t sharp_texture = 0;
     // A wide copy of its home-screen picture (orion/wide_copies.hpp), for
     // tabs with wide covers, kept only while such a tab shows it
-    // (load_wide_icons). wide_width < 0: there is none to load.
+    // (library::Pictures). wide_width < 0: its texture could not be made.
     std::uint32_t wide_texture = 0;
     int wide_width = 0;
     int wide_height = 0;
@@ -88,7 +92,7 @@ struct Title
     // (library/case_shapes.hpp, sleeve_parts), for Cases view's 3D cases: the
     // player's scan, or one downloaded (attach_full_covers). Empty for none.
     std::string full_cover;
-    // Its texture while a case on screen shows it (load_full_covers), and
+    // Its texture while a case on screen shows it (library::Pictures), and
     // its size; full_width < 0: it could not be read, not tried again.
     std::uint32_t full_texture = 0;
     int full_width = 0;
@@ -222,9 +226,13 @@ struct Library
     // Grows each time the library is scanned again while ORION runs: a design
     // that keeps indices into titles rebuilds when it changes.
     int generation = 0;
+    // Grows each time games' covers were let go to make room for others
+    // (library::Pictures): a design that asks for a cover once asks again for
+    // the ones in view that have none.
+    int covers_let_go = 0;
     // The picture of the disc of the game being started (app::Context's
     // disc_wanted), for the launch scene: its file and its texture, 0 while
-    // there is none. The app loads it (library::load_disc).
+    // there is none. The app loads it (library::Pictures).
     std::string disc_file;
     std::uint32_t disc_texture = 0;
 };
@@ -292,8 +300,7 @@ std::vector<std::string> icons_to_reload(const Library &library,
 //
 //   std::vector<Title> held = library::take_rom_pictures(titles);
 //   ... the scan, the player's names and pictures ...
-//   for (std::uint32_t texture : library::return_rom_pictures(titles, held))
-//       batch.delete_texture(texture);
+//   pictures.let_go(library::return_rom_pictures(titles, held));
 //
 // take: a copy of every game that holds a texture. return: a game still
 // there with the picture it had takes its cover back, with its size and

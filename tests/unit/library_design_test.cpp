@@ -9,10 +9,12 @@
 #include "library/emulators.hpp"
 #include "orion/prefs.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
-
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -894,6 +896,12 @@ class LibraryWithRetroArch : public LibraryDesign
   protected:
     std::unique_ptr<hui::app::Concept> with_retroarch()
     {
+        scan_with_retroarch();
+        return hui::concepts::make_library(context_);
+    }
+    // The titles only, for a test that changes them before the design is made.
+    void scan_with_retroarch()
+    {
         const std::string base = std::string(HUI_SOURCE_DIR) + "/tests/fixtures";
         hui::library::ScanOptions options;
         options.roots = {base + "/library/homebrew", base + "/retroarch/homebrew"};
@@ -905,9 +913,94 @@ class LibraryWithRetroArch : public LibraryDesign
                 library_.emulator = hui::library::scan_retroarch(title, &library_.titles);
         }
         library_.scanned = true;
-        return hui::concepts::make_library(context_);
+    }
+    // The places in Library::titles of a system's games.
+    std::vector<int> games_of(const std::string &system) const
+    {
+        std::vector<int> places;
+        for (std::size_t i = 0; i < library_.titles.size(); ++i)
+        {
+            if (library_.titles[i].system == system)
+                places.push_back(static_cast<int>(i));
+        }
+        return places;
+    }
+    // The ids a design asked covers for since the last call, in order.
+    std::vector<std::string> take_wanted()
+    {
+        std::vector<std::string> wanted = std::exchange(context_.wanted_icons, {});
+        std::sort(wanted.begin(), wanted.end());
+        return wanted;
+    }
+    std::vector<std::string> ids_of(const std::vector<int> &places) const
+    {
+        std::vector<std::string> ids;
+        for (const int place : places)
+            ids.push_back(library_.titles[static_cast<std::size_t>(place)].id);
+        std::sort(ids.begin(), ids.end());
+        return ids;
     }
 };
+
+constexpr const char *kDs = "Nintendo - Nintendo DS";
+constexpr const char *kGba = "Nintendo - Game Boy Advance";
+
+// What the design tells the app about games' covers (app::Context, for
+// library::Pictures): which games are in view, on every frame, so that their
+// covers stay whatever else is let go; and which covers it wants, each once,
+// and again when the app says that it let covers go.
+TEST_F(LibraryWithRetroArch, SaysWhichCoversAreInViewAndAsksForEachOnce)
+{
+    scan_with_retroarch();
+    for (hui::library::Title &title : library_.titles)
+    {
+        if (title.is_rom())
+            title.icon = "/covers/" + title.id + ".png";
+    }
+    const std::vector<int> ds = games_of(kDs);
+    const std::vector<int> gba = games_of(kGba);
+    ASSERT_EQ(ds.size(), 1u);
+    ASSERT_EQ(gba.size(), 2u);
+    auto design = hui::concepts::make_library(context_);
+    // All: no game for an emulator is on it.
+    send(*design, hui::InputFrame());
+    EXPECT_TRUE(context_.covers_in_view.empty());
+    EXPECT_TRUE(take_wanted().empty());
+    // Emulators, which opens on DS.
+    for (int i = 0; i < 5; ++i)
+        send(*design, press(hui::Action::page_next));
+    EXPECT_EQ(context_.covers_in_view, ds);
+    EXPECT_EQ(take_wanted(), ids_of(ds));
+    // In view on every frame, asked for once.
+    send(*design, hui::InputFrame());
+    EXPECT_EQ(context_.covers_in_view, ds);
+    EXPECT_TRUE(take_wanted().empty());
+    // The app let covers go: asked for again, once.
+    ++library_.covers_let_go;
+    send(*design, hui::InputFrame());
+    EXPECT_EQ(take_wanted(), ids_of(ds));
+    send(*design, hui::InputFrame());
+    EXPECT_TRUE(take_wanted().empty());
+    // One that is there is not asked for.
+    library_.titles[static_cast<std::size_t>(ds[0])].texture = 4242;
+    ++library_.covers_let_go;
+    send(*design, hui::InputFrame());
+    EXPECT_TRUE(take_wanted().empty());
+    EXPECT_EQ(context_.covers_in_view, ds);
+    // R2: GBA, and its two games.
+    send(*design, press(hui::Action::jump_next));
+    EXPECT_EQ(context_.covers_in_view, gba);
+    EXPECT_EQ(take_wanted(), ids_of(gba));
+    // Another picture for a game in view is asked for as a new one.
+    library_.titles[static_cast<std::size_t>(gba[0])].icon = "/covers/another.png";
+    send(*design, hui::InputFrame());
+    EXPECT_EQ(take_wanted(), ids_of({gba[0]}));
+    // Back on All nothing of them is in view.
+    for (int i = 0; i < 5; ++i)
+        send(*design, press(hui::Action::page_prev));
+    EXPECT_TRUE(context_.covers_in_view.empty());
+    EXPECT_TRUE(take_wanted().empty());
+}
 
 TEST_F(LibraryWithRetroArch, TheSystemsShareTheEmulatorsTab)
 {

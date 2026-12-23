@@ -6,6 +6,7 @@
 
 #include "gfx/draw_list.hpp"
 #include "gfx/font.hpp"
+#include "gfx/textures.hpp"
 
 #include <GL/glcorearb.h>
 
@@ -18,7 +19,7 @@ namespace hui::gfx
 // Draws a DrawList with one instanced program: all instances are uploaded
 // once per frame into an orphaned stream buffer, then each run is one
 // glDrawArraysInstancedBaseInstance call (triangle lists only).
-class GlBatch
+class GlBatch final : public Textures
 {
   public:
     GlBatch() = default;
@@ -35,10 +36,10 @@ class GlBatch
     // a new draw call wherever that font is used.
     std::uint32_t create_font_texture(const Font &font);
     // Uploads RGBA8 pixels as a single-level texture; returns its name.
-    std::uint32_t create_texture(int width, int height, const std::uint8_t *rgba);
+    std::uint32_t create_texture(int width, int height, const std::uint8_t *rgba) override;
     // Frees a texture create_texture made. Lists recorded with it must not be
     // drawn afterwards.
-    void delete_texture(std::uint32_t texture);
+    void delete_texture(std::uint32_t texture) override;
 
     // Draws into the currently bound framebuffer of the given size.
     void draw(const DrawList &list, const Viewport &viewport, int surface_width,

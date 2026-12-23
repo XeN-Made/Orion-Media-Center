@@ -59,6 +59,30 @@ bounds, and no textures.
 compilation after start-up. The sample covers are rendered once at launch;
 fonts are baked offline; sounds are decoded at launch.
 
+**A library's pictures come from a worker.** `library::Pictures`
+(`src/library/pictures.hpp`) keeps the titles' icons and covers, the sharp
+and wide copies, the full covers of 3D cases and the disc of a game being
+started, for the console and the PC preview alike. The files are read and
+decoded on the decoder's thread; a frame makes at most three textures of
+what is ready and looks at no more than 24 decoded pictures. A texture let
+go is freed two frames later, because a card may draw it once more. Of
+games' covers at most 512 stay (130 MB at the worst): the ones longest out
+of view go first, and a design asks for them again when they are back in
+view. Only a start's first pictures are loaded apart: decoded while the
+start screen shows, uploaded a few a frame. The cap and the frames with many
+pictures arriving have not been timed on a console yet.
+
+**The system's pictures are compared, not fetched again.** At launch ORION
+goes over its copies of the home screen's backgrounds and HD pictures through
+the console's own FTP server (`orion::BackdropCopies`), on a thread of its
+own. Titles with no copy yet come first. A copy made before costs one `SIZE`
+question, once that server's `SIZE` has named the same size as a folder's
+listing; a server without `SIZE`, or one whose answer differs from the
+listing, is asked by listings for the rest of the run. Each run writes how it
+asked to `/data/orion/art-trace.txt` ("copies compared by size S, by listing
+L"). Whether the console's server answers `SIZE` has not been seen on a
+console yet.
+
 **Allocate at start-up.** `DrawList` keeps its vectors between frames, so
 recording allocates nothing once the lists have grown. Avoid building many
 `std::string`s per frame; format numbers with `snprintf` into a stack buffer.

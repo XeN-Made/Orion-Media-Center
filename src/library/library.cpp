@@ -559,6 +559,7 @@ std::vector<std::uint32_t> return_rom_pictures(Library &library, std::vector<Tit
             title.icon_height = old.icon_height;
             title.edge_colour = old.edge_colour;
             title.edge_known = old.edge_known;
+            title.cover_seen = old.cover_seen;
         }
         // The sharp copy is of the same file.
         if (old.sharp_texture != 0 && title.icon == old.icon)

@@ -74,23 +74,29 @@ struct Context
     // Pictures a design found while running (title id, PNG path): the app
     // loads them as it loaded the scan's icons (see Shell::take_new_icons).
     std::vector<std::pair<std::string, std::string>> new_icons = {};
+    // What a design wants of the titles' pictures; the app sees to it
+    // (library/pictures.hpp, Shell::take_picture_wishes).
     // Titles whose icon a design is about to show (ids): games for an
-    // emulator get their picture uploaded only then (library/icon.hpp).
+    // emulator get their picture uploaded only then.
     std::vector<std::string> wanted_icons = {};
+    // The games whose covers are in view or near it now, by their place in
+    // library.titles, whole each frame: the app keeps these whatever else
+    // it lets go to make room.
+    std::vector<int> covers_in_view = {};
     // Titles a design shows large right now (ids): the app keeps sharp
-    // copies of their pictures, and only theirs (library::load_sharp_icons).
+    // copies of their pictures, and only theirs.
     std::vector<std::string> sharp_icons = {};
-    // Titles a tab of wide covers shows now: their wide copies
-    // (library::load_wide_icons), and only theirs.
+    // Titles a tab of wide covers shows now: their wide copies, and only
+    // theirs.
     std::vector<std::string> wide_icons = {};
     // Titles whose case's full cover a design shows now (3D cases): the app
-    // keeps their textures, and only theirs (library::load_full_covers).
+    // keeps their textures, and only theirs.
     std::vector<std::string> full_covers = {};
     // Full covers a design downloaded (title id, path): the app attaches
     // them to their titles (Title::full_cover).
     std::vector<std::pair<std::string, std::string>> new_full_covers = {};
     // The picture of a disc a design shows now (a file; empty for none): the
-    // app keeps its texture in library.disc_texture (library::load_disc).
+    // app keeps its texture in library.disc_texture.
     std::string disc_wanted = {};
     // This app's version (param.json's contentVersion, "01.000.010"); empty
     // when unknown (a PC).

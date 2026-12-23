@@ -88,6 +88,12 @@ bool PictureDecoder::busy(const std::string &key) const
     return keys_.count(key) != 0;
 }
 
+bool PictureDecoder::idle() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return keys_.empty();
+}
+
 std::vector<PictureDecoder::Picture> PictureDecoder::take(int budget)
 {
     std::vector<Picture> taken;

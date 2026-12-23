@@ -31,6 +31,7 @@
 #include "library/icon.hpp"
 #include "library/json.hpp"
 #include "library/library.hpp"
+#include "library/pictures.hpp"
 #include "manifest.hpp"
 #include "orion/prefs.hpp"
 #include "orion/launch_scene.hpp"
@@ -727,6 +728,36 @@ int main(int argc, char **argv)
     if (const char *manifest = std::getenv("HUI_MANIFEST"))
         return hui::host::write_manifest(manifest, shell) ? 0 : 1;
 
+    // The titles' pictures, kept as main.cpp keeps them (library/pictures.hpp),
+    // but decoded as they are asked for and uploaded all at once: a picture
+    // is taken when its covers are there, however fast the machine is.
+    hui::library::Pictures pictures(titles, renderer.batch(),
+                                    {.threaded = false, .uploads = 1 << 20});
+    int full_generation = -1; // the generation full covers were matched for
+    // One frame of a tour: the library's changes, the designs, the pictures.
+    const auto advance = [&](const hui::InputFrame &input)
+    {
+        // Scan for emulators, as main.cpp does it (the games' pictures are
+        // not held meanwhile here).
+        if (shell.take_rescan_request())
+        {
+            const hui::orion::LibraryPrefs prefs = hui::orion::load_prefs(titles.state_dir);
+            hui::library::add_emulator_games(titles, hui::orion::game_folders(prefs),
+                                             titles.state_dir + "/art");
+            pictures.titles_joined();
+            ++titles.generation;
+        }
+        shell.update(input, kDt);
+        // Full covers for 3D cases, as main.cpp matches them.
+        if (titles.generation != full_generation)
+        {
+            full_generation = titles.generation;
+            pictures.full_covers_changed(hui::library::attach_full_covers(
+                titles, titles.state_dir + "/case-scans", titles.state_dir + "/art"));
+        }
+        pictures.update(shell.take_picture_wishes());
+    };
+
     std::vector<unsigned char> pixels(static_cast<std::size_t>(width * height * 4));
     stbi_flip_vertically_on_write(1);
     bool ok = true;
@@ -820,7 +851,7 @@ int main(int argc, char **argv)
                 recorder.close(name);
                 design = shell.current();
             }
-            shell.update(input, kDt);
+            advance(input);
             if (count % kEvery == 0)
                 record();
             ++count;
@@ -843,7 +874,6 @@ int main(int argc, char **argv)
         return 2;
     }
     long frames = 0;
-    int full_generation = -1; // the generation full covers were matched for
     while (!tour.finished() && frames < 60 * 60 * 60)
     {
         const hui::InputFrame input = tour.step(kDt);
@@ -857,31 +887,7 @@ int main(int argc, char **argv)
         telemetry.voices = static_cast<int>(frames / 40 % 4);
         telemetry.draw_calls = renderer.last_draw_calls();
         telemetry.instances = renderer.last_instances();
-        // Scan for emulators, as main.cpp does it (pictures are not kept here).
-        if (shell.take_rescan_request())
-        {
-            const hui::orion::LibraryPrefs prefs = hui::orion::load_prefs(titles.state_dir);
-            hui::library::add_emulator_games(titles, hui::orion::game_folders(prefs),
-                                             titles.state_dir + "/art");
-            hui::library::load_icons(titles, renderer.batch());
-            ++titles.generation;
-        }
-        shell.update(input, kDt);
-        // All at once: a picture is taken when its covers are there.
-        if (auto wanted = shell.take_wanted_icons(); !wanted.empty())
-            hui::library::load_wanted_icons(titles, &wanted, renderer.batch(), 1 << 20);
-        hui::library::load_sharp_icons(titles, shell.sharp_icons(), renderer.batch(), 1);
-        hui::library::load_wide_icons(titles, shell.wide_icons(), titles.state_dir + "/wide",
-                                      renderer.batch(), 2);
-        // Full covers for 3D cases, as main.cpp matches them.
-        if (titles.generation != full_generation)
-        {
-            full_generation = titles.generation;
-            hui::library::attach_full_covers(titles, titles.state_dir + "/case-scans",
-                                             titles.state_dir + "/art");
-        }
-        hui::library::load_full_covers(titles, shell.full_covers(), renderer.batch(), 8);
-        hui::library::load_disc(titles, shell.disc_wanted(), renderer.batch());
+        advance(input);
         ++frames;
         if (!tour.capture().empty())
         {

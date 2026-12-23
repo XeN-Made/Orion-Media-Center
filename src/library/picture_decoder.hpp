@@ -54,6 +54,8 @@ class PictureDecoder
     // however many are kept, the newest wish stays and comes next but one.
     void ask(const std::string &key, const std::string &path, int max_size, bool keep = false);
     bool busy(const std::string &key) const;
+    // Nothing asked is being decoded or waits to be taken.
+    bool idle() const;
     // At most `budget` decoded pictures, oldest first.
     std::vector<Picture> take(int budget);
 

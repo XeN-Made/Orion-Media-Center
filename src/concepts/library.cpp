@@ -7490,14 +7490,26 @@ class Library final : public app::Concept
     // held direction. Each picture is asked for once.
     void want_icons()
     {
+        // The app let covers go to make room for others (library::Pictures):
+        // each is asked for again when it is back in view.
+        if (covers_let_go_ != context_.library.covers_let_go)
+        {
+            covers_let_go_ = context_.library.covers_let_go;
+            wanted_icons_.clear();
+        }
         const int focus = focus_index();
         const int first = std::max(0, focus - focus % kColumns - 2 * kColumns);
         const int last = std::min(static_cast<int>(view_.size()), focus + 5 * kColumns);
         bool asked = false;
         std::vector<orion::ArtJob> remote;
+        // The games in this range are the ones in view: the app keeps their
+        // covers whatever else it lets go.
+        context_.covers_in_view.clear();
         const auto want = [&](int index)
         {
             const Title &title = titles()[static_cast<std::size_t>(index)];
+            if (title.is_rom())
+                context_.covers_in_view.push_back(index);
             // A server game in view with no picture: its cover is fetched now.
             if (title.is_rom() && title.icon.empty() && !title.remote.empty() && prefs_.auto_art &&
                 !art_.running() && romm_art_asked_.insert(title.id).second)
@@ -11670,6 +11682,7 @@ class Library final : public app::Concept
     int generation_ = 0;      // the library's, as last rebuilt for
     // Games whose box art was asked for, and which picture (want_icons).
     std::unordered_map<std::string, std::string> wanted_icons_;
+    int covers_let_go_ = 0;       // Library::covers_let_go when wanted_icons_ was last emptied
     std::string folder_emulator_; // the emulator a game folder being typed is for
     // Last, so it is destroyed first: its thread stops before what it uses.
     orion::ArtFetcher art_{

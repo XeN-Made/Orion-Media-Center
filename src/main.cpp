@@ -25,7 +25,7 @@
 #include "library/emulators.hpp"
 #include "library/icon.hpp"
 #include "library/library.hpp"
-#include "library/picture_decoder.hpp"
+#include "library/pictures.hpp"
 #include "orion/prefs.hpp"
 #include "orion/romm.hpp"
 #include "orion/key_page.hpp"
@@ -762,10 +762,9 @@ int main()
     PadSample samples[64];
     gfx::Canvas capture;
     std::int64_t last_frame_start = sys::monotonic_us();
-    std::vector<std::string> icon_queue; // box art wanted on screen, not loaded yet
-    // Covers are read and decoded on a thread of their own: a frame only
-    // uploads what is ready.
-    library::PictureDecoder decoder(true);
+    // The titles' pictures from here on (library/pictures.hpp): read and
+    // decoded on a thread of their own, a frame only uploads what is ready.
+    library::Pictures pictures(titles, renderer.batch(), {.threaded = true});
     bool emulators_joined = false; // an emulator joined with the registered titles
     // The library's generation full covers were matched for.
     int full_generation = warmed_generation;
@@ -773,19 +772,6 @@ int main()
     // took long are written to boot.txt with where the time went.
     int steady = 0;
     int slow_logged = 0;
-    // A title's full cover changed: its texture is stale.
-    const auto drop_full_texture = [&](const std::string &id)
-    {
-        for (library::Title &title : titles.titles)
-        {
-            if (title.id != id)
-                continue;
-            if (title.full_texture != 0)
-                renderer.batch().delete_texture(title.full_texture);
-            title.full_texture = 0;
-            title.full_width = title.full_height = 0;
-        }
-    };
     for (;;)
     {
         const std::int64_t now = sys::monotonic_us();
@@ -809,13 +795,13 @@ int main()
             // pictures are held meanwhile (library::take_rom_pictures).
             std::vector<library::Title> held = library::take_rom_pictures(titles);
             const int games = scan_emulators(false);
-            library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names);
-            library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels);
+            const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
+            library::apply_names(titles, prefs.title_names);
+            library::apply_kinds(titles, prefs.title_labels);
             library::apply_custom_art(titles, titles.state_dir + "/custom-art");
             // A game still there keeps its pictures; the others' are freed.
-            for (const std::uint32_t texture : library::return_rom_pictures(titles, held))
-                renderer.batch().delete_texture(texture);
-            library::load_icons(titles, renderer.batch());
+            pictures.let_go(library::return_rom_pictures(titles, held));
+            pictures.titles_joined();
             ++titles.generation;
             sys::log("[ORION] emulators scanned again: %zu apps, %d games",
                      titles.emulator.apps.size(), games);
@@ -838,10 +824,11 @@ int main()
                 library::merge_registered(titles, cache, titles.state_dir + "/icons",
                                           titles.self_id) > 0)
             {
-                library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names);
-                library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels);
+                const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
+                library::apply_names(titles, prefs.title_names);
+                library::apply_kinds(titles, prefs.title_labels);
                 library::apply_custom_art(titles, titles.state_dir + "/custom-art");
-                library::load_icons(titles, renderer.batch());
+                pictures.titles_joined();
                 ++titles.generation;
                 // An emulator installed while ORION ran (a package, so it
                 // joins only now): its games are looked for next frame.
@@ -853,7 +840,6 @@ int main()
                 }
             }
         }
-        // The player chose a picture for a title, or gave it its own back.
         // Games downloaded from RomM that the library did not list yet.
         if (auto downloaded = shell.take_downloaded_games(); !downloaded.empty())
         {
@@ -879,100 +865,41 @@ int main()
                 library::apply_names(titles, prefs.title_names);
                 library::apply_kinds(titles, prefs.title_labels);
                 library::apply_custom_art(titles, titles.state_dir + "/custom-art");
-                library::load_icons(titles, renderer.batch());
+                pictures.titles_joined();
                 ++titles.generation;
             }
             sys::log("[ORION] %d downloaded games joined the library", added);
         }
+        // The player chose a picture for a title, or gave it its own back.
         if (shell.take_custom_art_change())
         {
-            for (const std::string &id :
-                 library::apply_custom_art(titles, titles.state_dir + "/custom-art"))
-            {
-                for (library::Title &title : titles.titles)
-                {
-                    if (title.id != id)
-                        continue;
-                    if (title.texture != 0)
-                        renderer.batch().delete_texture(title.texture);
-                    if (title.sharp_texture != 0)
-                        renderer.batch().delete_texture(title.sharp_texture);
-                    title.texture = title.sharp_texture = 0;
-                    title.sharp_width = title.sharp_height = 0;
-                    if (!title.icon.empty())
-                        icon_queue.insert(icon_queue.begin(), id);
-                }
-            }
+            pictures.icons_changed(
+                library::apply_custom_art(titles, titles.state_dir + "/custom-art"));
             ++titles.generation;
         }
         const std::int64_t at_update = sys::monotonic_us();
         shell.update(input, dt);
         const std::int64_t after_update = sys::monotonic_us();
-        // Games' box art that comes into view, a few a frame. The newest
-        // wishes go first: after a quick run through the tabs, the one on
-        // screen loads before those passed on the way.
-        if (auto wanted = shell.take_wanted_icons(); !wanted.empty())
-            icon_queue.insert(icon_queue.begin(), wanted.begin(), wanted.end());
-        if (!icon_queue.empty())
-            library::ask_wanted_icons(titles, &icon_queue, decoder);
-        // Sharp copies for what is shown large.
-        library::ask_sharp_icons(titles, shell.sharp_icons(), renderer.batch(), decoder);
-        library::load_wide_icons(titles, shell.wide_icons(), titles.state_dir + "/wide",
-                                 renderer.batch(), 2);
         // Full covers (back, spine, front) for the 3D cases: the player's
         // scans and the downloaded ones, matched again whenever the library
-        // changes; one decoded a frame.
+        // changes.
         if (titles.generation != full_generation)
         {
             full_generation = titles.generation;
             const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
-            for (const std::string &id :
-                 library::attach_full_covers(titles, titles.state_dir + "/case-scans",
-                                             orion::art_folder(prefs, titles.state_dir)))
-                drop_full_texture(id);
+            pictures.full_covers_changed(
+                library::attach_full_covers(titles, titles.state_dir + "/case-scans",
+                                            orion::art_folder(prefs, titles.state_dir)));
         }
-        for (auto &[id, path] : shell.take_new_full_covers())
-        {
-            for (library::Title &title : titles.titles)
-            {
-                if (title.id == id && title.full_cover.empty())
-                {
-                    title.full_cover = path;
-                    drop_full_texture(id);
-                }
-            }
-        }
-        library::ask_full_covers(titles, shell.full_covers(), renderer.batch(), decoder);
-        // The disc of a game being started: one small picture, read as the
-        // launch scene begins (its disc shows a moment later).
-        library::load_disc(titles, shell.disc_wanted(), renderer.batch());
-        // What has been decoded since the last frame: a few uploads a frame.
-        library::upload_pictures(titles, decoder, renderer.batch(), 3);
+        pictures.full_covers_downloaded(shell.take_new_full_covers());
+        // What the designs show now: games' box art as it comes into view
+        // (the newest wishes first), sharp copies of what is shown large,
+        // wide copies, full covers, the disc of a game being started. Asked
+        // of the decoder's thread; a few textures a frame of what is ready.
+        pictures.update(shell.take_picture_wishes());
         // Box art ORION downloaded: loaded as the scan's icons were (a
-        // game's picture waits until it is wanted).
-        if (auto icons = shell.take_new_icons(); !icons.empty())
-        {
-            for (const auto &[id, path] : icons)
-            {
-                for (library::Title &title : titles.titles)
-                {
-                    if (title.id != id)
-                        continue;
-                    // A picture already shown is replaced (Download HD picture);
-                    // a game's first one waits until it is wanted on screen.
-                    const bool shown = title.texture != 0;
-                    if (shown)
-                        renderer.batch().delete_texture(title.texture);
-                    if (title.sharp_texture != 0)
-                        renderer.batch().delete_texture(title.sharp_texture);
-                    title.texture = title.sharp_texture = 0;
-                    title.sharp_width = title.sharp_height = 0;
-                    title.icon = path;
-                    if (shown || !title.is_rom())
-                        icon_queue.insert(icon_queue.begin(), id);
-                }
-            }
-        }
+        // game's picture waits until it is wanted on screen).
+        pictures.icons_downloaded(shell.take_new_icons());
         if (shell.take_settings_changed())
         {
             const Settings &settings = shell.settings();
