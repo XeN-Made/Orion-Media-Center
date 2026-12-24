@@ -1,5 +1,13 @@
-# 01.202.000
+# 01.300.000
 ## New
+Quicker tabs | Switching tabs and systems is several times quicker in a big library: all the tabs are counted in one go.
+Scan without the wait | Settings, Emulators, Scan for emulators works in the background: the screen keeps moving, and a note says what it found.
+Pictures without a pause | New titles' icons, wide covers and the disc in the launch scene are read in the background instead of holding the screen.
+Room for a long library | ORION keeps at most 512 games' covers in memory instead of every one you have passed; the others come back when they are in view again.
+A disc goes whole | Deleting a game kept as a sheet with tracks (.cue, .gdi, .ccd, .mds) erases the tracks it names too, and the question lists them.
+Clearer delete questions | What is erased and that it cannot be undone come first and the names last, a long path shows whole, and the two answers stack where a label would be cut.
+A safer HD picture | Download HD picture keeps the picture you have until the new one has arrived, and a note says how it went.
+Accents in every theme | Pixel, Sketch and Blueprint show accented letters instead of a question mark.
 PS3 games | PS5SX3's PS3 games stand on a shelf of their own in PS3 cases: the games on its shelf, in its games folder, in the game folders set in its settings and in PS3/ on a drive. Starting one opens PS5SX3, where the game is chosen: it cannot be handed a game yet.
 PS3 case backs | PS3 games get their real backs and spines from ORION's art server.
 A back with the box art | A game's case back comes in the same go as its box art, and Options, Download box art again on a game brings both.
@@ -17,6 +25,14 @@ Also show in | Options, Also show in: a title on more of your tabs as well, laun
 Square covers | Find other art offers SteamGridDB's square covers too.
 ShadowMountPlus folders | Games are looked for where ShadowMountPlus looks: the scan paths and manual.lst in its config.ini as well as the usual folders.
 ## Fixed
+A damaged picture or song can no longer crash ORION or use up its memory.
+A game's HD picture is no longer marked as missing for good after one failed copy: ORION asks again later.
+Scanning again no longer leaks the pictures of emulator games, and their cases keep their spine colour.
+Sharper pictures no longer wait behind the covers after ORION opens.
+Share this console's drives: a listing with many wildcards cannot stall the share, signing in has a time limit, and saving to a read-only drive answers access denied.
+A scan says what it found when it ends, not at the next change.
+The menus Settings opens are wide enough for what they say.
+Browse themes marks a theme as on this console only once you keep it.
 In a big library, PS5 and PS4 covers no longer vanish a few seconds after ORION opens.
 A picture you chose for a game stays: the home screen's no longer takes its place after ORION opens.
 Box art no longer goes missing after scrolling quickly through a long shelf.
