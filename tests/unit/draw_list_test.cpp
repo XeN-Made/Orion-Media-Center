@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -15,6 +17,8 @@ namespace
 
 using hui::gfx::Color;
 using hui::gfx::DrawList;
+using hui::gfx::Plane;
+using hui::gfx::Point;
 using hui::gfx::Rect;
 using hui::gfx::Shape;
 
@@ -27,6 +31,47 @@ TEST(DrawList, BatchesUntexturedShapesIntoOneRun)
     ASSERT_EQ(list.runs().size(), 1u);
     EXPECT_EQ(list.runs()[0].count, 3u);
     EXPECT_EQ(list.instances()[2].params[3], static_cast<float>(Shape::capsule));
+}
+
+// The smoothing of a shape's edges gives half a pixel to one that has no
+// width: the line under a button without a label was a dot, and a bar at 0 %
+// began with a hair.
+TEST(DrawList, AShapeWithoutWidthOrHeightIsNotDrawn)
+{
+    DrawList list;
+    const auto count = [&list] { return list.instances().size(); };
+    list.rounded_rect({10, 10, 4, 4}, 0, Color::rgb(0xffffff));
+    ASSERT_EQ(count(), 1u);
+    const hui::gfx::Instance before = list.instances()[0];
+    for (const Rect &none : {Rect{0, 0, 0, 10}, Rect{0, 0, 10, 0}, Rect{0, 0, 0, 0},
+                             Rect{0, 0, -4, 10}, Rect{0, 0, 10, -4}})
+    {
+        list.rounded_rect(none, 2, Color{});
+        list.gradient_rect(none, 2, Color{}, Color{});
+        list.gradient_rect_h(none, 2, Color{}, Color{});
+        list.bordered_rect(none, 2, Color{}, 1, Color{});
+        list.chamfer_rect(none, 2, Color{}, 1, Color{});
+        list.rotated_rect(none, 2, 0.5f, Color{});
+        list.triangle(none, Color{}, 0, 0.5f);
+        EXPECT_EQ(count(), 1u) << none.w << " x " << none.h;
+    }
+    list.circle(5, 5, 0, Color{});
+    list.ring(5, 5, 0, 2, Color{});
+    list.star(5, 5, 0, Color{});
+    list.push_transform(0.0f, 0, 0, 0, 0); // shrunk to nothing
+    list.rounded_rect({0, 0, 10, 10}, 2, Color{});
+    list.pop_transform();
+    EXPECT_EQ(count(), 1u);
+    ASSERT_EQ(list.runs().size(), 1u);
+    EXPECT_EQ(list.runs()[0].count, 1u);
+    // What was drawn before them is as it was: not turned, nor blended aside.
+    EXPECT_EQ(list.instances()[0].extra[0], before.extra[0]);
+    EXPECT_EQ(list.instances()[0].extra[1], before.extra[1]);
+
+    // The thinnest there is counts, and the shadow of something edge on.
+    list.rounded_rect({0, 0, 0.25f, 10}, 2, Color{});
+    list.shadow({0, 0, 0, 10}, 2, 8, Color{});
+    EXPECT_EQ(count(), 3u);
 }
 
 TEST(DrawList, SplitsRunsOnTextureAndClipChanges)
@@ -119,17 +164,238 @@ TEST(DrawList, OpacityMultipliesAlpha)
     EXPECT_FLOAT_EQ(list.instances()[1].color_top[3], 0.8f);
 }
 
+// What is drawn in little light is darker and as solid as it was.
+TEST(DrawList, LightDimsColoursAndLeavesTheirAlpha)
+{
+    constexpr float kTriangle[] = {0, 0, 10, 0, 0, 10};
+    const Color paint{1.0f, 0.8f, 0.4f, 0.8f};
+    DrawList list;
+    list.push_light(0.5f);
+    list.push_light(0.5f);
+    list.bordered_rect({0, 0, 1, 1}, 0, paint, 1, Color{0.4f, 1, 1, 0.6f});
+    list.polygon(kTriangle, 3, paint);
+    list.pop_light();
+    list.pop_light();
+    list.push_light(7.0f); // no more than there is
+    list.rounded_rect({0, 0, 1, 1}, 0, paint);
+    const hui::gfx::Instance &dark = list.instances()[0];
+    EXPECT_FLOAT_EQ(dark.color_top[0], 0.25f);
+    EXPECT_FLOAT_EQ(dark.color_bottom[1], 0.2f);
+    EXPECT_FLOAT_EQ(dark.color_top[2], 0.1f);
+    EXPECT_FLOAT_EQ(dark.color_top[3], 0.8f);
+    EXPECT_FLOAT_EQ(dark.border_color[0], 0.1f);
+    EXPECT_FLOAT_EQ(dark.border_color[3], 0.6f);
+    ASSERT_EQ(list.mesh_vertices().size(), 3u);
+    EXPECT_FLOAT_EQ(list.mesh_vertices()[0].r, 0.25f);
+    EXPECT_FLOAT_EQ(list.mesh_vertices()[0].b, 0.1f);
+    EXPECT_FLOAT_EQ(list.mesh_vertices()[0].a, 0.8f);
+    EXPECT_FLOAT_EQ(list.instances()[1].color_top[1], 0.8f);
+}
+
+// A sheet that leans back: its far edge is the shorter one.
+constexpr Point kLeaning[4] = {{300, 100}, {700, 100}, {800, 400}, {200, 400}};
+
+TEST(Plane, PutsItsCornersWhereTheyAreWanted)
+{
+    const Rect flat{10, 20, 100, 50};
+    const Plane plane = Plane::of(flat, kLeaning);
+    ASSERT_TRUE(plane.seen);
+    const Point flats[4] = {{10, 20}, {110, 20}, {110, 70}, {10, 70}};
+    for (int i = 0; i < 4; ++i)
+    {
+        const Point at = plane.at(flats[i].x, flats[i].y);
+        EXPECT_NEAR(at.x, kLeaning[i].x, 0.01f);
+        EXPECT_NEAR(at.y, kLeaning[i].y, 0.01f);
+    }
+    // Its middle is where its diagonals meet, nearer the far edge: not the
+    // middle of the four points.
+    const Point middle = plane.at(60, 45);
+    EXPECT_NEAR(middle.x, 500.0f, 0.01f);
+    EXPECT_NEAR(middle.y, 220.0f, 0.01f);
+}
+
+TEST(Plane, IsAPlainRectangleWhereItsCornersAreOne)
+{
+    const Plane plane =
+        Plane::of({0, 0, 50, 100}, {{100, 200}, {200, 200}, {200, 400}, {100, 400}});
+    ASSERT_TRUE(plane.seen);
+    EXPECT_NEAR(plane.at(25, 25).x, 150.0f, 0.001f);
+    EXPECT_NEAR(plane.at(25, 25).y, 250.0f, 0.001f);
+    // Twice its size: a pixel is half a unit of it.
+    EXPECT_NEAR(plane.spread, 0.5f, 0.001f);
+}
+
+TEST(Plane, KnowsHowMuchOfItAPixelCovers)
+{
+    // Three times as wide and a third as tall: the most is up and down.
+    const Plane squeezed = Plane::of({0, 0, 90, 90}, {{0, 0}, {270, 0}, {270, 30}, {0, 30}});
+    EXPECT_NEAR(squeezed.spread, 3.0f, 0.01f);
+    // It covers more where the sheet is farther away.
+    const Plane leaning = Plane::of({0, 0, 400, 400}, kLeaning);
+    EXPECT_GT(leaning.spread, 400.0f / 300.0f);
+    // And never more than the sheet, however flat it lies.
+    const Plane flat = Plane::of({0, 0, 40, 40}, {{0, 0}, {900, 0}, {900, 0.01f}, {0, 0.01f}});
+    EXPECT_LE(flat.spread, 40.0f);
+}
+
+TEST(Plane, IsNotSeenEdgeOnOrFoldedOver)
+{
+    const Rect flat{0, 0, 10, 10};
+    EXPECT_FALSE(Plane::of(flat, {{0, 0}, {100, 0}, {100, 0}, {0, 0}}).seen);
+    EXPECT_FALSE(Plane::of(flat, {{0, 0}, {100, 100}, {100, 0}, {0, 100}}).seen); // crossed
+    EXPECT_FALSE(Plane::of(flat, {{0, 0}, {100, 0}, {20, 20}, {0, 100}}).seen);   // dented
+    EXPECT_FALSE(Plane::of({0, 0, 0, 10}, {{0, 0}, {9, 0}, {9, 9}, {0, 9}}).seen);
+    // From behind it is mirrored, and still there.
+    const Plane behind = Plane::of(flat, {{100, 0}, {0, 0}, {0, 100}, {100, 100}});
+    ASSERT_TRUE(behind.seen);
+    EXPECT_NEAR(behind.at(2, 5).x, 80.0f, 0.01f);
+}
+
+TEST(DrawList, WhatIsDrawnOnASheetIsLaidOutFlat)
+{
+    DrawList list;
+    list.push_transform(2.0f, 0.0f, 0.0f, 100.0f, 0.0f);
+    list.rounded_rect({0, 0, 10, 10}, 1, Color{});
+    list.push_plane({0, 0, 100, 100}, {{0, 0}, {50, 0}, {50, 50}, {0, 50}});
+    list.rounded_rect({5, 6, 7, 8}, 1, Color{});
+    list.circle(50, 50, 5, Color{});
+    list.pop_plane();
+    list.rounded_rect({0, 0, 10, 10}, 1, Color{});
+    // Before, on the sheet, and after: three runs.
+    ASSERT_EQ(list.runs().size(), 3u);
+    EXPECT_EQ(list.runs()[0].plane, 0u);
+    EXPECT_EQ(list.runs()[1].plane, 1u);
+    EXPECT_EQ(list.runs()[1].count, 2u);
+    EXPECT_EQ(list.runs()[2].plane, 0u);
+    // Its own places on the sheet, whatever the transform outside it...
+    EXPECT_FLOAT_EQ(list.instances()[1].rect[0], 5.0f);
+    EXPECT_FLOAT_EQ(list.instances()[1].rect[2], 7.0f);
+    EXPECT_FLOAT_EQ(list.instances()[1].params[0], 1.0f);
+    // ...which moves the sheet, and is back after it.
+    ASSERT_EQ(list.planes().size(), 1u);
+    EXPECT_NEAR(list.planes()[0].at(100, 100).x, 200.0f, 0.01f);
+    EXPECT_NEAR(list.planes()[0].at(100, 100).y, 100.0f, 0.01f);
+    EXPECT_FLOAT_EQ(list.instances()[3].rect[0], 100.0f);
+    EXPECT_FLOAT_EQ(list.instances()[3].rect[2], 20.0f);
+}
+
+TEST(DrawList, AClipOnASheetIsTheSheetsOwn)
+{
+    DrawList list;
+    list.push_clip({0, 0, 300, 300});
+    list.push_plane({0, 0, 100, 100}, kLeaning);
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    list.push_clip({20, 30, 40, 50});
+    list.push_clip({10, 40, 30, 10});
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    list.pop_clip();
+    list.pop_clip();
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    list.pop_plane();
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    ASSERT_EQ(list.runs().size(), 4u);
+    // The clip from outside stays a rectangle of the screen on every run.
+    for (const hui::gfx::Run &run : list.runs())
+    {
+        EXPECT_TRUE(run.clipped);
+        EXPECT_FLOAT_EQ(run.clip.w, 300.0f);
+    }
+    EXPECT_FALSE(list.runs()[0].cut);
+    ASSERT_TRUE(list.runs()[1].cut);
+    EXPECT_FLOAT_EQ(list.runs()[1].inside.x, 20.0f);
+    EXPECT_FLOAT_EQ(list.runs()[1].inside.y, 40.0f);
+    EXPECT_FLOAT_EQ(list.runs()[1].inside.w, 20.0f);
+    EXPECT_FLOAT_EQ(list.runs()[1].inside.h, 10.0f);
+    EXPECT_FALSE(list.runs()[2].cut);
+    EXPECT_EQ(list.runs()[3].plane, 0u);
+}
+
+TEST(DrawList, ASheetLeavesNothingBehind)
+{
+    DrawList list;
+    list.push_transform(3.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    list.push_clip({0, 0, 10, 10});
+    list.push_plane({0, 0, 100, 100}, kLeaning);
+    // Popped more often than pushed: what was there before stays.
+    list.pop_clip();
+    list.pop_transform();
+    // Pushed and never popped: gone with the sheet.
+    list.push_clip({0, 0, 1, 1});
+    list.push_transform(5.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    EXPECT_FLOAT_EQ(list.instances().back().rect[2], 5.0f);
+    list.pop_plane();
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    EXPECT_FLOAT_EQ(list.instances().back().rect[2], 3.0f);
+    EXPECT_FALSE(list.runs().back().cut);
+    EXPECT_FLOAT_EQ(list.runs().back().clip.w, 30.0f);
+    list.pop_clip();
+    list.pop_transform();
+    list.pop_plane(); // none: nothing to put back
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    EXPECT_FLOAT_EQ(list.instances().back().rect[2], 1.0f);
+    EXPECT_FALSE(list.runs().back().clipped);
+}
+
+TEST(DrawList, ASheetOnASheetLiesOnIt)
+{
+    DrawList list;
+    list.push_plane({0, 0, 100, 100}, kLeaning);
+    list.push_plane({0, 0, 1, 1}, {{0, 0}, {50, 0}, {50, 50}, {0, 50}});
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    list.pop_plane();
+    list.rounded_rect({0, 0, 1, 1}, 0, Color{});
+    ASSERT_EQ(list.planes().size(), 2u);
+    ASSERT_EQ(list.runs().size(), 2u);
+    EXPECT_EQ(list.runs()[0].plane, 2u);
+    EXPECT_EQ(list.runs()[1].plane, 1u);
+    // Its far corner is the middle of the sheet under it.
+    const Point corner = list.planes()[1].at(1, 1);
+    const Point middle = list.planes()[0].at(50, 50);
+    EXPECT_NEAR(corner.x, middle.x, 0.01f);
+    EXPECT_NEAR(corner.y, middle.y, 0.01f);
+}
+
+TEST(DrawList, APolygonOnASheetIsPutInItsPlace)
+{
+    DrawList list;
+    list.push_plane({0, 0, 100, 100}, kLeaning);
+    const float corners[] = {0, 0, 100, 0, 100, 100, 0, 100};
+    list.polygon(corners, 4, Color::rgb(0xffffff));
+    list.pop_plane();
+    ASSERT_EQ(list.mesh_vertices().size(), 6u);
+    float left = 1e9f;
+    float right = -1e9f;
+    for (const hui::gfx::MeshVertex &vertex : list.mesh_vertices())
+    {
+        left = std::min(left, vertex.x);
+        right = std::max(right, vertex.x);
+        EXPECT_TRUE(std::abs(vertex.y - 100.0f) < 0.01f || std::abs(vertex.y - 400.0f) < 0.01f);
+    }
+    EXPECT_NEAR(left, 200.0f, 0.01f);
+    EXPECT_NEAR(right, 800.0f, 0.01f);
+}
+
 TEST(DrawList, ClearResetsEverything)
 {
     DrawList list;
     list.push_transform(2.0f, 0, 0, 0, 0);
     list.push_clip({0, 0, 1, 1});
+    list.push_opacity(0.5f);
+    list.push_light(0.5f);
+    list.push_plane({0, 0, 10, 10}, kLeaning);
+    list.push_clip({0, 0, 1, 1});
     list.rounded_rect({0, 0, 1, 1}, 0, Color{});
     list.clear();
-    list.rounded_rect({1, 1, 1, 1}, 0, Color{});
+    list.rounded_rect({1, 1, 1, 1}, 0, Color{1, 1, 1, 1});
     EXPECT_EQ(list.instances().size(), 1u);
+    EXPECT_TRUE(list.planes().empty());
     EXPECT_FALSE(list.runs()[0].clipped);
+    EXPECT_FALSE(list.runs()[0].cut);
+    EXPECT_EQ(list.runs()[0].plane, 0u);
     EXPECT_FLOAT_EQ(list.instances()[0].rect[0], 1.0f);
+    EXPECT_FLOAT_EQ(list.instances()[0].color_top[0], 1.0f);
+    EXPECT_FLOAT_EQ(list.instances()[0].color_top[3], 1.0f);
 }
 
 // A list that was asked to keeps the text it is given, as it was drawn and
@@ -187,8 +453,30 @@ TEST(DrawList, KeepsWhereItsTextWasPut)
     EXPECT_FLOAT_EQ(list.kept_text_at()[2].x, 90.0f);
     EXPECT_FLOAT_EQ(list.kept_text_at()[2].y, 325.0f);
 
+    // On a sheet: where that puts it on the screen.
+    list.push_plane({0, 0, 100, 100}, kLeaning);
+    list.text(font, 1, "", 50.0f, 50.0f, 20.0f, Color{});
+    list.pop_plane();
+    ASSERT_EQ(list.kept_text_at().size(), 4u);
+    EXPECT_NEAR(list.kept_text_at()[3].x, 500.0f, 0.01f);
+    EXPECT_NEAR(list.kept_text_at()[3].y, 220.0f, 0.01f);
+
+    // And which shapes it was drawn as: a glyph for each letter, between
+    // whatever else is drawn.
+    list.rounded_rect({0.0f, 0.0f, 10.0f, 10.0f}, 0.0f, Color{});
+    list.text(font, 1, "Two words", 40.0f, 200.0f, 20.0f, Color::rgb(0xff0000));
+    ASSERT_EQ(list.kept_text_glyphs().size(), 5u);
+    EXPECT_EQ(list.kept_text_glyphs()[0].first, 11u); // after "nobody asked"
+    EXPECT_EQ(list.kept_text_glyphs()[0].count, 6u);
+    EXPECT_EQ(list.kept_text_glyphs()[1].first, 17u);
+    EXPECT_EQ(list.kept_text_glyphs()[4].first, 31u); // 6, 7 and the square on
+    EXPECT_EQ(list.kept_text_glyphs()[4].count, 8u);  // no shape for the space
+    EXPECT_FLOAT_EQ(list.instances()[31].color_top[0], 1.0f);
+    EXPECT_FLOAT_EQ(list.instances()[31].color_top[1], 0.0f);
+
     list.clear();
     EXPECT_TRUE(list.kept_text_at().empty());
+    EXPECT_TRUE(list.kept_text_glyphs().empty());
     list.text(font, 1, "the next frame", 12.0f, 34.0f, 20.0f, Color{});
     ASSERT_EQ(list.kept_text_at().size(), 1u);
     EXPECT_FLOAT_EQ(list.kept_text_at()[0].x, 12.0f);

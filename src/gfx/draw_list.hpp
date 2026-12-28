@@ -6,6 +6,7 @@
 
 #include "gfx/font.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -99,6 +100,24 @@ struct Point
     float y = 0.0f;
 };
 
+// How a flat sheet lies on the screen: the projective map that puts a
+// rectangle's corners on four points (DrawList::push_plane).
+struct Plane
+{
+    // The rows of the map: (x, y, 1) on the sheet goes to (X w, Y w, w).
+    float map[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    // The most of the sheet that one virtual pixel covers at its corners.
+    float spread = 1.0f;
+    // False for a sheet seen edge on, or whose corners make no convex shape:
+    // nothing on it is drawn.
+    bool seen = false;
+
+    // Puts flat's corners, clockwise from its top left, on these points.
+    static Plane of(const Rect &flat, const Point (&corners)[4]);
+    // Where a point of the sheet is on the screen.
+    Point at(float x, float y) const;
+};
+
 // One instanced quad; field order matches the vertex attributes.
 struct Instance
 {
@@ -118,7 +137,8 @@ struct MeshVertex
     float r, g, b, a;
 };
 
-// Consecutive instances (or mesh vertices) sharing a texture and clip rectangle.
+// Consecutive instances (or mesh vertices) sharing a texture, a clip rectangle
+// and a plane.
 struct Run
 {
     std::uint32_t first = 0;
@@ -127,6 +147,12 @@ struct Run
     bool clipped = false;
     bool mesh = false; // first/count index mesh_vertices() instead of instances()
     Rect clip;         // virtual pixels
+    // The plane its instances lie on, by its place in planes() counted from
+    // 1 (0: none, they are where they say on the screen), and the clip
+    // rectangle pushed on it, in the plane's own coordinates.
+    std::uint32_t plane = 0;
+    bool cut = false;
+    Rect inside;
 };
 
 // Records a frame of 2D drawing in the virtual coordinate space. Transforms
@@ -207,6 +233,22 @@ class DrawList
     void pop_transform();
     void push_opacity(float opacity); // multiplies every colour's alpha
     void pop_opacity();
+    // Dims every colour, to black at 0, and leaves its alpha: a group drawn so
+    // is as solid as in full light, where a fade shows each of its layers
+    // through the one above.
+    void push_light(float light);
+    void pop_light();
+    // What is drawn until pop_plane() lies on a flat sheet seen in
+    // perspective: it is laid out inside `flat` as on a page (the transform
+    // starts anew), and flat's corners go to these points, clockwise from
+    // its top left. Every edge is smoothed as the sheet is seen, so a disc
+    // that leans back keeps its fine print, where a picture of it would blur.
+    // A clip pushed inside is a rectangle of the sheet and cuts along it; one
+    // pushed before stays a rectangle of the screen. Not for glass, whose
+    // picture is the screen's; and a polygon is put in its place and not cut
+    // by a clip of the sheet.
+    void push_plane(const Rect &flat, const Point (&corners)[4]);
+    void pop_plane();
 
     const std::vector<Instance> &instances() const
     {
@@ -219,6 +261,11 @@ class DrawList
     const std::vector<MeshVertex> &mesh_vertices() const
     {
         return mesh_;
+    }
+    // The sheets pushed since the last clear() (Run::plane).
+    const std::vector<Plane> &planes() const
+    {
+        return planes_;
     }
     bool empty() const
     {
@@ -239,12 +286,25 @@ class DrawList
         return kept_text_;
     }
     // Where each of those was put, in the same order: the x it was aligned
-    // to and its baseline, as drawn (the transform of the moment applied).
+    // to and its baseline, as drawn (the transform of the moment applied, and
+    // the plane it lies on).
     // The texts of one row of a menu or a form lie on one line, which tells
     // a row's label from what is written beside it.
     const std::vector<Point> &kept_text_at() const
     {
         return kept_text_at_;
+    }
+    // The shapes each of those is made of, one for a glyph: `count` of them
+    // from instances()[first] on. Where its ink is (on a plane: where on it)
+    // and in which colour, and, before them, what lies under it.
+    struct Glyphs
+    {
+        std::uint32_t first = 0;
+        std::uint32_t count = 0;
+    };
+    const std::vector<Glyphs> &kept_text_glyphs() const
+    {
+        return kept_text_glyphs_;
     }
 
   private:
@@ -254,9 +314,22 @@ class DrawList
         float dx = 0.0f;
         float dy = 0.0f;
     };
+    // What a sheet took the place of: put back when it is popped, however
+    // many clips and transforms were left on it.
+    struct Under
+    {
+        Run place;
+        Transform transform;
+        std::size_t clips = 0;
+        std::size_t transforms = 0;
+    };
 
     Instance &append(std::uint32_t texture);
+    void start_run(std::uint32_t first, std::uint32_t texture, bool mesh);
+    void clip_changed();
     Rect apply(const Rect &r) const;
+    // Where a point is on the screen: the transform, then the plane.
+    Point on_screen(float x, float y) const;
     float apply_x(float x) const
     {
         return x * transform_.scale + transform_.dx;
@@ -269,17 +342,23 @@ class DrawList
 
     std::vector<Instance> instances_;
     std::vector<Run> runs_;
+    std::vector<Plane> planes_;
+    std::vector<Under> under_;
+    Run place_; // the clip, the plane and the cut a run started now has
     std::vector<Rect> clips_;
     std::vector<Transform> transforms_;
     std::vector<float> opacities_;
+    std::vector<float> lights_;
     Transform transform_;
     float opacity_ = 1.0f;
+    float light_ = 1.0f;
     std::vector<GlyphQuad> glyph_scratch_;
     std::vector<MeshVertex> mesh_;
     std::vector<std::uint32_t> index_scratch_;
     bool keep_text_ = false;
     std::vector<std::string> kept_text_;
     std::vector<Point> kept_text_at_;
+    std::vector<Glyphs> kept_text_glyphs_;
 };
 
 // The whole texture, for images uploaded top row first.

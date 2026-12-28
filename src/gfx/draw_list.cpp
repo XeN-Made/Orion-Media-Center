@@ -24,12 +24,22 @@ Rect intersect(const Rect &a, const Rect &b)
     return {x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0)};
 }
 
-bool same_clip(const Run &run, bool clipped, const Rect &clip)
+bool same(const Rect &a, const Rect &b)
 {
-    if (run.clipped != clipped)
-        return false;
-    return !clipped || (run.clip.x == clip.x && run.clip.y == clip.y && run.clip.w == clip.w &&
-                        run.clip.h == clip.h);
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+// Whether what is drawn in one place can join a run of the other: the same
+// clip, plane and cut.
+bool same_place(const Run &a, const Run &b)
+{
+    return a.clipped == b.clipped && a.plane == b.plane && a.cut == b.cut &&
+           (!a.clipped || same(a.clip, b.clip)) && (!a.cut || same(a.inside, b.inside));
+}
+
+float cross(const Point &a, const Point &b, const Point &c)
+{
+    return (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
 }
 
 void set4(float *out, float a, float b, float c, float d)
@@ -42,35 +52,115 @@ void set4(float *out, float a, float b, float c, float d)
 
 } // namespace
 
+// Heckbert's map from the unit square to four points, after the one from the
+// sheet to the unit square.
+Plane Plane::of(const Rect &flat, const Point (&corners)[4])
+{
+    Plane plane;
+    const auto &p = corners;
+    // Convex, whichever way round (a sheet seen from behind is mirrored), and
+    // some part of a pixel at least.
+    const float turns[4] = {cross(p[0], p[1], p[2]), cross(p[1], p[2], p[3]),
+                            cross(p[2], p[3], p[0]), cross(p[3], p[0], p[1])};
+    const float side = turns[0] < 0.0f ? -1.0f : 1.0f;
+    for (const float turn : turns)
+    {
+        if (turn * side < 0.25f)
+            return plane;
+    }
+    if (flat.w <= 0.0f || flat.h <= 0.0f)
+        return plane;
+    const float dx1 = p[1].x - p[2].x;
+    const float dy1 = p[1].y - p[2].y;
+    const float dx2 = p[3].x - p[2].x;
+    const float dy2 = p[3].y - p[2].y;
+    const float sx = p[0].x - p[1].x + p[2].x - p[3].x;
+    const float sy = p[0].y - p[1].y + p[2].y - p[3].y;
+    const float den = dx1 * dy2 - dx2 * dy1; // the turn at its bottom right corner
+    const float g = (sx * dy2 - dx2 * sy) / den;
+    const float h = (dx1 * sy - sx * dy1) / den;
+    const float unit[3][3] = {
+        {p[1].x - p[0].x + g * p[1].x, p[3].x - p[0].x + h * p[3].x, p[0].x},
+        {p[1].y - p[0].y + g * p[1].y, p[3].y - p[0].y + h * p[3].y, p[0].y},
+        {g, h, 1.0f},
+    };
+    for (int row = 0; row < 3; ++row)
+    {
+        plane.map[row][0] = unit[row][0] / flat.w;
+        plane.map[row][1] = unit[row][1] / flat.h;
+        plane.map[row][2] =
+            unit[row][2] - unit[row][0] * flat.x / flat.w - unit[row][1] * flat.y / flat.h;
+    }
+    // How much of the sheet a pixel covers where it covers the most: one over
+    // the smaller stretch of the map there.
+    plane.spread = 0.0f;
+    const auto &m = plane.map;
+    for (const Point corner :
+         {Point{flat.x, flat.y}, Point{flat.x + flat.w, flat.y},
+          Point{flat.x + flat.w, flat.y + flat.h}, Point{flat.x, flat.y + flat.h}})
+    {
+        const float w = m[2][0] * corner.x + m[2][1] * corner.y + m[2][2];
+        if (w <= 0.0f)
+            return plane;
+        const Point at = plane.at(corner.x, corner.y);
+        const float xx = (m[0][0] - at.x * m[2][0]) / w;
+        const float xy = (m[0][1] - at.x * m[2][1]) / w;
+        const float yx = (m[1][0] - at.y * m[2][0]) / w;
+        const float yy = (m[1][1] - at.y * m[2][1]) / w;
+        const float area = std::max(std::fabs(xx * yy - xy * yx), 1e-6f);
+        const float all = xx * xx + xy * xy + yx * yx + yy * yy;
+        const float larger =
+            std::sqrt(0.5f * (all + std::sqrt(std::max(all * all - 4.0f * area * area, 0.0f))));
+        plane.spread = std::max(plane.spread, larger / area);
+    }
+    // A sheet almost edge on: no pixel needs more than the whole of it.
+    plane.spread = std::min(plane.spread, std::max(flat.w, flat.h));
+    plane.seen = true;
+    return plane;
+}
+
+Point Plane::at(float x, float y) const
+{
+    const float w = map[2][0] * x + map[2][1] * y + map[2][2];
+    return {(map[0][0] * x + map[0][1] * y + map[0][2]) / w,
+            (map[1][0] * x + map[1][1] * y + map[1][2]) / w};
+}
+
 void DrawList::clear()
 {
     instances_.clear();
     mesh_.clear();
     runs_.clear();
+    planes_.clear();
+    under_.clear();
+    place_ = Run{};
     clips_.clear();
     transforms_.clear();
     opacities_.clear();
+    lights_.clear();
     transform_ = Transform{};
     opacity_ = 1.0f;
+    light_ = 1.0f;
     kept_text_.clear();
     kept_text_at_.clear();
+    kept_text_glyphs_.clear();
+}
+
+void DrawList::start_run(std::uint32_t first, std::uint32_t texture, bool mesh)
+{
+    runs_.push_back(place_);
+    Run &run = runs_.back();
+    run.first = first;
+    run.texture = texture;
+    run.mesh = mesh;
 }
 
 Instance &DrawList::append(std::uint32_t texture)
 {
-    const bool clipped = !clips_.empty();
-    const Rect clip = clipped ? clips_.back() : Rect{};
     if (runs_.empty() || runs_.back().mesh ||
         (runs_.back().texture != texture && texture != 0 && runs_.back().texture != 0) ||
-        !same_clip(runs_.back(), clipped, clip))
-    {
-        Run run;
-        run.first = static_cast<std::uint32_t>(instances_.size());
-        run.texture = texture;
-        run.clipped = clipped;
-        run.clip = clip;
-        runs_.push_back(run);
-    }
+        !same_place(runs_.back(), place_))
+        start_run(static_cast<std::uint32_t>(instances_.size()), texture, false);
     Run &run = runs_.back();
     if (texture != 0)
         run.texture = texture; // untextured instances can share a textured run
@@ -85,21 +175,21 @@ void DrawList::polygon(const float *xy, int count, Color fill)
     triangulate(xy, count, index_scratch_);
     if (index_scratch_.empty())
         return;
-    const bool clipped = !clips_.empty();
-    const Rect clip = clipped ? clips_.back() : Rect{};
-    if (runs_.empty() || !runs_.back().mesh || !same_clip(runs_.back(), clipped, clip))
-    {
-        Run run;
-        run.first = static_cast<std::uint32_t>(mesh_.size());
-        run.mesh = true;
-        run.clipped = clipped;
-        run.clip = clip;
-        runs_.push_back(run);
-    }
+    if (runs_.empty() || !runs_.back().mesh || !same_place(runs_.back(), place_))
+        start_run(static_cast<std::uint32_t>(mesh_.size()), 0, true);
     for (std::uint32_t index : index_scratch_)
-        mesh_.push_back({apply_x(xy[2 * index]), apply_y(xy[2 * index + 1]), fill.r, fill.g, fill.b,
-                         fill.a * opacity_});
+    {
+        const Point at = on_screen(xy[2 * index], xy[2 * index + 1]);
+        mesh_.push_back(
+            {at.x, at.y, fill.r * light_, fill.g * light_, fill.b * light_, fill.a * opacity_});
+    }
     runs_.back().count += static_cast<std::uint32_t>(index_scratch_.size());
+}
+
+Point DrawList::on_screen(float x, float y) const
+{
+    const Point at{apply_x(x), apply_y(y)};
+    return place_.plane != 0 ? planes_[place_.plane - 1].at(at.x, at.y) : at;
 }
 
 Rect DrawList::apply(const Rect &r) const
@@ -109,7 +199,16 @@ Rect DrawList::apply(const Rect &r) const
 
 void DrawList::set_color(float *out, Color c) const
 {
-    set4(out, c.r, c.g, c.b, c.a * opacity_);
+    set4(out, c.r * light_, c.g * light_, c.b * light_, c.a * opacity_);
+}
+
+// A shape with no width or no height is not drawn. The smoothing of its edges
+// would give it half a pixel all the same: a bar at 0 % began with a hair, and
+// a line under no words was a dot. (A shadow is soft however thin what throws
+// it is, and has one.)
+static bool nothing(const Rect &r)
+{
+    return r.w <= 0.0f || r.h <= 0.0f;
 }
 
 void DrawList::rounded_rect(const Rect &r, float radius, Color fill)
@@ -119,8 +218,10 @@ void DrawList::rounded_rect(const Rect &r, float radius, Color fill)
 
 void DrawList::gradient_rect(const Rect &r, float radius, Color top, Color bottom)
 {
-    Instance &i = append(0);
     const Rect t = apply(r);
+    if (nothing(t))
+        return;
+    Instance &i = append(0);
     set4(i.rect, t.x, t.y, t.w, t.h);
     set_color(i.color_top, top);
     set_color(i.color_bottom, bottom);
@@ -129,14 +230,18 @@ void DrawList::gradient_rect(const Rect &r, float radius, Color top, Color botto
 
 void DrawList::gradient_rect_h(const Rect &r, float radius, Color left, Color right)
 {
+    if (nothing(apply(r)))
+        return;
     gradient_rect(r, radius, left, right);
     instances_.back().extra[1] = 1.0f; // the shader blends along x instead of y
 }
 
 void DrawList::chamfer_rect(const Rect &r, float cut, Color fill, float border, Color border_color)
 {
-    Instance &i = append(0);
     const Rect t = apply(r);
+    if (nothing(t))
+        return;
+    Instance &i = append(0);
     set4(i.rect, t.x, t.y, t.w, t.h);
     set_color(i.color_top, fill);
     set_color(i.color_bottom, fill);
@@ -147,6 +252,8 @@ void DrawList::chamfer_rect(const Rect &r, float cut, Color fill, float border, 
 
 void DrawList::rotated_rect(const Rect &r, float radius, float angle, Color fill)
 {
+    if (nothing(apply(r)))
+        return;
     gradient_rect(r, radius, fill, fill);
     instances_.back().extra[0] = angle;
 }
@@ -187,8 +294,10 @@ void DrawList::glass(std::uint32_t texture, const Rect &r, float radius, Color t
 void DrawList::bordered_rect(const Rect &r, float radius, Color fill, float border,
                              Color border_color)
 {
-    Instance &i = append(0);
     const Rect t = apply(r);
+    if (nothing(t))
+        return;
+    Instance &i = append(0);
     set4(i.rect, t.x, t.y, t.w, t.h);
     set_color(i.color_top, fill);
     set_color(i.color_bottom, fill);
@@ -235,8 +344,10 @@ void DrawList::line(float x1, float y1, float x2, float y2, float thickness, Col
 
 void DrawList::triangle(const Rect &r, Color fill, float outline, float angle)
 {
-    Instance &i = append(0);
     const Rect t = apply(r);
+    if (nothing(t))
+        return;
+    Instance &i = append(0);
     set4(i.rect, t.x, t.y, t.w, t.h);
     set_color(i.color_top, fill);
     set_color(i.color_bottom, fill);
@@ -253,8 +364,10 @@ void DrawList::image_gradient(std::uint32_t texture, const Rect &r, const Rect &
 
 void DrawList::star(float cx, float cy, float radius, Color fill, float outline)
 {
-    Instance &i = append(0);
     const Rect t = apply({cx - radius, cy - radius, radius * 2.0f, radius * 2.0f});
+    if (nothing(t))
+        return;
+    Instance &i = append(0);
     set4(i.rect, t.x, t.y, t.w, t.h);
     set_color(i.color_top, fill);
     set_color(i.color_bottom, fill);
@@ -292,13 +405,15 @@ void DrawList::quad(std::uint32_t texture, const Point (&corners)[4], const Rect
 float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_view text, float x,
                      float baseline, float size, Color color, Align align, float tracking)
 {
+    glyph_scratch_.clear();
+    const float width = font.layout(text, x, baseline, size, align, glyph_scratch_, tracking);
     if (keep_text_)
     {
         kept_text_.emplace_back(text);
-        kept_text_at_.push_back({apply_x(x), apply_y(baseline)});
+        kept_text_at_.push_back(on_screen(x, baseline));
+        kept_text_glyphs_.push_back({static_cast<std::uint32_t>(instances_.size()),
+                                     static_cast<std::uint32_t>(glyph_scratch_.size())});
     }
-    glyph_scratch_.clear();
-    const float width = font.layout(text, x, baseline, size, align, glyph_scratch_, tracking);
     // A font handle names a slot the shader samples by itself: such glyphs
     // join the current run. Any other texture is bound per run, as images are.
     // A glyph from a fallback face brings that face's atlas and spread.
@@ -321,13 +436,59 @@ float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_v
 void DrawList::push_clip(const Rect &r)
 {
     const Rect transformed = apply(r);
-    clips_.push_back(clips_.empty() ? transformed : intersect(clips_.back(), transformed));
+    const std::size_t outside = under_.empty() ? 0 : under_.back().clips;
+    clips_.push_back(clips_.size() <= outside ? transformed
+                                              : intersect(clips_.back(), transformed));
+    clip_changed();
 }
 
 void DrawList::pop_clip()
 {
-    if (!clips_.empty())
-        clips_.pop_back();
+    // On a plane only the clips pushed there.
+    if (clips_.size() <= (under_.empty() ? 0 : under_.back().clips))
+        return;
+    clips_.pop_back();
+    clip_changed();
+}
+
+void DrawList::clip_changed()
+{
+    const std::size_t outside = under_.empty() ? 0 : under_.back().clips;
+    const bool any = clips_.size() > outside;
+    const Rect clip = any ? clips_.back() : Rect{};
+    if (place_.plane != 0)
+    {
+        place_.cut = any;
+        place_.inside = clip;
+        return;
+    }
+    place_.clipped = any;
+    place_.clip = clip;
+}
+
+void DrawList::push_plane(const Rect &flat, const Point (&corners)[4])
+{
+    const Point put[4] = {
+        on_screen(corners[0].x, corners[0].y), on_screen(corners[1].x, corners[1].y),
+        on_screen(corners[2].x, corners[2].y), on_screen(corners[3].x, corners[3].y)};
+    under_.push_back({place_, transform_, clips_.size(), transforms_.size()});
+    planes_.push_back(Plane::of(flat, put));
+    place_.plane = static_cast<std::uint32_t>(planes_.size());
+    place_.cut = false;
+    place_.inside = Rect{};
+    transform_ = Transform{};
+}
+
+void DrawList::pop_plane()
+{
+    if (under_.empty())
+        return;
+    const Under &under = under_.back();
+    place_ = under.place;
+    transform_ = under.transform;
+    clips_.resize(under.clips);
+    transforms_.resize(under.transforms);
+    under_.pop_back();
 }
 
 void DrawList::push_transform(float scale, float origin_x, float origin_y, float dx, float dy)
@@ -345,7 +506,8 @@ void DrawList::push_transform(float scale, float origin_x, float origin_y, float
 
 void DrawList::pop_transform()
 {
-    if (!transforms_.empty())
+    // On a plane only the transforms pushed there.
+    if (transforms_.size() > (under_.empty() ? 0 : under_.back().transforms))
     {
         transform_ = transforms_.back();
         transforms_.pop_back();
@@ -364,6 +526,21 @@ void DrawList::pop_opacity()
     {
         opacity_ = opacities_.back();
         opacities_.pop_back();
+    }
+}
+
+void DrawList::push_light(float light)
+{
+    lights_.push_back(light_);
+    light_ *= std::clamp(light, 0.0f, 1.0f);
+}
+
+void DrawList::pop_light()
+{
+    if (!lights_.empty())
+    {
+        light_ = lights_.back();
+        lights_.pop_back();
     }
 }
 
