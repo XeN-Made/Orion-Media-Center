@@ -115,7 +115,7 @@ class UpdateCheck
 // relative to the title folder) and version.txt. The launch helper copies
 // those files over the installed ones once ORION has closed, keeps the old
 // ones in <update_dir>/previous, and opens ORION again (payload/launcher,
-// "@update"); how it went is in <update_dir>/result.txt.
+// "@update"); how it went is in update-result.txt in ORION's own folder.
 
 // The hash `sums` (a SHA256SUMS file) gives for `file_name`, lowercase; empty
 // when it names no such file.

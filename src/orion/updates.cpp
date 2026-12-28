@@ -90,7 +90,7 @@ bool parse_release(std::string_view text, Release *out)
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".zip") == 0 && release.zip.empty())
         {
             release.zip = asset["browser_download_url"].string_or("");
-            release.zip_size = static_cast<std::size_t>(asset["size"].number_or(0.0));
+            release.zip_size = static_cast<std::size_t>(asset["size"].count_or(0));
         }
         else if (name == "SHA256SUMS")
             release.sums = asset["browser_download_url"].string_or("");

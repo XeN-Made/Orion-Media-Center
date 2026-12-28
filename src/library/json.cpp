@@ -4,6 +4,8 @@
 
 #include "library/json.hpp"
 
+#include "core/letters.hpp"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -20,32 +22,6 @@ const Value &null_value()
 {
     static const Value kNull;
     return kNull;
-}
-
-void append_utf8(std::string &out, std::uint32_t code)
-{
-    if (code < 0x80)
-    {
-        out += static_cast<char>(code);
-    }
-    else if (code < 0x800)
-    {
-        out += static_cast<char>(0xc0 | (code >> 6));
-        out += static_cast<char>(0x80 | (code & 0x3f));
-    }
-    else if (code < 0x10000)
-    {
-        out += static_cast<char>(0xe0 | (code >> 12));
-        out += static_cast<char>(0x80 | ((code >> 6) & 0x3f));
-        out += static_cast<char>(0x80 | (code & 0x3f));
-    }
-    else
-    {
-        out += static_cast<char>(0xf0 | (code >> 18));
-        out += static_cast<char>(0x80 | ((code >> 12) & 0x3f));
-        out += static_cast<char>(0x80 | ((code >> 6) & 0x3f));
-        out += static_cast<char>(0x80 | (code & 0x3f));
-    }
 }
 
 } // namespace
@@ -87,6 +63,14 @@ std::string Value::string_or(std::string_view fallback) const
 double Value::number_or(double fallback) const
 {
     return type_ == Type::number ? number_ : fallback;
+}
+
+long long Value::count_or(long long fallback) const
+{
+    constexpr double kMost = 9007199254740992.0; // 2 to the 53rd
+    return type_ == Type::number && number_ >= 0.0 && number_ <= kMost
+               ? static_cast<long long>(number_)
+               : fallback;
 }
 
 bool Value::bool_or(bool fallback) const
@@ -336,7 +320,7 @@ class Parser
                 {
                     return fail("lone surrogate");
                 }
-                append_utf8(*out, code);
+                append_codepoint(out, code);
                 break;
             }
             default:

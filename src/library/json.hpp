@@ -60,6 +60,10 @@ class Value
 
     std::string string_or(std::string_view fallback) const;
     double number_or(double fallback) const;
+    // An ID, a size, a count: a number as a whole one, from 0 to as far as a
+    // double tells whole numbers apart. Any other is the fallback: made an
+    // integer as it stands, one too large is undefined behaviour.
+    long long count_or(long long fallback) const;
     bool bool_or(bool fallback) const;
 
     const std::vector<std::pair<std::string, Value>> &members() const

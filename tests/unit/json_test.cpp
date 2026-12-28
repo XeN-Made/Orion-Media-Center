@@ -36,6 +36,20 @@ TEST(Json, MissingKeysChainToNull)
     EXPECT_EQ(root["a"].string_or("not a string"), "not a string");
 }
 
+// What a server says of an ID or a size may be any number.
+TEST(Json, CountsAreWholeNumbersOrTheFallback)
+{
+    json::Value root;
+    ASSERT_TRUE(json::parse(R"([7, 2.9, 0, 5e9, 9007199254740992, 9007199254740994, 2e24, 1e999,
+                                -1, -0.5, "7", null, true])",
+                            &root));
+    const std::vector<long long> wanted = {7,  2,  0,  5000000000, 9007199254740992, -3, -3, -3, -3,
+                                           -3, -3, -3, -3};
+    ASSERT_EQ(root.size(), wanted.size());
+    for (std::size_t i = 0; i < wanted.size(); ++i)
+        EXPECT_EQ(root[i].count_or(-3), wanted[i]) << i;
+}
+
 TEST(Json, DecodesEscapesAndSurrogatePairs)
 {
     json::Value root;
