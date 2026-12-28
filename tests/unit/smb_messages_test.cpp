@@ -747,6 +747,35 @@ TEST_F(SmbMessages, WritesRenamesAndDeletes)
     EXPECT_FALSE(there("/Saves"));
 }
 
+// To Windows capitals do not tell names apart; on the console's own storage
+// they do. A rename finds its folder however that was typed, and what has the
+// new name already in other capitals is in its way.
+TEST_F(SmbMessages, RenamesWhateverTheCapitals)
+{
+    Server server(share_, 0, true);
+    Client client(server.port());
+    ASSERT_TRUE(ready(client));
+    const Bytes file = handle_of(client.create("GAMES\\BETA.bin", kOpenExisting, kAFile, kToWrite));
+    ASSERT_EQ(file.size(), 16u);
+    EXPECT_EQ(client.set(file, kRename, rename_to("GAMES\\Gamma.bin", false)).status, kOk);
+    EXPECT_FALSE(there("/Games/beta.bin"));
+    EXPECT_TRUE(there("/Games/Gamma.bin"));
+    // Nothing but its own capitals.
+    EXPECT_EQ(client.set(file, kRename, rename_to("games\\GAMMA.bin", false)).status, kOk);
+    EXPECT_FALSE(there("/Games/Gamma.bin"));
+    EXPECT_TRUE(there("/Games/GAMMA.bin"));
+    EXPECT_EQ(client.set(file, kRename, rename_to("Games\\ALPHA.TXT", false)).status,
+              kNameCollision);
+    EXPECT_EQ(on_disk("/Games/alpha.txt"), "alpha");
+    // Taking its place leaves one file, under the name that was asked for.
+    EXPECT_EQ(client.set(file, kRename, rename_to("Games\\ALPHA.TXT", true)).status, kOk);
+    EXPECT_FALSE(there("/Games/alpha.txt"));
+    EXPECT_FALSE(there("/Games/GAMMA.bin"));
+    EXPECT_EQ(on_disk("/Games/ALPHA.TXT"), std::string(5000, 'b'));
+    const Bytes info = info_of(client.query(file, kOfAFile, kName));
+    EXPECT_EQ(from_utf16(info, 4, get(info, 0, 4)), "\\Games\\ALPHA.TXT");
+}
+
 // CREATE says what to do when the name is there and when it is not, and
 // what it must be: each combination has its answer.
 TEST_F(SmbMessages, OpensOnlyWhatFitsTheRequest)
