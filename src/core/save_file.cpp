@@ -5,10 +5,16 @@
 #include "core/save_file.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
+#include <condition_variable>
 #include <dirent.h>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
+#include <iterator>
+#include <mutex>
+#include <set>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -66,6 +72,46 @@ std::string errno_text(const char *operation)
 {
     return std::string(operation) + ": " + error_text(errno);
 }
+
+// The writers of one file take turns, as they share the name of the one
+// beside it. Two at once wrote into each other's, and the later one, whose
+// own was gone by then, took away what the first had just put in place: the
+// home screen's picture of a game, which two threads bring as ORION opens.
+// Writers of other files do not wait: one may be on a slow drive.
+class Turn
+{
+  public:
+    explicit Turn(const std::string &path) : path_(path)
+    {
+        std::unique_lock<std::mutex> lock(all().mutex);
+        all().over.wait(lock, [this]() { return all().writing.insert(path_).second; });
+    }
+    ~Turn()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(all().mutex);
+            all().writing.erase(path_);
+        }
+        all().over.notify_all();
+    }
+    Turn(const Turn &) = delete;
+    Turn &operator=(const Turn &) = delete;
+
+  private:
+    struct All
+    {
+        std::mutex mutex;
+        std::condition_variable over;
+        std::set<std::string> writing;
+    };
+    static All &all()
+    {
+        static All one;
+        return one;
+    }
+
+    std::string path_;
+};
 
 } // namespace
 
@@ -130,6 +176,7 @@ Decoded decode(Kind kind, std::string_view data)
 
 std::string write_atomic(const std::string &path, std::string_view data)
 {
+    const Turn turn(path);
     const std::string temporary = path + ".tmp";
     // Open to everyone: on a console the app's files belong to its own user,
     // and a player's FTP server (another user) must be able to replace and
@@ -162,21 +209,41 @@ std::string write_atomic(const std::string &path, std::string_view data)
     }
     if (::close(fd) != 0)
     {
+        const std::string error = errno_text("close");
         ::unlink(temporary.c_str());
-        return errno_text("close");
+        return error;
     }
-    if (::rename(temporary.c_str(), path.c_str()) != 0)
+    return take_place(temporary, path);
+}
+
+std::string take_place(const std::string &finished, const std::string &path)
+{
+    if (::rename(finished.c_str(), path.c_str()) == 0)
+        return {};
+    std::string error = errno_text("rename");
+    // Some file systems do not put one file in the place of another: the old
+    // one makes way, and comes back if that was not the reason.
+    const std::string aside = path + ".tmp.old";
+    struct stat info
     {
-        // Some filesystems refuse to replace an existing file.
-        ::unlink(path.c_str());
-        if (::rename(temporary.c_str(), path.c_str()) != 0)
+    };
+    if (::stat(finished.c_str(), &info) == 0 && ::stat(path.c_str(), &info) == 0 &&
+        S_ISREG(info.st_mode))
+    {
+        ::unlink(aside.c_str()); // left by a console switched off half way
+        if (::rename(path.c_str(), aside.c_str()) == 0)
         {
-            const std::string error = errno_text("rename");
-            ::unlink(temporary.c_str());
-            return error;
+            if (::rename(finished.c_str(), path.c_str()) == 0)
+            {
+                ::unlink(aside.c_str());
+                return {};
+            }
+            error = errno_text("rename");
+            ::rename(aside.c_str(), path.c_str());
         }
     }
-    return {};
+    ::unlink(finished.c_str());
+    return error;
 }
 
 bool read_file(const std::string &path, std::string *data, std::size_t max_bytes)
@@ -226,13 +293,43 @@ bool set_mode(const std::string &path, mode_t mode, bool folder)
     return ::chmod(path.c_str(), mode) == 0;
 }
 
-bool ensure_directory(const std::string &path)
+bool goes_up(std::string_view path)
 {
+    for (std::size_t at = 0; at <= path.size();)
+    {
+        const std::size_t end = std::min(path.find('/', at), path.size());
+        if (path.substr(at, end - at) == "..")
+            return true;
+        at = end + 1;
+    }
+    return false;
+}
+
+bool is_recent(const std::string &path, std::int64_t seconds)
+{
+    struct stat info
+    {
+    };
+    if (::stat(path.c_str(), &info) != 0)
+        return false;
+    const std::int64_t age =
+        static_cast<std::int64_t>(std::time(nullptr)) - static_cast<std::int64_t>(info.st_mtime);
+    return age > -seconds && age < seconds;
+}
+
+bool make_directory(const std::string &path)
+{
+    if (::mkdir(path.c_str(), 0777) != 0)
+        return errno == EEXIST;
     // Open to everyone, as write_atomic's files are: an FTP server must be
     // able to add files here and delete the folder.
-    if (::mkdir(path.c_str(), 0777) == 0)
-        set_mode(path, 0777, true);
-    else if (errno != EEXIST)
+    set_mode(path, 0777, true);
+    return true;
+}
+
+bool ensure_directory(const std::string &path)
+{
+    if (!make_directory(path))
         return false;
     struct stat info
     {
@@ -252,11 +349,11 @@ bool look(const std::string &path, struct stat *info)
 
 } // namespace
 
-int open_up_tree(const std::string &root, int *failed)
+int open_up_tree(const std::string &root, int *failed, bool files)
 {
     if (failed != nullptr)
         *failed = 0;
-    if (root.empty() || root.front() != '/' || root == "/" || root.find("..") != std::string::npos)
+    if (root.empty() || root.front() != '/' || root == "/" || goes_up(root))
         return 0;
     int changed = 0;
     const auto open_up = [&](const std::string &path, mode_t mode, bool folder)
@@ -295,7 +392,7 @@ int open_up_tree(const std::string &root, int *failed)
             struct stat file
             {
             };
-            if (look(path, &file) && S_ISREG(file.st_mode))
+            if (files && look(path, &file) && S_ISREG(file.st_mode))
                 open_up(path, (file.st_mode & 0111) != 0 ? 0777 : 0666, false);
         }
     }
@@ -329,6 +426,23 @@ std::vector<std::string> list_files(const std::string &directory)
             names.push_back(std::move(entry.name));
     }
     return names;
+}
+
+bool is_computers_own(std::string_view folder)
+{
+    // In small letters: Windows', a NAS's, a Mac's, Linux'.
+    constexpr std::string_view kFolders[] = {
+        "$recycle.bin", "system volume information",
+        "#recycle",     "@recycle",
+        "@eadir",       ".@__thumb",
+        ".trashes",     ".spotlight-v100",
+        ".fseventsd",   ".temporaryitems",
+        "lost+found",
+    };
+    std::string name(folder);
+    for (char &c : name)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return std::find(std::begin(kFolders), std::end(kFolders), name) != std::end(kFolders);
 }
 
 std::vector<DirectoryEntry> list_directory(const std::string &directory, ListingStats *stats)
@@ -428,7 +542,7 @@ std::vector<DirectoryEntry> list_directory(const std::string &directory, Listing
 
 bool remove_tree(const std::string &path)
 {
-    if (path.size() < 2 || path.front() != '/' || path.find("..") != std::string::npos)
+    if (path.size() < 2 || path.front() != '/' || goes_up(path))
         return false;
     for (const DirectoryEntry &entry : list_directory(path))
     {

@@ -40,9 +40,14 @@ Decoded decode(Kind kind, std::string_view data);
 
 std::uint32_t crc32(std::string_view data);
 
-// Writes path via "path.tmp": write, fsync, close, rename (unlinking and
-// retrying if the rename fails). Returns an error or "".
+// Writes path via "path.tmp": write, fsync, close, take_place. Two threads
+// may write one file: they take turns. Returns an error or "".
 std::string write_atomic(const std::string &path, std::string_view data);
+
+// Gives a finished file its place, over what is there. That stays when it
+// cannot be done (and `finished` goes): it is never deleted before the new
+// one stands in for it. Returns an error or "".
+std::string take_place(const std::string &finished, const std::string &path);
 
 // The system's words for an errno value. Safe on any thread: strerror keeps
 // one buffer for all of them, and files are written on worker threads.
@@ -76,20 +81,40 @@ struct ListingStats
 std::vector<DirectoryEntry> list_directory(const std::string &directory,
                                            ListingStats *stats = nullptr);
 
+// Whether a folder of this name is one a computer keeps for itself on a drive
+// (its bin, its indexes, a NAS's thumbnails): no one's games or pictures, and
+// often closed to everybody.
+bool is_computers_own(std::string_view folder);
+
 // Names of the files in a directory. Reads the build-generated index.txt
 // (one name per line) when present; otherwise lists the directory.
 std::vector<std::string> list_files(const std::string &directory);
 
+// Whether one of a path's folders is "..", which leads out of where the path
+// seems to go. Dots in a name are the name's: "Wait... What.gba" went
+// unlisted, and what was left of an install of it could not be cleared.
+bool goes_up(std::string_view path);
+
+// Whether a file is there and was written within so many seconds. One dated as
+// far ahead was written before the clock was put right: by its date it would
+// count as new until that day came.
+bool is_recent(const std::string &path, std::int64_t seconds);
+
 // Creates a directory if it does not exist (single level).
 bool ensure_directory(const std::string &path);
+// The step under it, for the ones that make a whole path: true also when there
+// is something of that name already. errno says why not.
+bool make_directory(const std::string &path);
 // Folders made, and files written (write_atomic), are open to every user:
 // on a console an FTP server runs as another user than the app and must be
 // able to add, replace and delete them. This opens up a tree made before
 // that (folders 0777, files 0666; links are not followed), setting every
 // entry whatever its mode reads as, and returns how many it set. Refuses a
 // relative path, "/" and one with "..".
-// *failed, when given, counts what could not be changed.
-int open_up_tree(const std::string &root, int *failed = nullptr);
+// *failed, when given, counts what could not be changed. Without files it sets
+// the folders alone: where the files are open already, thousands of covers are
+// not worth a start's wait.
+int open_up_tree(const std::string &root, int *failed = nullptr, bool files = true);
 // Sets a file's or folder's mode through an open descriptor, else by path.
 bool set_mode(const std::string &path, mode_t mode, bool folder);
 

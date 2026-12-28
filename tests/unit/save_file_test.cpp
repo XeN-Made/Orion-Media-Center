@@ -14,8 +14,10 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -51,9 +53,37 @@ TEST(SaveFile, LeavesFilesAndFoldersOpenToAnFtpServer)
     int failed = -1;
     EXPECT_EQ(hui::save::open_up_tree(root, &failed), 4); // set again, whatever they read as
     EXPECT_EQ(failed, 0);
+    ASSERT_EQ(::chmod((root + "/art").c_str(), 0700), 0);
+    ASSERT_EQ(::chmod((root + "/art/a.png").c_str(), 0600), 0);
+    EXPECT_EQ(hui::save::open_up_tree(root, &failed, false), 2); // the folders alone
+    EXPECT_EQ(failed, 0);
+    ASSERT_EQ(::stat((root + "/art").c_str(), &info), 0);
+    EXPECT_EQ(info.st_mode & 07777, 0777u);
+    ASSERT_EQ(::stat((root + "/art/a.png").c_str(), &info), 0);
+    EXPECT_EQ(info.st_mode & 07777, 0600u);
     EXPECT_EQ(hui::save::open_up_tree("relative/path"), 0);
     EXPECT_EQ(hui::save::open_up_tree("/"), 0);
     ::umask(before);
+    hui::save::remove_tree(root);
+}
+
+// One step of a path: what is there already is as good, and stays as it is.
+TEST(SaveFile, MakesOneFolderOfAPath)
+{
+    const std::string root = ::testing::TempDir() + "hui-one-folder";
+    hui::save::remove_tree(root);
+    ASSERT_TRUE(hui::save::make_directory(root));
+    ASSERT_EQ(::chmod(root.c_str(), 0700), 0);
+    EXPECT_TRUE(hui::save::make_directory(root));
+    struct stat info = {};
+    ASSERT_EQ(::stat(root.c_str(), &info), 0);
+    EXPECT_EQ(info.st_mode & 07777, 0700u);
+    errno = 0;
+    EXPECT_FALSE(hui::save::make_directory(root + "/none/below"));
+    EXPECT_EQ(errno, ENOENT);
+    ASSERT_TRUE(hui::save::write_atomic(root + "/file", "in the way").empty());
+    EXPECT_TRUE(hui::save::make_directory(root + "/file")); // the one that needs a folder says so
+    EXPECT_FALSE(hui::save::ensure_directory(root + "/file"));
     hui::save::remove_tree(root);
 }
 
@@ -107,6 +137,84 @@ TEST(SaveFile, WritesAtomicallyAndReadsBack)
     unlink(path.c_str());
     rmdir(root.c_str());
     rmdir(directory);
+}
+
+// The home screen's picture of a game, which two threads bring as ORION
+// opens: the later one found the file it had written beside it gone, and took
+// the finished one away. The game kept its small picture until the next start.
+TEST(SaveFile, TwoWritersOfOneFileTakeTurns)
+{
+    char directory[] = "/tmp/hui-save-XXXXXX";
+    ASSERT_NE(mkdtemp(directory), nullptr);
+    const std::string path = std::string(directory) + "/icon.png";
+    constexpr int kWriters = 4;
+    std::vector<std::string> pictures;
+    for (int i = 0; i < kWriters; ++i)
+        pictures.emplace_back(static_cast<std::size_t>(3000 * (i + 1)), static_cast<char>('a' + i));
+    for (int round = 0; round < 25; ++round)
+    {
+        std::vector<std::string> errors(kWriters);
+        std::vector<std::thread> writers;
+        for (int i = 0; i < kWriters; ++i)
+            writers.emplace_back(
+                [&, i]()
+                {
+                    const auto at = static_cast<std::size_t>(i);
+                    errors[at] = hui::save::write_atomic(path, pictures[at]);
+                });
+        for (std::thread &writer : writers)
+            writer.join();
+        EXPECT_EQ(errors, std::vector<std::string>(kWriters)) << round;
+        std::string data;
+        ASSERT_TRUE(hui::save::read_file(path, &data)) << round;
+        EXPECT_EQ(std::count(pictures.begin(), pictures.end(), data), 1) << round; // a whole one
+        EXPECT_NE(access((path + ".tmp").c_str(), F_OK), 0);
+    }
+    EXPECT_EQ(hui::save::list_directory(directory).size(), 1u);
+    EXPECT_TRUE(hui::save::remove_tree(directory));
+}
+
+// What was there was deleted before a second try, and nothing was left when
+// that failed as well: of the settings, had it been those.
+TEST(SaveFile, WhatIsThereStaysUntilAnotherTakesItsPlace)
+{
+    char directory[] = "/tmp/hui-save-XXXXXX";
+    ASSERT_NE(mkdtemp(directory), nullptr);
+    const std::string root = directory;
+    const std::string path = root + "/settings.bin";
+    const auto now_there = [&path]()
+    {
+        std::string data;
+        return hui::save::read_file(path, &data) ? data : std::string("nothing");
+    };
+    ASSERT_EQ(hui::save::write_atomic(path, "the player's"), "");
+    // The new one is not there any more.
+    EXPECT_EQ(hui::save::take_place(root + "/gone.tmp", path),
+              "rename: " + hui::save::error_text(ENOENT));
+    EXPECT_EQ(now_there(), "the player's");
+    // It cannot be moved here, as it lies on another file system (on a PC
+    // whose /tmp and /dev/shm are one, it can).
+    char elsewhere[] = "/dev/shm/hui-save-XXXXXX";
+    ASSERT_NE(mkdtemp(elsewhere), nullptr);
+    const std::string far = std::string(elsewhere) + "/settings.bin.tmp";
+    ASSERT_EQ(hui::save::write_atomic(far, "a new one"), "");
+    const std::string error = hui::save::take_place(far, path);
+    EXPECT_EQ(now_there(), error.empty() ? "a new one" : "the player's");
+    EXPECT_NE(access(far.c_str(), F_OK), 0); // nothing is left lying about
+    EXPECT_EQ(hui::save::list_directory(root).size(), 1u);
+    // A file beside it takes the place.
+    ASSERT_EQ(hui::save::write_atomic(root + "/next", "the next"), "");
+    EXPECT_EQ(hui::save::take_place(root + "/next", path), "");
+    EXPECT_EQ(now_there(), "the next");
+    // A folder of that name is no file to put aside.
+    const std::string folder = root + "/folder";
+    ASSERT_TRUE(hui::save::ensure_directory(folder));
+    ASSERT_EQ(hui::save::write_atomic(folder + "/inside", "x"), "");
+    EXPECT_NE(hui::save::write_atomic(folder, "y"), "");
+    EXPECT_EQ(access((folder + "/inside").c_str(), F_OK), 0);
+    EXPECT_EQ(hui::save::list_directory(root).size(), 2u);
+    EXPECT_TRUE(hui::save::remove_tree(root));
+    EXPECT_TRUE(hui::save::remove_tree(elsewhere));
 }
 
 TEST(Settings, RoundTripsEveryField)
@@ -178,12 +286,56 @@ TEST(Settings, ClampsOutOfRangeValuesAndRejectsGarbage)
     EXPECT_EQ(untouched.music_volume, 2);
 }
 
+// One dated ahead was written before the clock was put right: a list of that
+// kind was not read again until that day came.
+TEST(SaveFile, TellsARecentFileFromOneDatedFarAhead)
+{
+    const std::string file = ::testing::TempDir() + "hui-recent.txt";
+    std::filesystem::remove(file);
+    EXPECT_FALSE(hui::save::is_recent(file, 3600));
+    ASSERT_TRUE(hui::save::write_atomic(file, "text").empty());
+    const auto written = [&file](int minutes_ago)
+    {
+        std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now() -
+                                                   std::chrono::minutes(minutes_ago));
+        return hui::save::is_recent(file, 3600);
+    };
+    EXPECT_TRUE(written(0));
+    EXPECT_TRUE(written(58));
+    EXPECT_FALSE(written(62));
+    EXPECT_TRUE(written(-58));
+    EXPECT_FALSE(written(-62));
+    std::filesystem::remove(file);
+}
+
 TEST(SaveFile, PutsAnErrorIntoWords)
 {
     EXPECT_FALSE(hui::save::error_text(ENOENT).empty());
     EXPECT_NE(hui::save::error_text(ENOENT), hui::save::error_text(EACCES));
     // A number that is no error still gets words, not a crash.
     EXPECT_FALSE(hui::save::error_text(987654).empty());
+}
+
+// ".." leads out of a path. Two dots in a name are only that.
+TEST(SaveFile, TellsAPathThatGoesUpFromANameWithDots)
+{
+    for (const char *path : {"..", "../a", "/data/../system", "/data/..", "a/../../b"})
+        EXPECT_TRUE(hui::save::goes_up(path)) << path;
+    for (const char *path :
+         {"", "/", ".", "a", "/mnt/usb0/Wait... What", "/data/..hidden/a", "/data/a../b", "..."})
+        EXPECT_FALSE(hui::save::goes_up(path)) << path;
+}
+
+TEST(SaveFile, RemovesATreeWithDotsInItsNames)
+{
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "hui-remove-dots";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "stage/Wait... What/data..");
+    hui::save::write_atomic((root / "stage/Wait... What/data../eboot.bin").string(), "eboot");
+    EXPECT_EQ(hui::save::open_up_tree((root / "stage/Wait... What").string()), 3);
+    EXPECT_TRUE(hui::save::remove_tree((root / "stage").string()));
+    EXPECT_FALSE(std::filesystem::exists(root / "stage"));
+    std::filesystem::remove_all(root);
 }
 
 TEST(SaveFile, RemovesATreeButNothingOutsideIt)
@@ -241,6 +393,20 @@ TEST(SaveFile, ListsADirectorySortedWithItsFolders)
     EXPECT_EQ(find("."), entries.end());
     EXPECT_EQ(find(".."), entries.end());
     EXPECT_TRUE(hui::save::list_directory(dir + "/missing").empty());
+}
+
+// A drive's bin and indexes, as the computers it was in name them: no one's
+// games are in there.
+TEST(SaveFile, KnowsTheFoldersAComputerKeepsForItself)
+{
+    using hui::save::is_computers_own;
+    for (const char *folder :
+         {"$RECYCLE.BIN", "$Recycle.Bin", "System Volume Information", "#recycle", "@Recycle",
+          "@eaDir", ".Trashes", ".Spotlight-V100", "lost+found"})
+        EXPECT_TRUE(is_computers_own(folder)) << folder;
+    for (const char *folder :
+         {"", ".", "RECYCLE", "Recycle Bay", "System", "$RECYCLE.BIN2", "roms", ".hidden", "@home"})
+        EXPECT_FALSE(is_computers_own(folder)) << folder;
 }
 
 } // namespace
