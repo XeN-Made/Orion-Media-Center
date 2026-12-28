@@ -2,8 +2,9 @@
 # One repository-relative path (or glob) per line; '#' starts a comment.
 # Nothing here may need OpenGL: the designs only record draw lists, and the
 # shell's composition lives in src/app/shell_render.cpp, which is left out.
-host/platform_host.cpp
+tests/unit/stand_in_console.cpp
 src/app/shell.cpp
+src/app/shell_pictures.cpp
 src/app/tour.cpp
 src/audio/cues.cpp
 src/audio/mixer.cpp
@@ -12,13 +13,18 @@ src/audio/title_music.cpp
 src/audio/wav.cpp
 src/concepts/*.cpp
 src/concepts/components/*.cpp
+src/core/day_clock.cpp
 src/core/frame_stats.cpp
 src/core/i18n.cpp
 src/core/input.cpp
+src/core/letters.cpp
 src/core/mapped_file.cpp
+src/core/netbios.cpp
+src/core/own_address.cpp
 src/core/save_file.cpp
 src/core/settings.cpp
 src/core/sha256.cpp
+src/core/smb_errors.cpp
 src/core/version.cpp
 src/core/ws_discovery.cpp
 src/core/qr.cpp
@@ -28,21 +34,34 @@ src/demo/catalog.cpp
 src/gfx/draw_list.cpp
 src/gfx/font.cpp
 src/gfx/triangulate.cpp
+src/gfx/uploads.cpp
 src/library/animation.cpp
 src/library/art_match.cpp
 src/library/case_shapes.cpp
 src/library/case_templates.cpp
+src/library/drive_games.cpp
 src/library/emulators.cpp
 src/library/favourites.cpp
+src/library/game_files.cpp
+src/library/game_names.cpp
+src/library/game_set.cpp
 src/library/icon.cpp
 src/library/icon_upload.cpp
 src/library/json.cpp
 src/library/library.cpp
+src/library/medium_shapes.cpp
 src/library/picture_decoder.cpp
 src/library/pictures.cpp
 src/library/rescan.cpp
 src/library/sleeve.cpp
+src/library/title_notes.cpp
 src/orion/*.cpp
+payload/launcher/files.c
+payload/launcher/places.c
+payload/launcher/session.c
+payload/launcher/start_file.c
+payload/launcher/update.c
+payload/launcher/words.c
 payload/smbshare/smb_crypto.c
 payload/smbshare/smb_server.c
 src/third_party/stb/image.c
@@ -52,5 +71,6 @@ src/ui/components/*.cpp
 src/ui/confetti.cpp
 src/ui/glyphs.cpp
 src/ui/pixel_font.cpp
+src/ui/symbols.cpp
 src/ui/theme.cpp
 src/ui/widgets.cpp

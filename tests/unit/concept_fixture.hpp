@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -34,6 +35,7 @@ class ConceptFixture : public ::testing::Test
         load("dejavu-sans-mono", &mono_, &fonts_.mono);
         load("press-start-2p", &pixel_, &fonts_.pixel);
         load("patrick-hand", &hand_, &fonts_.hand);
+        ui::lend_letters(fonts_, &display_, &hand_);
     }
 
     static InputFrame idle()
@@ -62,12 +64,31 @@ class ConceptFixture : public ::testing::Test
         feedback_.clear();
         design.update(input, 1.0f / 60.0f, feedback_);
         last_cues_ = feedback_.cues;
+        heard_cues_.insert(heard_cues_.end(), feedback_.cues.begin(), feedback_.cues.end());
         for (int frame = 0, frames = static_cast<int>(seconds / (1.0f / 60.0f)); frame < frames;
              ++frame)
         {
             feedback_.clear();
             design.update(idle(), 1.0f / 60.0f, feedback_);
+            heard_cues_.insert(heard_cues_.end(), feedback_.cues.begin(), feedback_.cues.end());
         }
+    }
+
+    // A cue that answers something another thread brought (a download, a
+    // helper) comes frames after any input: listen() before what causes it,
+    // and heard() says whether it was played in any frame since.
+    void listen()
+    {
+        heard_cues_.clear();
+    }
+    bool heard(audio::Cue cue) const
+    {
+        return times(cue) > 0;
+    }
+    std::ptrdiff_t times(audio::Cue cue) const
+    {
+        return std::count_if(heard_cues_.begin(), heard_cues_.end(),
+                             [cue](const audio::CueEvent &event) { return event.cue == cue; });
     }
 
     // True if the last send() asked for this cue.
@@ -160,6 +181,7 @@ class ConceptFixture : public ::testing::Test
     app::Context context_;
     app::Feedback feedback_;
     std::vector<audio::CueEvent> last_cues_;
+    std::vector<audio::CueEvent> heard_cues_; // every frame's, since listen()
     app::Frame frame_;
 
   private:

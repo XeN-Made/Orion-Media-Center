@@ -6,7 +6,9 @@
 
 #include "concept_fixture.hpp"
 #include "concepts/concepts.hpp"
+#include "core/i18n.hpp"
 #include "core/save_file.hpp"
+#include "library/favourites.hpp"
 #include "library/library.hpp"
 #include "orion/prefs.hpp"
 
@@ -124,6 +126,17 @@ class LibraryScenes : public ConceptFixture
         send(design, press(Action::jump_next));
     }
 
+    // The title in focus, by ID: Square stars it, and takes the star back.
+    std::string in_focus(app::Concept &design)
+    {
+        EXPECT_TRUE(library::load_favourites(dir_).empty());
+        send(design, press(Action::west));
+        const std::vector<std::string> starred = library::load_favourites(dir_);
+        send(design, press(Action::west));
+        EXPECT_TRUE(library::load_favourites(dir_).empty()) << "the focus moved as Square was used";
+        return starred.size() == 1 ? starred.front() : std::string();
+    }
+
     // How many shapes the screen is made of now, and what lies over it.
     std::size_t shapes(const app::Concept &design)
     {
@@ -146,16 +159,81 @@ class LibraryScenes : public ConceptFixture
         }
         return false;
     }
+    // What the last line that starts like this is written in, as it is drawn:
+    // its alpha says how much of it is there, 0 where there is no such line.
+    gfx::Color colour_of(const app::Concept &design, std::string_view start)
+    {
+        said(design);
+        gfx::Color colour{0.0f, 0.0f, 0.0f, 0.0f};
+        for (const gfx::DrawList *list : {&frame_.scene, &frame_.overlay})
+        {
+            for (std::size_t i = 0; i < list->kept_text().size(); ++i)
+            {
+                const gfx::DrawList::Glyphs glyphs = list->kept_text_glyphs()[i];
+                if (!list->kept_text()[i].starts_with(start) || glyphs.count == 0)
+                    continue;
+                const auto &top = list->instances()[glyphs.first].color_top;
+                colour = {top[0], top[1], top[2], top[3]};
+            }
+        }
+        return colour;
+    }
     // One of the texts on screen starts like this: a note or a row's
-    // description, which may be cut to its room.
+    // description, which may be cut to its room. A blank at the end is not
+    // looked for: a line that is full there has none.
     bool shows(const app::Concept &design, std::string_view start)
     {
+        while (start.ends_with(' '))
+            start.remove_suffix(1);
         for (const std::string &one : said(design))
         {
             if (one.starts_with(start))
                 return true;
         }
         return false;
+    }
+
+    // The same for a text with a path: all of start, and of the path what
+    // there is room for, which depends on where the tests' own folder is: on
+    // the same line, or on the next where not even its first folder fits. Or
+    // all of both over several lines, parted wherever one was full.
+    bool shows_path(const app::Concept &design, std::string_view start, std::string_view path)
+    {
+        const std::string whole = std::string(start) + std::string(path);
+        // Where the line breaks, a space or two of it go: compared without.
+        const auto tight = [](std::string_view text)
+        {
+            std::string out(text);
+            std::erase(out, ' ');
+            return out;
+        };
+        std::string lines;
+        std::string above; // the line before
+        for (std::string one : said(design))
+        {
+            lines += one;
+            for (const std::string_view dots : {"...", "…"})
+            {
+                if (one.ends_with(dots))
+                    one.resize(one.size() - dots.size());
+            }
+            if (one.starts_with(whole) || (one.size() > start.size() && whole.starts_with(one)) ||
+                (!one.empty() && tight(path).starts_with(tight(one)) && above + " " == start))
+                return true;
+            above = std::move(one);
+        }
+        return tight(lines).find(tight(whole)) != std::string::npos;
+    }
+
+    // What was drawn says this somewhere: a note or a card, whole or cut, on
+    // one line or going on in the next. Where a line breaks depends on what
+    // comes before, which may be the path of the tests' own folder.
+    bool mentions(const app::Concept &design, std::string_view text)
+    {
+        std::string lines;
+        for (const std::string &one : said(design))
+            lines += one + " ";
+        return lines.find(text) != std::string::npos;
     }
 
     // What was drawn last (Settings, a menu, a note) on one line, for a
@@ -178,6 +256,7 @@ class LibraryScenes : public ConceptFixture
     {
         std::string label;
         bool here = false; // marked Here: where things are now, not to be chosen
+        float y = 0.0f;    // the label's baseline
     };
     std::vector<MenuRow> menu_rows(const app::Concept &design)
     {
@@ -202,6 +281,7 @@ class LibraryScenes : public ConceptFixture
                 (all[label].y > above - kSameLine || std::fabs(all[label].x - column) > 1.0f))
                 break; // not a row of this menu any more
             row.label = all[label].text;
+            row.y = all[label].y;
             column = all[label].x;
             above = all[label].y;
             rows.insert(rows.begin(), row);
@@ -218,10 +298,10 @@ class LibraryScenes : public ConceptFixture
             text += (text.empty() ? "" : " | ") + row.label + (row.here ? " (here)" : "");
         return text;
     }
-    // In the menu that is open, the entry of this name, then Cross. A menu
-    // opens on its first row or where its screen puts it: a held Down stops
-    // at the last row wherever it started, and from there it is counted up.
-    void pick(app::Concept &design, const std::string &entry)
+    // In the menu that is open, onto the entry of this name. A menu opens on
+    // its first row or where its screen puts it: a held Down stops at the
+    // last row wherever it started, and from there it is counted up.
+    void onto(app::Concept &design, const std::string &entry)
     {
         const std::vector<MenuRow> rows = menu_rows(design);
         std::size_t to = 0;
@@ -235,6 +315,11 @@ class LibraryScenes : public ConceptFixture
             send(design, held, 0.0f);
         for (std::size_t row = rows.size() - 1; row > to; --row)
             send(design, nav(Direction::up), 0.0f);
+    }
+    // The same, then Cross.
+    void pick(app::Concept &design, const std::string &entry)
+    {
+        ASSERT_NO_FATAL_FAILURE(onto(design, entry));
         send(design, press(Action::confirm));
     }
     // Options on the title in focus, then that entry of its menu.
@@ -242,6 +327,40 @@ class LibraryScenes : public ConceptFixture
     {
         send(design, press(Action::menu));
         pick(design, entry);
+    }
+
+    // Circle goes down, and is let go of two seconds later.
+    void hold_circle(app::Concept &design)
+    {
+        InputFrame held = press(Action::back);
+        send(design, held, 0.0f);
+        held.pressed = 0;
+        for (int frame = 0; frame < 120; ++frame)
+            send(design, held, 0.0f);
+        send(design, idle());
+    }
+    // Where this text is among those drawn, the last to be drawn on top; -1
+    // when it is not on screen.
+    int height(const app::Concept &design, const std::string &text)
+    {
+        const std::vector<std::string> all = said(design);
+        const auto found = std::find(all.rbegin(), all.rend(), text);
+        return found == all.rend() ? -1 : static_cast<int>(all.rend() - found) - 1;
+    }
+
+    // In the question before a delete, onto the button beside Cancel, and
+    // Cross held on it for the second and a half a delete asks for. What it
+    // plays from here on is listened for: a helper that answers at once is
+    // heard while Cross is still down.
+    void hold_delete(app::Concept &design)
+    {
+        send(design, nav(Direction::right));
+        listen();
+        send(design, press(Action::confirm), 0.0f);
+        InputFrame held = idle();
+        held.held = action_bit(Action::confirm);
+        for (int frame = 0; frame < 100; ++frame)
+            send(design, held, 0.0f);
     }
 
     // Types on the on-screen keyboard as a player does: to the key from the
@@ -318,7 +437,7 @@ class LibraryScenes : public ConceptFixture
     // library they change.)
     bool in_settings(const app::Concept &design)
     {
-        return says(design, "Sections");
+        return says(design, i18n::tr("Sections"));
     }
     void to_setting(app::Concept &design, std::string_view description)
     {
@@ -419,11 +538,31 @@ class LibraryScenes : public ConceptFixture
         to_setting(design, description);
         send(design, press(Action::confirm));
     }
+    // The yes to the question that is open, the second of its answers. Cross
+    // alone is the first, which leaves all as it is.
+    void agree(app::Concept &design)
+    {
+        send(design, nav(Direction::right));
+        send(design, press(Action::confirm));
+    }
     // That row, a choice, moved on to its next one with Right.
     void next_setting(app::Concept &design, std::string_view description)
     {
         to_setting(design, description);
         send(design, nav(Direction::right));
+    }
+    // Another language is chosen in Settings, by its code ("" is Automatic).
+    // The rows are looked for in the one that is spoken until then. ORION has
+    // its languages beside its themes: library_.themes_dir says where.
+    void speak(app::Concept &design, std::string_view code)
+    {
+        to_setting(design, i18n::tr("Automatic follows the console's language"));
+        for (const Direction way : {Direction::left, Direction::right})
+        {
+            for (int choice = 0; choice < 12 && saved().language != code; ++choice)
+                send(design, nav(way), 0.0f);
+        }
+        ASSERT_EQ(saved().language, code);
     }
     // Lets the design run until the screen says something that starts like
     // this: an answer another thread brings takes real time to come.
