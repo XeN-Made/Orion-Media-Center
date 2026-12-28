@@ -214,6 +214,8 @@ TEST_F(ShellTest, ABackgroundGoesUpInPartsWhileTheLastOneStays)
     EXPECT_EQ(colour(shown), kRed);
     EXPECT_EQ(given->backdrop_shown, first);
     EXPECT_FLOAT_EQ(given->backdrop_aspect, 1.0f);
+    const hui::library::PictureTones reds{kRed, kRed};
+    EXPECT_EQ(given->backdrop_tones, reds);
     frame(*one);
     EXPECT_EQ(given->backdrop_texture, shown);
     EXPECT_EQ(textures_.created, 1);
@@ -225,11 +227,13 @@ TEST_F(ShellTest, ABackgroundGoesUpInPartsWhileTheLastOneStays)
         EXPECT_EQ(given->backdrop_texture, shown);
         EXPECT_EQ(given->backdrop_shown, first);
         EXPECT_FLOAT_EQ(given->backdrop_aspect, 1.0f);
+        EXPECT_EQ(given->backdrop_tones, reds);
     }
     frame(*one);
     EXPECT_EQ(colour(given->backdrop_texture), kBlue);
     EXPECT_EQ(given->backdrop_shown, second);
     EXPECT_FLOAT_EQ(given->backdrop_aspect, 4.0f);
+    EXPECT_EQ(given->backdrop_tones, (hui::library::PictureTones{kBlue, kBlue}));
     EXPECT_TRUE(textures_.live(shown)); // the frame on screen may draw it still
     frame(*one);
     EXPECT_FALSE(textures_.live(shown));
@@ -390,6 +394,7 @@ TEST_F(ShellTest, AMovingBackgroundGoesUpInPartsAndThenGoesRound)
     }
     frame(*one);
     EXPECT_EQ(colour(given->wallpaper_texture), kRed);
+    EXPECT_EQ(given->wallpaper_tones, (hui::library::PictureTones{kRed, kRed}));
     std::vector<std::uint32_t> seen = {kRed};
     for (int i = 0; i < 80 || seen.back() != kBlue; ++i)
     {
@@ -400,6 +405,9 @@ TEST_F(ShellTest, AMovingBackgroundGoesUpInPartsAndThenGoesRound)
     }
     EXPECT_EQ(textures_.count(), 3u);
     EXPECT_EQ(textures_.created, 3);
+    // What is written over it is there while it is dark and while it is light.
+    const hui::library::PictureTones all{kBlue, kGreen};
+    EXPECT_EQ(given->wallpaper_tones, all);
     ASSERT_GE(seen.size(), 9u);
     for (std::size_t i = 0; i < seen.size(); ++i)
         EXPECT_EQ(seen[i], colours[i % 3]) << i;
@@ -411,8 +419,10 @@ TEST_F(ShellTest, AMovingBackgroundGoesUpInPartsAndThenGoesRound)
         frame(*one);
     EXPECT_EQ(colour(given->wallpaper_texture), kRed);
     EXPECT_EQ(textures_.count(), 4u);
+    EXPECT_EQ(given->wallpaper_tones, all);
     frame(*one);
     EXPECT_EQ(colour(given->wallpaper_texture), 0xf0f0f0u);
+    EXPECT_EQ(given->wallpaper_tones, (hui::library::PictureTones{0xf0f0f0, 0xf0f0f0}));
     frame(*one);
     EXPECT_EQ(textures_.count(), 1u);
 

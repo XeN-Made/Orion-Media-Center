@@ -19,6 +19,17 @@ namespace hui::library
 
 struct GameSet; // library/game_set.hpp
 
+// How dark a picture gets where it is darkest, and how light where it is
+// lightest, 0xRRGGBB (picture_tones, library/icon.hpp): words that can be read
+// on both can be read all over it. Nothing has neither, which white at its
+// darkest and black at its lightest say.
+struct PictureTones
+{
+    std::uint32_t dark = 0xffffff;
+    std::uint32_t light = 0x000000;
+    bool operator==(const PictureTones &) const = default;
+};
+
 // Which home-screen area the title declares (param.json applicationCategoryType,
 // or the PS4 param.sfo CATEGORY).
 enum class Category : std::uint8_t
@@ -84,6 +95,9 @@ struct Title
     std::uint32_t edge_colour = 0;
     bool edge_known = false;
     bool side_strip = false;
+    // And how dark and how light it is, for what is written over it where it
+    // fills the screen behind the library.
+    PictureTones tones;
     // The same picture kept sharp (up to kSharpSize) while a design shows it
     // large, then released (library::Pictures). sharp_width < 0: it could not
     // be read; not tried again.

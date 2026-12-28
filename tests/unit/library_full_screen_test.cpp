@@ -727,6 +727,38 @@ TEST_F(LibraryFullScreen, ThePictureDecidesTheInk)
     }
 }
 
+// A light picture has more of a veil there, for the name beside the tile. One
+// that the player has a little faint, over a dark page, is dark enough as it is.
+TEST_F(LibraryFullScreen, AFaintPictureOverADarkPageNeedsNoMoreOfAVeil)
+{
+    ASSERT_TRUE(hui::save::ensure_directory(dir_ + "/backdrops"));
+    const std::string picture = dir_ + "/backdrops/PPSA90108.png";
+    ASSERT_TRUE(hui::save::write_atomic(picture, "a background").empty());
+    context_.backdrop_tones = {0x04060a, 0xfafafa};
+    const auto veils = [&](float strength)
+    {
+        context_.backdrop_shown.clear();
+        context_.backdrop_texture = 0;
+        hui::orion::LibraryPrefs prefs = full_screen();
+        prefs.background_strength = strength;
+        auto design = open(prefs);
+        context_.backdrop_shown = picture;
+        context_.backdrop_texture = 91;
+        send(*design, idle(), 1.0f);
+        EXPECT_TRUE(draws(*design, 91));
+        // As high as the screen, and not as wide: those from its left edge.
+        int from_the_left = 0;
+        for (const hui::gfx::Instance &one : frame_.scene.instances())
+            from_the_left += one.rect[0] == 0.0f && one.rect[3] == hui::gfx::kVirtualHeight &&
+                                     one.rect[2] < hui::gfx::kVirtualWidth
+                                 ? 1
+                                 : 0;
+        return from_the_left;
+    };
+    EXPECT_EQ(veils(1.0f), 2);
+    EXPECT_EQ(veils(0.6f), 1);
+}
+
 // The right stick turns the case that stands there, as on the shelf: half
 // pushed it shows its spine. A flat one (3D cases off) stands there too, and
 // has nothing to turn.

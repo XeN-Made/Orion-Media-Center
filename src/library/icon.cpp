@@ -235,8 +235,88 @@ bool side_strip(const Image &image)
     return black && edge > 0.88f && inner > 0.85f;
 }
 
+namespace
+{
+
+// How light a colour looks, 0 to 65280: green gives off the most of it.
+int lightness(std::uint32_t colour)
+{
+    const auto part = [colour](int shift) { return static_cast<int>(colour >> shift & 0xffu); };
+    return part(16) * 77 + part(8) * 150 + part(0) * 29;
+}
+
+} // namespace
+
+PictureTones picture_tones(const Image &image, float shape)
+{
+    constexpr int kAcross = 16;
+    constexpr int kDown = 9;
+    constexpr int kPoints = 8; // looked at along each side of a patch
+    constexpr std::size_t kPatches = static_cast<std::size_t>(kAcross) * kDown;
+    if (image.width <= 0 || image.height <= 0 || shape <= 0.0f ||
+        image.rgba.size() < static_cast<std::size_t>(image.width) * image.height * 4)
+        return {};
+    // The part of it that is seen.
+    const auto wide = static_cast<float>(image.width);
+    const auto tall = static_cast<float>(image.height);
+    const float across = std::min(wide, tall * shape);
+    const float down = std::min(tall, wide / shape);
+    const auto place = [](int patch, int point, int patches, float from, float all, int last)
+    {
+        const float at = static_cast<float>(patch * kPoints + point) + 0.5f;
+        const float in = at / static_cast<float>(patches * kPoints);
+        return static_cast<std::size_t>(std::min(static_cast<int>(from + in * all), last));
+    };
+    std::array<std::uint32_t, kPatches> patches{};
+    std::size_t count = 0;
+    for (int patch = 0; patch < kAcross * kDown; ++patch)
+    {
+        std::uint32_t sum[3] = {0, 0, 0};
+        std::uint32_t weight = 0;
+        for (int point = 0; point < kPoints * kPoints; ++point)
+        {
+            const std::size_t x = place(patch % kAcross, point % kPoints, kAcross,
+                                        (wide - across) * 0.5f, across, image.width - 1);
+            const std::size_t y = place(patch / kAcross, point / kPoints, kDown,
+                                        (tall - down) * 0.5f, down, image.height - 1);
+            const std::uint8_t *pixel =
+                image.rgba.data() + (y * static_cast<std::size_t>(image.width) + x) * 4;
+            for (int c = 0; c < 3; ++c)
+                sum[c] += static_cast<std::uint32_t>(pixel[c]) * pixel[3];
+            weight += pixel[3];
+        }
+        if (weight != 0) // else it is clear, and what is behind it is seen
+            patches[count++] = (sum[0] / weight) << 16 | (sum[1] / weight) << 8 | (sum[2] / weight);
+    }
+    if (count == 0)
+        return {};
+    std::sort(patches.begin(), patches.begin() + static_cast<std::ptrdiff_t>(count),
+              [](std::uint32_t a, std::uint32_t b) { return lightness(a) < lightness(b); });
+    const std::size_t some = std::min(count, kPatches / 16);
+    const auto mean = [&](std::size_t from)
+    {
+        std::uint32_t colour = 0;
+        for (const int shift : {16, 8, 0})
+        {
+            std::size_t sum = 0;
+            for (std::size_t i = from; i < from + some; ++i)
+                sum += patches[i] >> shift & 0xffu;
+            colour |= static_cast<std::uint32_t>(sum / some) << shift;
+        }
+        return colour;
+    };
+    return {mean(0), mean(count - some)};
+}
+
+PictureTones widest(PictureTones a, PictureTones b)
+{
+    return {lightness(a.dark) <= lightness(b.dark) ? a.dark : b.dark,
+            lightness(a.light) >= lightness(b.light) ? a.light : b.light};
+}
+
 void describe_icon(const Image &image, Title *title)
 {
+    title->tones = picture_tones(image, kScreenShape);
     title->icon_width = image.width;
     title->icon_height = image.height;
     title->edge_colour = edge_colour(image);

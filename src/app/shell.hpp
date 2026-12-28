@@ -270,7 +270,7 @@ class Shell
     // Sends what was made, as much as the frame has room for; with let_go,
     // frees the texture instead.
     static void upload_picture(PictureLoad &load, gfx::Textures &textures, bool let_go,
-                               std::uint32_t *texture, float *aspect);
+                               std::uint32_t *texture, float *aspect, library::PictureTones *tones);
     void load_backdrop();
     void draw_chrome();
     void save_settings();

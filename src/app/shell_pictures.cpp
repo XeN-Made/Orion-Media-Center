@@ -12,7 +12,7 @@ namespace hui::app
 {
 
 void Shell::upload_picture(PictureLoad &load, gfx::Textures &textures, bool let_go,
-                           std::uint32_t *texture, float *aspect)
+                           std::uint32_t *texture, float *aspect, library::PictureTones *tones)
 {
     for (const std::uint32_t old : load.retired)
         textures.delete_texture(old);
@@ -89,8 +89,10 @@ void Shell::upload_picture(PictureLoad &load, gfx::Textures &textures, bool let_
         {
             retire();
             load.shown = load.coming;
+            *tones = {};
         }
         *aspect = static_cast<float>(image.width) / static_cast<float>(image.height);
+        *tones = library::widest(*tones, library::picture_tones(image, library::kScreenShape));
         if (load.moves)
         {
             load.textures.push_back(load.rising.take());
@@ -116,10 +118,11 @@ void Shell::upload_backdrop(gfx::Textures &textures)
     // A game's picture stays up until another replaces it; the player's own
     // goes when its path is emptied.
     upload_picture(backdrop_, textures, false, &context_.backdrop_texture,
-                   &context_.backdrop_aspect);
+                   &context_.backdrop_aspect, &context_.backdrop_tones);
     context_.backdrop_shown = backdrop_.shown.substr(0, backdrop_.shown.find('\n'));
     upload_picture(wallpaper_, textures, context_.wallpaper_path.empty(),
-                   &context_.wallpaper_texture, &context_.wallpaper_aspect);
+                   &context_.wallpaper_texture, &context_.wallpaper_aspect,
+                   &context_.wallpaper_tones);
 }
 
 } // namespace hui::app

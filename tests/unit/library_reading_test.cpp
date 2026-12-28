@@ -42,6 +42,17 @@ class LibraryInks : public hui::testing::ConsoleScenes
         write(dir_ + "/play-log.txt", "1000 1060 PPSA90102\n2000 5060 PPSA90103\n");
     }
 
+    static hui::gfx::Color page_of(const std::string &id)
+    {
+        for (const hui::ui::Theme &theme : hui::ui::themes())
+        {
+            if (theme.id == id)
+                return theme.page;
+        }
+        ADD_FAILURE() << "no theme is called " << id;
+        return {};
+    }
+
     // The theme ORION wears from its next start on, with the bars behind
     // the hints its own or as named, and the colour of its page.
     void wear(const std::string &theme, hui::gfx::Color page, const std::string &plates = "")
@@ -53,11 +64,14 @@ class LibraryInks : public hui::testing::ConsoleScenes
                                         "\"}");
     }
 
-    // Every text on screen now stands out from what it is written on.
-    void expect_readable(const char *place, const Design &design)
+    // Every text on screen now stands out from what it is written on. The
+    // texts, for what is asked of some.
+    std::vector<Reading> expect_readable(std::string_view place, const Design &design)
     {
         said(design); // draws it, and keeps the texts
-        const std::vector<Reading> readings = FrameReader(frame_, page_).read();
+        FrameReader reader(frame_, page_);
+        reader.set_picture(kPicture, picture_);
+        const std::vector<Reading> readings = reader.read();
         EXPECT_GT(readings.size(), 5U) << place;
         for (const Reading &one : readings)
         {
@@ -72,6 +86,121 @@ class LibraryInks : public hui::testing::ConsoleScenes
             EXPECT_GE(one.contrast, kLeast) << place << ", in " << theme_ << ": \"" << one.text
                                             << "\" at " << one.box.x << ", " << one.box.y;
         }
+        return readings;
+    }
+
+    // Over a picture that fills the screen, in the library and in a full screen
+    // view. It has a place as dark as a night and one as bright as snow:
+    // whatever stands on either can be read there, and names at a glance.
+    enum class Behind : std::uint8_t
+    {
+        own,   // the player's picture
+        title, // the one of the title in focus
+        cover, // its cover, blurred
+    };
+    static constexpr hui::library::PictureTones kTones{0x04060a, 0xfafafa};
+    // The player's own.
+    void put_a_picture_behind()
+    {
+        write(dir_ + "/background.png", "a background");
+        context_.wallpaper_texture = kPicture;
+        context_.wallpaper_tones = kTones;
+    }
+    void expect_readable_over(Behind what, float strength,
+                              std::initializer_list<const char *> views)
+    {
+        SCOPED_TRACE(::testing::Message() << (what == Behind::own     ? "the player's own"
+                                              : what == Behind::title ? "the title's"
+                                                                      : "its cover")
+                                          << ", " << strength);
+        const std::string pictures = dir_ + "/backdrops/";
+        ASSERT_TRUE(hui::save::ensure_directory(dir_ + "/backdrops"));
+        std::filesystem::remove(dir_ + "/background.png");
+        if (what == Behind::own)
+            write(dir_ + "/background.png", "a background");
+        for (hui::library::Title &one : library_.titles)
+        {
+            std::filesystem::remove(pictures + one.id + ".png");
+            if (what == Behind::title)
+                write(pictures + one.id + ".png", "a background");
+            one.texture = what == Behind::cover ? kPicture : 0;
+            one.tones = kTones;
+        }
+        context_.wallpaper_texture = what == Behind::own ? kPicture : 0;
+        context_.wallpaper_tones = context_.backdrop_tones = kTones;
+        frame_.glass_texture = 93; // panels that let through what is behind them
+        for (const std::string_view view : views)
+        {
+            hui::orion::LibraryPrefs prefs;
+            prefs.full_screen = view != "library";
+            prefs.full_screen_layout = view == "row" ? "row" : "view";
+            prefs.view = "grid";
+            prefs.blurred_covers = what == Behind::cover;
+            prefs.background_strength = strength;
+            context_.backdrop_texture = 0;
+            context_.backdrop_shown.clear();
+            auto design = show(prefs);
+            send(*design, idle(), 0.6f);
+            if (what == Behind::title)
+            {
+                ASSERT_TRUE(context_.backdrop_path.starts_with(pictures)) << view;
+                context_.backdrop_shown = context_.backdrop_path; // the shell has read it
+                context_.backdrop_texture = kPicture;
+            }
+            send(*design, idle(), 1.4f);
+            ASSERT_TRUE(draws(*design, kPicture)) << view;
+            for (const std::uint32_t tone : {kTones.dark, kTones.light})
+            {
+                picture_ = hui::gfx::Color::rgb(tone);
+                expect_names_at_a_glance(expect_readable(view, *design));
+            }
+        }
+    }
+    // The heading, and the names of titles beside, under and over covers.
+    void expect_names_at_a_glance(const std::vector<Reading> &readings)
+    {
+        // White on the teal of classic is no more than 5 to 1 as it is.
+        const float least = theme_ == "classic" ? 3.4f : 4.5f;
+        int seen = 0;
+        for (const Reading &one : readings)
+        {
+            for (const char *name : {"Library", "Glyph Garden", "Lantern Row"})
+            {
+                if (one.text != name && one.text != hui::ui::upper(name))
+                    continue;
+                ++seen;
+                EXPECT_GE(one.contrast, least)
+                    << theme_ << ": " << one.text << " at " << one.box.x << ", " << one.box.y;
+            }
+        }
+        EXPECT_GE(seen, 1) << "no name is on the screen";
+    }
+
+    // How well the line under this word is told from what is round it: the open
+    // one of the tabs that stand on the page has one. (Under the tabs the word
+    // may be on a cover too.)
+    float line_under_tab(const Design &design, const std::string &word)
+    {
+        said(design);
+        FrameReader reader(frame_, page_);
+        reader.set_picture(kPicture, picture_);
+        float best = 0.0f;
+        float highest = hui::gfx::kVirtualHeight;
+        for (const Reading &one : reader.read())
+        {
+            if (one.text != word || one.box.y > highest)
+                continue;
+            highest = one.box.y;
+            best = 0.0f;
+            const float foot = one.box.y + one.box.h;
+            const hui::gfx::Color page = reader.at(one.box.cx(), foot + 24.0f);
+            for (int down = 0; down < 20; ++down)
+            {
+                const float y = foot + static_cast<float>(down);
+                best = std::max(best, hui::testing::contrast_of(reader.at(one.box.cx(), y), page));
+            }
+        }
+        return best;
     }
 
     // A menu's entry, as the theme letters it (some write in capitals).
@@ -88,6 +217,8 @@ class LibraryInks : public hui::testing::ConsoleScenes
 
     std::string theme_;
     hui::gfx::Color page_;
+    static constexpr std::uint32_t kPicture = 91; // what is behind the library, all of
+    hui::gfx::Color picture_;                     // this colour
 };
 
 // The same in one of ORION's own themes.
@@ -98,17 +229,6 @@ class LibraryReading : public LibraryInks, public ::testing::WithParamInterface<
     {
         LibraryInks::SetUp();
         wear(GetParam(), page_of(GetParam()));
-    }
-
-    static hui::gfx::Color page_of(const std::string &id)
-    {
-        for (const hui::ui::Theme &theme : hui::ui::themes())
-        {
-            if (theme.id == id)
-                return theme.page;
-        }
-        ADD_FAILURE() << "no theme is called " << id;
-        return {};
     }
 };
 
@@ -251,6 +371,74 @@ TEST_P(LibraryReading, ATabsOwnViewInFullScreen)
         to_emulators(*design);
         send(*design, idle(), 1.5f);
         expect_readable("the emulated games", *design);
+    }
+}
+
+// Behind the library and both full screen views: the player's own picture, or
+// that of the title in focus, in light looks and in dark ones.
+TEST_P(LibraryReading, OverAnyPicture)
+{
+    expect_readable_over(Behind::own, 1.0f, {"library", "view"});
+    expect_readable_over(Behind::title, 1.0f, {"library", "row", "view"});
+}
+
+// And one the player has a little or a lot fainter, through which the page
+// shows, and the cover of a title that has none, blurred.
+TEST_F(LibraryInks, OverFaintPicturesAndBlurredCovers)
+{
+    for (const char *look : {"light", "orion", "classic"})
+    {
+        wear(look, page_of(look));
+        expect_readable_over(Behind::own, 1.0f, {"row"});
+        expect_readable_over(Behind::title, 0.6f, {"library", "row", "view"});
+        expect_readable_over(Behind::title, 0.4f, {"library", "row", "view"});
+        expect_readable_over(Behind::cover, 1.0f, {"library", "row", "view"});
+    }
+}
+
+// The tabs inside a tab are words on the page in every look: the line under
+// the open one is seen there too, or as well as the look has it on its own page
+// (a few have it pale).
+TEST_P(LibraryReading, TheLineUnderATabOverAnyPicture)
+{
+    put_a_picture_behind();
+    context_.wallpaper_texture = 0; // which is not read yet
+    auto design = show();
+    to_emulators(*design);
+    const float own = line_under_tab(*design, "GBA");
+    EXPECT_GT(own, 1.5f) << theme_;
+    context_.wallpaper_texture = kPicture;
+    send(*design, idle());
+    for (const std::uint32_t tone : {kTones.dark, kTones.light})
+    {
+        picture_ = hui::gfx::Color::rgb(tone);
+        EXPECT_GE(line_under_tab(*design, "GBA"), std::min(3.0f, own - 0.05f)) << theme_;
+    }
+}
+
+// The track the tabs lie on lets it through in some looks: the others are read
+// there as well as on the look's own page.
+TEST_F(LibraryInks, TabsOnATrackThatLetsAPictureThrough)
+{
+    put_a_picture_behind();
+    for (const char *look : {"blueprint", "acrylic"})
+    {
+        wear(look, page_of(look));
+        auto design = show();
+        send(*design, idle(), 1.0f);
+        for (const std::uint32_t tone : {kTones.dark, kTones.light})
+        {
+            picture_ = hui::gfx::Color::rgb(tone);
+            int seen = 0;
+            for (const Reading &one : expect_readable("the library", *design))
+            {
+                if (hui::ui::upper(one.text) != "FAVOURITES")
+                    continue;
+                ++seen;
+                EXPECT_GE(one.contrast, 4.4f) << look;
+            }
+            EXPECT_EQ(seen, 1) << look;
+        }
     }
 }
 

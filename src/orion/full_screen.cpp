@@ -9,6 +9,7 @@
 #include "ui/symbols.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -151,6 +152,9 @@ void FullScreen::set_theme(const ui::Theme &theme, const ui::Theme &covers,
                            const ui::CardLook &look, bool reduced_motion)
 {
     theme_ = theme;
+    PageInk page;
+    page.set_look(theme);
+    inks_ = page.inks();
     wear();
     style.reduced_motion = play_.style.reduced_motion = reduced_motion;
     for (ui::IconButton *button : {&search_, &settings_, &options_})
@@ -171,12 +175,21 @@ void FullScreen::set_theme(const ui::Theme &theme, const ui::Theme &covers,
     }
 }
 
-void FullScreen::set_picture(float amount)
+void FullScreen::set_inks(const PageInks &inks)
+{
+    inks_ = inks;
+    wear();
+}
+
+void FullScreen::set_picture(float amount, Color lightest)
 {
     amount = tween::clamp01(amount);
-    if (amount == picture_)
+    const bool same =
+        lightest.r == lightest_.r && lightest.g == lightest_.g && lightest.b == lightest_.b;
+    if (amount == picture_ && same)
         return;
     picture_ = amount;
+    lightest_ = lightest;
     wear();
 }
 
@@ -185,9 +198,6 @@ void FullScreen::set_picture(float amount)
 // drawn toward white until it can be read there.
 void FullScreen::wear()
 {
-    const auto own = [](Color on_page, Color ink) { return on_page.a > 0.0f ? on_page : ink; };
-    const Color text = own(theme_.page_text, theme_.text);
-    const Color muted = own(theme_.page_text_muted, theme_.text_muted);
     const Color night = ui::readable(theme_.page, Color::rgb(0xffffff), 18.0f);
     const auto worn = [&](Color ink, Color ground, float least)
     { return gfx::mix(ink, ui::readable(ink, ground, least), picture_); };
@@ -195,18 +205,26 @@ void FullScreen::wear()
     ui::Theme &theme = style.theme;
     theme = theme_;
     theme.page = gfx::mix(theme_.page, night, picture_);
-    theme.page_text = worn(text, night, 12.0f);
-    theme.page_text_muted = worn(muted, night, 7.0f);
-    theme.accent = worn(theme_.accent, night, 3.0f);
-    theme.focus = worn(theme_.focus, night, 3.0f);
+    theme.page_text = worn(inks_.text, night, 12.0f);
+    theme.page_text_muted = worn(inks_.muted, night, 7.0f);
+    theme.accent = worn(inks_.accent, night, 3.0f);
+    theme.focus = worn(inks_.focus, night, 3.0f);
     theme.on_secondary = worn(theme_.on_secondary, ui::opaque_over(night, theme_.secondary), 4.5f);
+    // What a light picture needs beyond the usual veils (draw_veils()), of which
+    // the end of a long name beside the tile has the least: two more, which are
+    // both half there.
+    constexpr float kThere = 0.4f;
+    const float needed =
+        veil_needed(ui::readable(inks_.text, night, 12.0f), night, lightest_, 4.5f, kThere);
+    more_ = picture_ > 0.0f ? 2.0f * (1.0f - std::sqrt((1.0f - needed) / (1.0f - kThere))) : 0.0f;
     play_.style.theme = options_.style.theme = theme;
     // The icons belong to the line they are on: in the ink of the tabs and
     // the clock, and not in the colour the look has for a button.
     search_.style.theme = theme;
     search_.style.theme.primary = search_.style.theme.on_primary = theme.page_text;
     settings_.style.theme = search_.style.theme;
-    glyphs_ = ui::GlyphStyle::frosted(theme.page_text, theme.page);
+    glyphs_ =
+        ui::GlyphStyle::frosted(theme.page_text, gfx::mix(inks_.ground, theme.page, picture_));
 }
 
 void FullScreen::set_layout(CoverShape shape, bool inner)
@@ -520,6 +538,11 @@ void FullScreen::draw_veils(gfx::DrawList &scene, float amount) const
     // Under the words, at the left and at the foot.
     scene.gradient_rect_h({0.0f, 0.0f, 1300.0f, height}, 0.0f, page(0.6f), page(0.0f));
     scene.gradient_rect({0.0f, 480.0f, width, height - 480.0f}, 0.0f, page(0.0f), page(0.8f));
+    if (more_ > 0.0f)
+    {
+        scene.gradient_rect({0.0f, 0.0f, width, 576.0f}, 0.0f, page(more_), page(0.0f));
+        scene.gradient_rect_h({0.0f, 0.0f, 1600.0f, height}, 0.0f, page(more_), page(0.0f));
+    }
 }
 
 void FullScreen::draw_corner(ui::Canvas &canvas, ui::Painter &paint) const

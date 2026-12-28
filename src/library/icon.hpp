@@ -70,8 +70,17 @@ bool side_strip(const Image &image);
 // Whether a picture was cut out round, as one of a disc is: clear in all four
 // corners, further in than the round shoulders of any cartridge.
 bool round_cut(const Image &image);
-// What a title keeps of its icon once that is decoded: its size, and what a
-// case takes from its left edge.
+// The shape of the screen, its width over its height.
+constexpr float kScreenShape = 16.0f / 9.0f;
+// The tones of a picture that fills a place of this shape, cropped in the
+// middle: the mean colours of its darkest sixteenth and of its lightest, by
+// patches about as large as a word on it. A star or a lamp hides none.
+PictureTones picture_tones(const Image &image, float shape);
+// Of two pictures that are seen by turns: the darker one's dark, the lighter
+// one's light.
+PictureTones widest(PictureTones a, PictureTones b);
+// What a title keeps of its icon once that is decoded: its size, its tones, and
+// what a case takes from its left edge.
 void describe_icon(const Image &image, Title *title);
 // Cuts off the rows and columns at a picture's edges with nothing in them:
 // the clear margin a disc or a cartridge was cut out with. A picture that is

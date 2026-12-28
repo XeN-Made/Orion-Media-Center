@@ -64,6 +64,7 @@
 #include "orion/look.hpp"
 #include "orion/monogram.hpp"
 #include "orion/missing_file.hpp"
+#include "orion/page_ink.hpp"
 #include "orion/picture_wishes.hpp"
 #include "orion/playtime.hpp"
 #include "orion/prefs.hpp"
@@ -1183,9 +1184,8 @@ class Library final : public app::Concept
         clock_ += dt;
         // The weather falls over the player's own picture, as they chose;
         // over the sky only at Christmas (Settings, Christmas look).
-        weather_.set_kind(context_.wallpaper_texture != 0 && !context_.wallpaper_path.empty()
-                              ? static_cast<orion::Weather::Kind>(
-                                    orion::picture_effect_index(prefs_.picture_effect))
+        weather_.set_kind(on_wallpaper() ? static_cast<orion::Weather::Kind>(
+                                               orion::picture_effect_index(prefs_.picture_effect))
                           : prefs_.christmas && context_.christmas ? orion::Weather::Kind::snow
                                                                    : orion::Weather::Kind::none);
         weather_.update(dt, context_.settings.reduced_motion || !shown_.motion);
@@ -1264,6 +1264,7 @@ class Library final : public app::Concept
         update_on_top(hidden ? InputFrame() : input, dt, feedback);
         // Before the page, which shows every case but the one the scene has.
         launch_scene_.update(dt);
+        follow_page_ink();
         update_full_screen(dt);
         tabs_.update(dt);
         subtabs_.update(dt);
@@ -1394,7 +1395,7 @@ class Library final : public app::Concept
             frame.backdrop.params[0] = drift * 6.0f;
             frame.backdrop.params[1] = std::sin(drift * 0.05f) * 40.0f;
         }
-        const bool own = context_.wallpaper_texture != 0 && !context_.wallpaper_path.empty();
+        const bool own = on_wallpaper();
         if (theme_.style == ui::SurfaceStyle::glass)
         {
             if (!own)
@@ -1508,6 +1509,7 @@ class Library final : public app::Concept
     {
         shown_ = shown_look();
         theme_ = orion::themed(shown_, themes_);
+        page_ink_.set_look(theme_);
         // The tabs as the usual view has them; the full screen view, further
         // down, lays them out its own way.
         tabs_.style = tabs_look_;
@@ -1560,13 +1562,75 @@ class Library final : public app::Concept
         {
             orion::FullScreen::style_tabs(&tabs_.style, &subtabs_.style);
             full_.set_theme(theme_, grid_.style.theme, grid_.style.card, reduced_);
-            return;
         }
-        // Between L1 and R1, which say there is more to either side.
-        tabs_.set_bounds({kMargin + kTabEdge, kTabsTop, kTabsWidth, 56.0f});
-        subtabs_.set_bounds({kMargin + kTabEdge, kSubTop, kTabsWidth, 44.0f});
-        tabs_.set_focused(false);
-        subtabs_.set_focused(false);
+        else
+        {
+            // Between L1 and R1, which say there is more to either side.
+            tabs_.set_bounds({kMargin + kTabEdge, kTabsTop, kTabsWidth, 56.0f});
+            subtabs_.set_bounds({kMargin + kTabEdge, kSubTop, kTabsWidth, 44.0f});
+            tabs_.set_focused(false);
+            subtabs_.set_focused(false);
+        }
+        wear_page_ink();
+    }
+
+    // What stands on the page goes with the pictures behind it, whatever the
+    // look (orion/page_ink.hpp); panels, menus and what lies over the library
+    // keep the look's own inks.
+    void follow_page_ink()
+    {
+        std::optional<orion::PagePicture> own;
+        if (on_wallpaper())
+            own = {context_.wallpaper_tones, 1.0f, orion::kOwnVeil};
+        std::optional<orion::PagePicture> title;
+        const float solid = prefs_.background_strength;
+        if (backdrop_alpha_ > 0.0f && !row_on_picture())
+        {
+            // The row has veils of its own, whose thinnest place lets a third through.
+            if (backdrop_drawn_.starts_with("file:"))
+                title = one_row()
+                            ? orion::PagePicture{context_.backdrop_tones, solid * 0.33f, {}}
+                            : orion::PagePicture{context_.backdrop_tones, solid, orion::kTitleVeil};
+            else if (const Title *cover = find_title(backdrop_drawn_.substr(5)); cover != nullptr)
+                title = {cover->tones, solid, orion::kCoverVeil};
+        }
+        if (page_ink_.set_pictures(own, title, tween::smoothstep(backdrop_alpha_)))
+            wear_page_ink();
+    }
+    void wear_page_ink()
+    {
+        const orion::PageInks &inks = page_ink_.inks();
+        theme_.page_text = inks.text;
+        theme_.page_text_muted = inks.muted;
+        for (ui::Theme *theme :
+             {&grid_.style.theme, &cases_.style.theme, &continue_.style.theme, &tabs_.style.theme,
+              &subtabs_.style.theme, &sort_.style.theme, &view_pick_.style.theme})
+        {
+            theme->page_text = inks.text;
+            theme->page_text_muted = inks.muted;
+            theme->focus = inks.focus;
+        }
+        // The track of the tabs and the pickers' fields may let the picture through.
+        const Color text = page_ink_.on_panel(theme_.text, theme_.surface_high);
+        const Color muted = page_ink_.on_panel(theme_.text_muted, theme_.surface_high);
+        for (ui::Theme *theme : {&tabs_.style.theme, &subtabs_.style.theme, &sort_.style.theme,
+                                 &view_pick_.style.theme})
+        {
+            theme->text = text;
+            theme->text_muted = muted;
+        }
+        // The line under the open one, where the tabs are words on the page.
+        for (ui::TabBar *row : {&tabs_, &subtabs_})
+            row->style.theme.primary = row->style.kind == ui::TabKind::underline
+                                           ? page_ink_.mark(theme_.primary)
+                                           : theme_.primary;
+        if (full())
+            full_.set_inks(inks);
+    }
+    // The player's own picture is behind everything.
+    bool on_wallpaper() const
+    {
+        return context_.wallpaper_texture != 0 && !context_.wallpaper_path.empty();
     }
 
     // The shape of the active tab's covers: the one chosen in Settings, else
@@ -1640,11 +1704,40 @@ class Library final : public app::Concept
     {
         return full() && prefs_.full_screen_row(active_key());
     }
+    // On that row a title's own picture is the page, made as dark as light inks
+    // need it. Not one that the player has faint: the look's page shows through
+    // it, and stays what it is.
+    bool row_on_picture() const
+    {
+        return one_row() && backdrop_drawn_.starts_with("file:") &&
+               prefs_.background_strength >= 0.5f;
+    }
+    // The lightest there is behind that row's veils. Through a picture that the
+    // player has a little faint shows the page, or their own picture.
+    Color lightest_behind_the_row() const
+    {
+        Color under = theme_.page;
+        const Color own = Color::rgb(context_.wallpaper_tones.light);
+        const Color black = Color::rgb(0x000000);
+        if (on_wallpaper() && ui::contrast_ratio(own, black) > ui::contrast_ratio(under, black))
+            under = own;
+        return gfx::mix({under.r, under.g, under.b, 1.0f},
+                        Color::rgb(context_.backdrop_tones.light), prefs_.background_strength);
+    }
     // What stands on the page itself is drawn in this theme: the look's, or
     // the full screen view's, whose page a picture may have turned dark.
     const ui::Theme &page_theme() const
     {
         return full() ? full_.style.theme : theme_;
+    }
+    // Words and marks in the look's accent there, and what they stand on.
+    Color page_accent() const
+    {
+        return full() ? full_.style.theme.accent : page_ink_.inks().accent;
+    }
+    Color page_ground() const
+    {
+        return full() ? full_.ground() : page_ink_.inks().ground;
     }
     // The covers, or Continue playing over them, have the focus: not the
     // pickers, nor the tabs, the icons and the buttons the full screen view has
@@ -3001,11 +3094,8 @@ class Library final : public app::Concept
         }
         full_.set_words(std::move(words));
         full_.set_case(full_case_wanted_);
-        // A look with a light page keeps it behind pictures the player has
-        // faint: they darken it too little for light ink. So it does behind a
-        // tab's own view, where a picture has the library's veil (draw_backdrop).
-        const bool faint = prefs_.background_strength < 0.5f;
-        full_.set_picture(faint || !row ? 0.0f : tween::smoothstep(backdrop_alpha_));
+        full_.set_picture(row_on_picture() ? tween::smoothstep(backdrop_alpha_) : 0.0f,
+                          lightest_behind_the_row());
         full_.set_buttons(row && !selecting_ && !arranging_);
         full_.set_query(query_, typing_ != Typing::search);
         full_clock_ -= dt;
@@ -10292,15 +10382,17 @@ class Library final : public app::Concept
         backdrop_alpha_ = std::clamp(backdrop_alpha_ + (in ? speed : -speed) * dt, 0.0f, 1.0f);
     }
 
-    // The player's picture fills the screen (cropped to it) under a light
-    // veil of the page colour, deeper at the bottom where the hints are.
+    // The player's picture fills the screen (cropped to it) under a veil of
+    // the page colour, as light as the words on it allow, and deeper at the
+    // bottom where the hints are.
     void draw_wallpaper(gfx::DrawList &scene) const
     {
         const Rect screen = {0.0f, 0.0f, gfx::kVirtualWidth, gfx::kVirtualHeight};
         scene.image(context_.wallpaper_texture, screen, fill_uv(context_.wallpaper_aspect),
                     Color::rgb(0xffffff), 0.0f);
-        scene.gradient_rect(screen, 0.0f, theme_.page.with_alpha(0.25f),
-                            theme_.page.with_alpha(0.6f));
+        const orion::Veil veil = page_ink_.own_veil();
+        scene.gradient_rect(screen, 0.0f, theme_.page.with_alpha(veil.top),
+                            theme_.page.with_alpha(veil.foot));
     }
 
     // The part of a picture of this aspect that fills the screen.
@@ -10333,9 +10425,15 @@ class Library final : public app::Concept
         if (backdrop_alpha_ <= 0.0f || backdrop_drawn_.empty())
             return;
         // Below full strength the sky and its clouds show through.
-        const float a = tween::smoothstep(backdrop_alpha_) * prefs_.background_strength;
+        const float seen = tween::smoothstep(backdrop_alpha_);
+        const float a = seen * prefs_.background_strength;
         const Rect screen = {0.0f, 0.0f, gfx::kVirtualWidth, gfx::kVirtualHeight};
-        const Color page = theme_.page;
+        const auto veiled = [&]()
+        {
+            const orion::Veil veil = page_ink_.title_veil();
+            scene.gradient_rect(screen, 0.0f, theme_.page.with_alpha(veil.top * seen),
+                                theme_.page.with_alpha(veil.foot * seen));
+        };
         if (backdrop_drawn_.rfind("file:", 0) == 0)
         {
             if (context_.backdrop_texture == 0)
@@ -10343,10 +10441,9 @@ class Library final : public app::Concept
             scene.image(context_.backdrop_texture, screen, fill_uv(context_.backdrop_aspect),
                         Color::rgb(0xffffff, a), 0.0f);
             if (one_row())
-                full_.draw_veils(scene, tween::smoothstep(backdrop_alpha_));
+                full_.draw_veils(scene, seen);
             else
-                scene.gradient_rect(screen, 0.0f, page.with_alpha(0.55f * a),
-                                    page.with_alpha(0.9f * a));
+                veiled();
             return;
         }
         const Title *title = find_title(backdrop_drawn_.substr(5));
@@ -10368,7 +10465,7 @@ class Library final : public app::Concept
                                 big.w, big.h};
             scene.image(title->texture, moved, uv, Color::rgb(0xffffff, 0.16f * a), 0.0f);
         }
-        scene.gradient_rect(screen, 0.0f, page.with_alpha(0.62f * a), page.with_alpha(0.93f * a));
+        veiled();
     }
 
     // The play records: what the launch helper wrote in ORION's folder
@@ -11495,7 +11592,7 @@ class Library final : public app::Concept
     {
         const ui::Fonts &fonts = context_.fonts;
         const float orbit = context_.settings.reduced_motion ? 0.8f : clock_ * 0.9f;
-        const Color accent = ui::readable(theme_.accent, theme_.page);
+        const Color accent = page_accent();
         // The small line at the top fades, at both its ends, where a note as
         // wide as the screen would leave half its words.
         constexpr float kTracking = 4.0f;
@@ -11560,7 +11657,7 @@ class Library final : public app::Concept
             return;
         list.push_opacity(seen);
         const float turn = context_.settings.reduced_motion ? 0.8f : clock_ * 4.0f;
-        const Color accent = page_theme().accent;
+        const Color accent = page_accent();
         list.ring(cx, 99.0f, 7.0f, 1.5f, accent.with_alpha(0.45f));
         list.circle(cx + std::cos(turn) * 7.0f, 99.0f + std::sin(turn) * 7.0f, 2.5f, accent);
         ui::text(list, fonts.semibold, text.c_str(), right, 105, 17, paint.page_text_muted(),
@@ -14006,7 +14103,7 @@ class Library final : public app::Concept
     {
         const ui::Theme &theme = on_page ? page_theme() : theme_;
         const Color ink = on_page && theme.page_text.a > 0.0f ? theme.page_text : theme.text;
-        return ui::GlyphStyle::frosted(ink, on_page ? theme.page : ui::solid_surface(theme));
+        return ui::GlyphStyle::frosted(ink, on_page ? page_ground() : ui::solid_surface(theme));
     }
 
     // The tab bar draws its own frosted track; this adds the same gloss, on
@@ -14324,6 +14421,7 @@ class Library final : public app::Concept
     std::string backdrop_drawn_;             // what is drawn now; it changes once faded out
     float backdrop_dwell_ = 0.0f;            // seconds the focus has rested on it
     float backdrop_alpha_ = 0.0f;
+    orion::PageInk page_ink_;           // the veils of the pictures behind, and the inks on them
     std::vector<std::string> tab_keys_; // the key of each tab, in tab order
     std::string preview_return_;        // the tab to go back to after a tab's preview
     std::vector<int> view_;             // indices into the library, in display order

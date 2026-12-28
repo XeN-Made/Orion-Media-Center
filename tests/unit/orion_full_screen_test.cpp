@@ -5,10 +5,13 @@
 #include "component_fixture.hpp"
 
 #include "orion/full_screen.hpp"
+#include "reading.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -680,6 +683,52 @@ TEST_F(OrionFullScreen, OnAPictureItCanBeReadInEveryLook)
         EXPECT_EQ(worn.page_text.r, own.r) << theme.name;
         EXPECT_EQ(worn.on_secondary.b, theme.on_secondary.b) << theme.name;
         EXPECT_EQ(tabs_.style.theme.page_text.r, own.r) << theme.name;
+    }
+}
+
+// A picture that is light somewhere has more of a veil toward the words: a long
+// name beside the tile is read to its end. It is as light as before where
+// nothing is written, and one that is dark all over is left as it is.
+TEST_F(OrionFullScreen, ALightPictureHasMoreOfAVeil)
+{
+    struct Look
+    {
+        float name;    // how well it is read, by its end
+        float nothing; // the same letters at the right, over the foot of the picture
+        std::size_t veils;
+    };
+    const auto look = [&](std::uint32_t lightest)
+    {
+        const gfx::Color picture = gfx::Color::rgb(lightest);
+        view_.set_picture(1.0f, picture);
+        list_.clear();
+        list_.keep_text(true);
+        view_.draw_veils(list_, 1.0f);
+        const std::size_t veils = list_.instances().size();
+        ui::Painter paint(list_, fonts_, view_.style.theme);
+        paint.label("the end", 720.0f, 292.0f, 30.0f, paint.page_text());
+        paint.label("nothing", 1750.0f, 700.0f, 30.0f, paint.page_text());
+        const std::vector<hui::testing::Reading> read =
+            hui::testing::FrameReader(list_, picture).read();
+        list_.keep_text(false);
+        EXPECT_EQ(read.size(), 2u);
+        return read.size() == 2 ? Look{read[0].contrast, read[1].contrast, veils} : Look{};
+    };
+    for (const ui::Theme &theme : ui::themes())
+    {
+        SCOPED_TRACE(theme.name);
+        view_.set_theme(theme, theme, ui::CardLook(), false);
+        const Look dark = look(0x202838);
+        EXPECT_GE(dark.name, 4.5f);
+        const Look light = look(0xf8f8f8);
+        EXPECT_GE(light.name, 4.4f);
+        EXPECT_LT(light.nothing, 2.5f);
+        EXPECT_EQ(light.veils, dark.veils + 2);
+        // Not where the picture is the page itself, a faint one.
+        view_.set_picture(0.0f, gfx::Color::rgb(0xf8f8f8));
+        list_.clear();
+        view_.draw_veils(list_, 1.0f);
+        EXPECT_EQ(list_.instances().size(), dark.veils);
     }
 }
 

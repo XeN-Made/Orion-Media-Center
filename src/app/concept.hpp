@@ -168,6 +168,7 @@ struct Context
     std::string backdrop_shown = {};
     std::uint32_t backdrop_texture = 0;
     float backdrop_aspect = 16.0f / 9.0f;
+    library::PictureTones backdrop_tones = {}; // where it fills the screen
     // The player's own picture in place of the sky, the same way: empty
     // frees it. A new wallpaper_version reads the same file again (a picture
     // replaced under the same name).
@@ -175,6 +176,7 @@ struct Context
     int wallpaper_version = 0;
     std::uint32_t wallpaper_texture = 0;
     float wallpaper_aspect = 16.0f / 9.0f;
+    library::PictureTones wallpaper_tones = {}; // one that moves: of its frames so far
 };
 
 // One frame of a design, back to front:

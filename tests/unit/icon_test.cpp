@@ -381,6 +381,105 @@ TEST(SideStrip, IsNothingAPictureTooSmallHas)
     EXPECT_FALSE(library::side_strip(cut));
 }
 
+// A picture of these colours, each pixel's by its place.
+template <class ColourAt> library::Image painted(int width, int height, ColourAt colour_at)
+{
+    library::Image image;
+    image.width = width;
+    image.height = height;
+    for (int i = 0; i < width * height; ++i)
+    {
+        const std::uint32_t colour = colour_at(i % width, i / width); // 0xAARRGGBB
+        image.rgba.insert(image.rgba.end(), {static_cast<std::uint8_t>(colour >> 16),
+                                             static_cast<std::uint8_t>(colour >> 8),
+                                             static_cast<std::uint8_t>(colour),
+                                             static_cast<std::uint8_t>(colour >> 24)});
+    }
+    return image;
+}
+constexpr library::PictureTones kNoTones;
+
+TEST(PictureTones, AreOfItsDarkestAndItsLightestPart)
+{
+    // Two thirds of it blue, a dark corner and a light one.
+    const library::Image image =
+        painted(320, 180,
+                [](int x, int y)
+                {
+                    if (y < 60)
+                        return x < 80 ? 0xff101808u : x >= 240 ? 0xfff0e8d0u : 0xff3050a0u;
+                    return 0xff3050a0u;
+                });
+    EXPECT_EQ(library::picture_tones(image, 16.0f / 9.0f),
+              (library::PictureTones{0x101808, 0xf0e8d0}));
+    EXPECT_EQ(library::picture_tones(painted(1, 1, [](int, int) { return 0xff123456u; }), 1.0f),
+              (library::PictureTones{0x123456, 0x123456}));
+}
+
+// A star in the night is no light ground, nor a wire before the sky a dark one.
+TEST(PictureTones, LeaveOutWhatNoWordStandsOn)
+{
+    const library::PictureTones night = library::picture_tones(
+        painted(640, 360, [](int x, int y) { return x % 160 < 6 && y == 100 ? ~0u : 0xff000000u; }),
+        16.0f / 9.0f);
+    EXPECT_EQ(night.dark, 0x000000u);
+    EXPECT_LT(night.light, 0x101010u);
+    const library::PictureTones sky = library::picture_tones(
+        painted(640, 360, [](int, int y) { return y == 100 ? 0xff000000u : ~0u; }), 16.0f / 9.0f);
+    EXPECT_GT(sky.dark, 0xd0d0d0u);
+    EXPECT_EQ(sky.light, 0xffffffu);
+}
+
+// A square picture that fills the screen loses a strip above and one below, a
+// long one its ends; and what is clear in it is not seen.
+TEST(PictureTones, AreOfWhatIsSeen)
+{
+    const library::Image square =
+        painted(320, 320, [](int, int y) { return y < 60 || y >= 260 ? ~0u : 0xff204020u; });
+    EXPECT_EQ(library::picture_tones(square, 16.0f / 9.0f),
+              (library::PictureTones{0x204020, 0x204020}));
+    EXPECT_EQ(library::picture_tones(square, 1.0f), (library::PictureTones{0x204020, 0xffffff}));
+    const library::Image strip = painted(
+        600, 90, [](int x, int) { return x < 200 || x >= 400 ? 0xff000000u : 0xffc0c0c0u; });
+    EXPECT_EQ(library::picture_tones(strip, 16.0f / 9.0f),
+              (library::PictureTones{0xc0c0c0, 0xc0c0c0}));
+    const library::Image cut_out =
+        painted(320, 180, [](int x, int) { return x < 160 ? 0x00ffffffu : 0xff406080u; });
+    EXPECT_EQ(library::picture_tones(cut_out, 16.0f / 9.0f),
+              (library::PictureTones{0x406080, 0x406080}));
+    EXPECT_EQ(library::picture_tones(painted(32, 18, [](int, int) { return 0x00ffffffu; }), 1.0f),
+              kNoTones);
+}
+
+TEST(PictureTones, AreNoneOfAPictureThatIsNotAllThere)
+{
+    EXPECT_EQ(library::picture_tones(library::Image{}, 1.0f), kNoTones);
+    library::Image cut = painted(32, 18, [](int, int) { return 0xff406080u; });
+    EXPECT_EQ(library::picture_tones(cut, 0.0f), kNoTones);
+    cut.rgba.resize(cut.rgba.size() / 2);
+    EXPECT_EQ(library::picture_tones(cut, 1.0f), kNoTones);
+}
+
+TEST(PictureTones, OfPicturesByTurnsAreTheWidest)
+{
+    const library::PictureTones red{0x800000, 0xff4040};
+    const library::PictureTones green{0x104010, 0x60ff60};
+    EXPECT_EQ(library::widest(red, green), (library::PictureTones{0x800000, 0x60ff60}));
+    EXPECT_EQ(library::widest(green, red), (library::PictureTones{0x800000, 0x60ff60}));
+    EXPECT_EQ(library::widest(kNoTones, red), red);
+    EXPECT_EQ(library::widest(green, kNoTones), green);
+}
+
+// A cover's are kept with its title: blurred, it may fill the screen behind it.
+TEST(PictureTones, OfACoverAreItsTitles)
+{
+    library::Title title;
+    EXPECT_EQ(title.tones, kNoTones);
+    library::describe_icon(
+        painted(64, 64, [](int x, int) { return x < 32 ? 0xff000000u : 0xffffffffu; }), &title);
+    EXPECT_EQ(title.tones, (library::PictureTones{0x000000, 0xffffff}));
+}
+
 // A photograph with soft edges in a JPEG: colours above, how solid below. The
 // noise a JPEG has where nothing is, and where all of it is, is taken off.
 TEST(TitleIcon, JoinsAPictureWithHowSolidItIs)

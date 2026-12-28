@@ -115,9 +115,10 @@ inline float room_beside(const app::Frame &frame, const std::string &text)
 // ground is worked out as the graphics chip would: every shape under a text
 // laid over the page's colour, in order, at points along the text. Pictures
 // are not known here and count for nothing (a text on a cover is read as on
-// what lies under it); neither does the blur of frosted glass, whose tint
-// does. A text too small to see is left out, and one that something was
-// drawn over says how much of it is left (`seen`).
+// what lies under it) unless they are said to be of one colour
+// (set_picture); neither does the blur of frosted glass, whose tint does. A
+// text too small to see is left out, and one that something was drawn over
+// says how much of it is left (`seen`).
 class FrameReader
 {
   public:
@@ -127,6 +128,12 @@ class FrameReader
     }
     FrameReader(const gfx::DrawList &list, gfx::Color page) : lists_{&list}, page_(page)
     {
+    }
+    // Wherever this texture is drawn, whole, it is this colour.
+    void set_picture(std::uint32_t texture, gfx::Color colour)
+    {
+        picture_ = texture;
+        picture_colour_ = colour;
     }
 
     std::vector<Reading> read() const
@@ -180,7 +187,8 @@ class FrameReader
         return std::hypot(std::max(dx, 0.0f), std::max(dy, 0.0f)) +
                std::min(std::max(dx, dy), 0.0f) - r;
     }
-    static gfx::Color lay(gfx::Color ground, const gfx::Instance &shape, float x, float y)
+    gfx::Color lay(gfx::Color ground, const gfx::Instance &shape, std::uint32_t texture, float x,
+                   float y) const
     {
         const auto kind = static_cast<gfx::Shape>(static_cast<int>(shape.params[3]));
         // Most shapes are nowhere near (a quad's rect is two of its corners).
@@ -256,6 +264,10 @@ class FrameReader
             }
             return in ? over(ground, gfx::mix(top, bottom, 0.5f)) : ground;
         }
+        case gfx::Shape::image:
+            return texture == picture_ && outside(shape.rect, shape.params[0], x, y) <= 0.0f
+                       ? over(ground, picture_colour_.with_alpha(top.a))
+                       : ground;
         default:
             return ground;
         }
@@ -286,8 +298,8 @@ class FrameReader
     }
     static constexpr std::uint32_t kAll = std::numeric_limits<std::uint32_t>::max();
     // The colour a point has once a stretch of a list's shapes is laid on it.
-    static gfx::Color ground_at(const gfx::DrawList &list, std::uint32_t from, std::uint32_t before,
-                                gfx::Color ground, float x, float y)
+    gfx::Color ground_at(const gfx::DrawList &list, std::uint32_t from, std::uint32_t before,
+                         gfx::Color ground, float x, float y) const
     {
         bool begun = from == 0;
         for (const gfx::Run &run : list.runs())
@@ -313,7 +325,7 @@ class FrameReader
                         ground = lay_triangle(list, i, ground, x, y);
                 }
                 else if (i >= from && i < before)
-                    ground = lay(ground, list.instances()[i], on.x, on.y);
+                    ground = lay(ground, list.instances()[i], run.texture, on.x, on.y);
             }
         }
         return ground;
@@ -423,6 +435,8 @@ class FrameReader
 
     std::vector<const gfx::DrawList *> lists_;
     gfx::Color page_;
+    std::uint32_t picture_ = std::numeric_limits<std::uint32_t>::max(); // none
+    gfx::Color picture_colour_ = gfx::Color::rgb(0x000000);
 };
 
 } // namespace hui::testing

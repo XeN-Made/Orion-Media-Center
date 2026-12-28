@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "orion/page_ink.hpp"
 #include "orion/prefs.hpp"
 #include "ui/components/button.hpp"
 #include "ui/components/carousel.hpp"
@@ -92,11 +93,15 @@ class FullScreen
     // corners, their ring and their glow (the grid's).
     void set_theme(const ui::Theme &theme, const ui::Theme &covers, const ui::CardLook &look,
                    bool reduced_motion);
-    // How much of a picture fills the screen behind it, 0 to 1. On one the
-    // page is dark and its ink light, as on the console's own home screen: a
-    // look whose page is white would hide the picture under white, or could
-    // not be read on it.
-    void set_picture(float amount);
+    // What is written on the page is drawn in, where a picture is behind it
+    // that has the library's veil and not this view's: the player's own, or a
+    // title's under a tab's own view. set_theme() takes the look's again.
+    void set_inks(const PageInks &inks);
+    // How much of a picture fills the screen behind it, 0 to 1, and how light
+    // it is where it is lightest. On one the page is dark and its ink light, as
+    // on the console's own home screen: a look whose page is white would hide
+    // the picture under white, or could not be read on it.
+    void set_picture(float amount, gfx::Color lightest = gfx::Color::rgb(0x000000));
     // The shape of the tab's covers, and whether it has tabs inside it, whose
     // line moves the row down.
     void set_layout(CoverShape shape, bool inner);
@@ -191,6 +196,11 @@ class FullScreen
     // The light it stands in, of this colour. In the scene, under the case.
     void draw_light(gfx::DrawList &scene, gfx::Color colour) const;
 
+    // What its button caps stand on.
+    gfx::Color ground() const
+    {
+        return glyphs_.ground;
+    }
     // Where a menu about the title in focus opens.
     gfx::Rect menu_anchor() const;
     // Where the icons, and what was searched for before them, begin.
@@ -213,8 +223,11 @@ class FullScreen
     void draw_words(ui::Canvas &canvas, ui::Painter &paint) const;
 
     ui::Theme theme_ = ui::default_theme(); // the look's own
+    PageInks inks_;                         // on its page, where no picture has this view's veil
     float picture_ = 0.0f;
-    ui::GlyphStyle glyphs_ = ui::GlyphStyle::dark(); // of the button that clears a search
+    gfx::Color lightest_ = gfx::Color::rgb(0x000000); // of the picture
+    float more_ = 0.0f;                               // veil, that it is so light
+    ui::GlyphStyle glyphs_ = ui::GlyphStyle::dark();  // of the button that clears a search
     ui::IconButton search_;
     ui::IconButton settings_;
     ui::PushButton play_;
