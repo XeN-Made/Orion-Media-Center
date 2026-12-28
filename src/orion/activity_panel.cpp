@@ -7,6 +7,8 @@
 #include "core/i18n.hpp"
 #include "ui/components/action_glyph.hpp"
 #include "ui/components/component.hpp"
+#include "ui/components/overlay.hpp"
+#include "ui/components/progress.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/widgets.hpp"
 
@@ -25,17 +27,20 @@ constexpr float kHintRoom = 62.0f; // under the jobs, for the hint
 constexpr float kRow = 116.0f;     // the name, the bar, and the speed under it
 constexpr float kBarRow = 84.0f;   // the name and the bar
 constexpr float kLine = 56.0f;     // waiting or finished: the name and a word
+constexpr float kNextLine = 30.0f; // each line more of that
+constexpr int kMostLines = 3;
 constexpr float kText = 26.0f;
 constexpr float kDetail = 22.0f;
 
 // Under this, an average says more about the start than the speed.
 constexpr double kFirstSeconds = 3.0;
 
-float row_height(const ActivityJob &job)
+// What became of a job that does not run.
+std::string word_of(ActivityState state)
 {
-    if (job.state != ActivityState::running)
-        return kLine;
-    return job.detail.empty() ? kBarRow : kRow;
+    if (state == ActivityState::waiting)
+        return i18n::tr("Waiting");
+    return state == ActivityState::done ? i18n::tr("Done") : i18n::tr("Failed");
 }
 
 } // namespace
@@ -46,7 +51,7 @@ std::string transfer_speed(std::uint64_t done, std::uint64_t total, double secon
         return {};
     const double per_second = static_cast<double>(done) / seconds;
     char speed[32];
-    std::snprintf(speed, sizeof(speed), "%.1f", per_second / (1024.0 * 1024.0));
+    std::snprintf(speed, sizeof(speed), "%.1f", per_second / 1e6);
     std::string text = i18n::trf("{0} MB/s", {speed});
     if (total <= done)
         return text;
@@ -63,18 +68,26 @@ std::string transfer_speed(std::uint64_t done, std::uint64_t total, double secon
 
 std::string megabytes(std::uint64_t bytes)
 {
-    return std::to_string((bytes + 512u * 1024u) / (1024u * 1024u)) + " MB";
+    return std::to_string((bytes + 500'000u) / 1'000'000u) + " MB";
 }
 
 std::string size_text(std::uint64_t bytes)
 {
-    constexpr std::uint64_t kGb = 1024ull * 1024ull * 1024ull;
+    constexpr std::uint64_t kGb = 1'000'000'000u;
     if (bytes < kGb)
         return megabytes(bytes);
     char text[32];
     std::snprintf(text, sizeof(text), "%.1f GB",
                   static_cast<double>(bytes) / static_cast<double>(kGb));
     return text;
+}
+
+std::string moving_art_text(int done, int total)
+{
+    if (total <= 0)
+        return i18n::tr("Copying box art…");
+    return i18n::trf("Copying box art  ·  {0} of {1}",
+                     {std::to_string(std::min(done, total)), std::to_string(total)});
 }
 
 std::vector<ActivityJob> activity_jobs(const ActivityNow &now)
@@ -99,6 +112,7 @@ std::vector<ActivityJob> activity_jobs(const ActivityNow &now)
                       : trf("Installing {0}…", {now.install_name}),
             total > 0 ? std::min(1.0f, static_cast<float>(done) / static_cast<float>(total))
                       : -1.0f);
+        out.back().name = now.install_name;
         out.back().detail = transfer_speed(done, total, now.install_seconds);
     }
     if (now.sending)
@@ -108,9 +122,29 @@ std::vector<ActivityJob> activity_jobs(const ActivityNow &now)
         add(trf("Sending {0} to the console's installer  ·  {1} of {2}",
                 {now.package_name, size_text(sent), size_text(size)}),
             size > 0 ? static_cast<float>(sent) / static_cast<float>(size) : -1.0f);
+        out.back().name = now.package_name;
+        if (!now.package_trouble.empty())
+        {
+            out.back().detail = trf("Network drive: {0}", {now.package_trouble});
+            out.back().names = now.package_trouble;
+        }
     }
-    if (now.romm_downloading)
-        add(trf("Downloading {0} from RomM  ·  {1}", {now.romm_name, megabytes(now.romm_written)}));
+    if (now.uninstalling)
+    {
+        add(trf("Asking the console to uninstall {0}…", {now.uninstall_name}));
+        out.back().name = now.uninstall_name;
+    }
+    if (!now.deleting.empty())
+    {
+        add(trf("Deleting {0}…", {now.deleting.front()}));
+        out.back().name = now.deleting.front();
+    }
+    if (now.fetching)
+    {
+        add(fetching_text(now.fetch, now.fetch_name, megabytes(now.fetched)));
+        out.back().name = now.fetch_name;
+        out.back().fetch = true;
+    }
     if (now.updating && now.unpacking)
         add(trf("Checking and unpacking ORION {0}…", {now.update_version}));
     else if (now.updating)
@@ -139,6 +173,8 @@ std::vector<ActivityJob> activity_jobs(const ActivityNow &now)
                        std::to_string(now.art_jobs)}),
             now.art_jobs > 0 ? static_cast<float>(now.art_done) / static_cast<float>(now.art_jobs)
                              : -1.0f);
+        if (!waiting.empty())
+            out.back().name = waiting.front();
         if (waiting.size() > 1)
         {
             std::string next = waiting[1];
@@ -148,8 +184,14 @@ std::vector<ActivityJob> activity_jobs(const ActivityNow &now)
             out.back().detail = more > 0
                                     ? trf("Next: {0} and {1} more", {next, std::to_string(more)})
                                     : trf("Next: {0}", {next});
+            out.back().names = std::move(next);
         }
     }
+    if (now.moving_art)
+        add(moving_art_text(now.art_moved, now.art_to_move),
+            now.art_to_move > 0 ? std::min(1.0f, static_cast<float>(now.art_moved) /
+                                                     static_cast<float>(now.art_to_move))
+                                : -1.0f);
     if (now.romm_listing)
     {
         add(now.romm_total > 0
@@ -167,6 +209,16 @@ std::vector<ActivityJob> activity_jobs(const ActivityNow &now)
     if (now.pictures)
         add(tr("Copying HD pictures…"));
     // Then what waits its turn, then what ended, the latest first.
+    for (std::size_t i = 1; i < now.deleting.size(); ++i)
+    {
+        add(trf("Delete {0}", {now.deleting[i]}));
+        out.back().state = ActivityState::waiting;
+    }
+    for (const std::string &name : now.apps_waiting)
+    {
+        add(trf("Uninstall {0}", {name}));
+        out.back().state = ActivityState::waiting;
+    }
     for (const std::string &path : now.packages_waiting)
     {
         add(trf("Install {0}", {path}));
@@ -218,15 +270,24 @@ bool ActivityPanel::has_finished() const
         { return job.state == ActivityState::done || job.state == ActivityState::failed; });
 }
 
+float ActivityPanel::row_height(std::size_t row) const
+{
+    const ActivityJob &job = jobs_[row];
+    if (job.state == ActivityState::running)
+        return job.detail.empty() ? kBarRow : kRow;
+    const int lines = row < row_lines_.size() ? row_lines_[row] : 1;
+    return kLine + kNextLine * static_cast<float>(lines - 1);
+}
+
 int ActivityPanel::last_first() const
 {
     float below = 0.0f;
     int first = static_cast<int>(jobs_.size());
     while (first > 0 &&
-           below + row_height(jobs_[static_cast<std::size_t>(first - 1)]) <= rows_height_ + 0.5f)
+           below + row_height(static_cast<std::size_t>(first - 1)) <= rows_height_ + 0.5f)
     {
         --first;
-        below += row_height(jobs_[static_cast<std::size_t>(first)]);
+        below += row_height(static_cast<std::size_t>(first));
     }
     return first;
 }
@@ -286,6 +347,27 @@ void ActivityPanel::draw_content(ui::Canvas &canvas, const gfx::Rect &area) cons
         paint.body(i18n::tr("Nothing is installing or downloading"), area.x, area.y + 40.0f, kText,
                    theme.text_muted);
     rows_height_ = area.h - kHintRoom;
+    const auto measured = [&paint](float size)
+    { return [&paint, size](std::string_view text) { return paint.body_width(text, size); }; };
+    // What waits or has ended is read whole: a line, or the few it takes,
+    // beside the word at the right that says which of the three it is.
+    float word_room = 0.0f;
+    for (const ActivityState state :
+         {ActivityState::waiting, ActivityState::done, ActivityState::failed})
+        word_room = std::max(word_room, paint.label_width(word_of(state), kDetail));
+    const float ended_room = area.w - word_room - 32.0f;
+    const auto ended = [&](const ActivityJob &job)
+    {
+        if (paint.body_width(job.text, kDetail) <= ended_room)
+            return std::vector<std::string>{job.text};
+        return ui::wrap_body(paint, job.text, kDetail, ended_room, kMostLines);
+    };
+    row_lines_.assign(jobs_.size(), 1);
+    for (std::size_t i = 0; i < jobs_.size(); ++i)
+    {
+        if (jobs_[i].state != ActivityState::running)
+            row_lines_[i] = std::max(1, static_cast<int>(ended(jobs_[i]).size()));
+    }
     // A refused scroll nudges the rows, as a list does at its ends.
     const float nudge =
         reduced_motion_ ? 0.0f : std::sin(pulse_.value * 18.0f) * 8.0f * pulse_.value;
@@ -295,7 +377,7 @@ void ActivityPanel::draw_content(ui::Canvas &canvas, const gfx::Rect &area) cons
     for (int i = first_; i < static_cast<int>(jobs_.size()); ++i)
     {
         const ActivityJob &job = jobs_[static_cast<std::size_t>(i)];
-        const float height = row_height(job);
+        const float height = row_height(static_cast<std::size_t>(i));
         if (top + height > bottom)
             break;
         last = i;
@@ -303,22 +385,27 @@ void ActivityPanel::draw_content(ui::Canvas &canvas, const gfx::Rect &area) cons
         top += height;
         if (job.state != ActivityState::running)
         {
-            // A line: the name, and at the right what became of it.
+            // The name, and at the right what became of it.
             const bool waiting = job.state == ActivityState::waiting;
-            const std::string word = waiting                            ? i18n::tr("Waiting")
-                                     : job.state == ActivityState::done ? i18n::tr("Done")
-                                                                        : i18n::tr("Failed");
+            const std::string word = word_of(job.state);
+            const gfx::Color done = ui::readable(theme.accent, ui::solid_surface(theme));
             const gfx::Color tone = waiting                            ? theme.text_muted
-                                    : job.state == ActivityState::done ? theme.accent
+                                    : job.state == ActivityState::done ? done
                                                                        : theme.text;
-            const float word_w = paint.label_width(word, kDetail);
-            paint.body(ui::fit_body(paint, job.text, kDetail, area.w - word_w - 32.0f), area.x,
-                       y + 34.0f, kDetail, waiting ? theme.text_muted : theme.text);
-            paint.label(word, area.x + area.w - word_w, y + 34.0f, kDetail, tone);
+            float baseline = y + 34.0f;
+            paint.label(word, area.x + area.w - paint.label_width(word, kDetail), baseline, kDetail,
+                        tone);
+            for (const std::string &line : ended(job))
+            {
+                paint.body(line, area.x, baseline, kDetail,
+                           waiting ? theme.text_muted : theme.text);
+                baseline += kNextLine;
+            }
             continue;
         }
-        const std::string text = ui::fit_body(paint, job.text, kText, area.w);
-        paint.body(text, area.x, y + 34.0f, kText, theme.text);
+        // One line, whatever the game is called: how far it is stays.
+        paint.body(ui::fit_part(job.text, job.name, area.w, measured(kText), ui::fit_name), area.x,
+                   y + 34.0f, kText, theme.text);
         const gfx::Rect track{area.x, y + 54.0f, area.w, 10.0f};
         if (job.progress >= 0.0f)
             paint.progress(track, std::clamp(job.progress, 0.0f, 1.0f));
@@ -332,8 +419,8 @@ void ActivityPanel::draw_content(ui::Canvas &canvas, const gfx::Rect &area) cons
             canvas.list.rounded_rect({x, track.y, span, track.h}, track.h * 0.5f, theme.accent);
         }
         if (!job.detail.empty())
-            paint.body(ui::fit_body(paint, job.detail, kDetail, area.w), area.x, y + 92.0f, kDetail,
-                       theme.text_muted);
+            paint.body(ui::fit_part(job.detail, job.names, area.w, measured(kDetail)), area.x,
+                       y + 92.0f, kDetail, theme.text_muted);
     }
     // The foot: which rows show when not all fit, Square to clear the
     // finished ones, Circle to close.

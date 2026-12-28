@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "orion/fetch_text.hpp"
 #include "ui/components/sheet.hpp"
 
 #include <cstdint>
@@ -29,9 +30,12 @@ enum class ActivityState : unsigned char
 struct ActivityJob
 {
     std::string text;       // "Installing Moon Garden  ·  1.2 GB of 31.8 GB"
+    std::string name;       // of it, what gives way where it is too long: "Moon Garden"
     float progress = -1.0f; // 0..1, or below 0 when the end is not known
     std::string detail;     // under the bar: its speed and time left, or empty
+    std::string names;      // of that, what gives way: the games that come next
     ActivityState state = ActivityState::running;
+    bool fetch = false; // from a server: the library counts its bytes on a card
 };
 
 // "24.3 MB/s  ·  about 26 min left": the average speed since a transfer
@@ -40,7 +44,9 @@ struct ActivityJob
 std::string transfer_speed(std::uint64_t done, std::uint64_t total, double seconds);
 
 // A size as people read it: "850 MB", "12.4 GB"; and to the nearest megabyte
-// whatever its size: "12 MB".
+// whatever its size: "12 MB". In powers of 1000, as the space on a drive is
+// (format_bytes) and as the console counts: a game and the room there is for
+// it were told by two measures.
 std::string size_text(std::uint64_t bytes);
 std::string megabytes(std::uint64_t bytes);
 
@@ -60,10 +66,18 @@ struct ActivityNow
     std::string package_name;
     std::uint64_t package_sent = 0;
     std::uint64_t package_size = 0;
-    // A game coming from RomM.
-    bool romm_downloading = false;
-    std::string romm_name;
-    std::uint64_t romm_written = 0;
+    bool package_read = false;   // whole: the rest is the console's
+    std::string package_trouble; // why its drive does not give more of it
+    // An installed app the system is asked to take away.
+    bool uninstalling = false;
+    std::string uninstall_name;
+    // Games that are folders, being deleted: their names, in turn.
+    std::vector<std::string> deleting;
+    // A game coming from RomM or from a network drive, or a save of one.
+    bool fetching = false;
+    Fetch fetch = Fetch::romm_game;
+    std::string fetch_name; // the game's
+    std::uint64_t fetched = 0;
     // An ORION update: its ZIP comes, then it is checked and unpacked.
     bool updating = false;
     bool unpacking = false;
@@ -76,6 +90,10 @@ struct ActivityNow
     int art_done = 0;
     int art_jobs = 0;
     std::vector<std::string> art_waiting;
+    // Box art comes along to another folder (orion/art_move.hpp).
+    bool moving_art = false;
+    int art_moved = 0;
+    int art_to_move = 0; // 0: being counted
     // RomM's games being listed.
     bool romm_listing = false;
     int romm_games = 0;
@@ -83,11 +101,15 @@ struct ActivityNow
     bool scanning = false;                     // emulators and their games are looked for
     bool backgrounds = false;                  // game backgrounds are copied
     bool pictures = false;                     // HD pictures are copied
+    std::vector<std::string> apps_waiting;     // to be uninstalled: their names, in turn
     std::vector<std::string> packages_waiting; // their paths, in turn
     std::vector<std::string> romm_waiting;     // their names, in turn
     // What ended, the latest first: read during the call, not kept.
     std::span<const ActivityJob> finished;
 };
+
+// How far box art is on its way to another folder: Settings says it as well.
+std::string moving_art_text(int done, int total);
 
 // The jobs Activity lists for it, the most wanted first: what runs, then
 // what waits its turn, then what ended. The status line shows the first.
@@ -95,8 +117,9 @@ std::vector<ActivityJob> activity_jobs(const ActivityNow &now);
 
 // A sheet in the middle of the screen with every job, a bar under each, the
 // way the console's Downloads lists them: the running ones, then the ones
-// waiting, then the ones finished (a line each). Up and down scroll a list
-// longer than the sheet; Square asks for the finished ones to be cleared.
+// waiting, then the ones finished, whole: the reason one failed stands at the
+// end. Up and down scroll a list longer than the sheet; Square asks for the
+// finished ones to be cleared.
 // L3 opens it from anywhere in ORION; Circle (or L3 again) closes it. The
 // screen hands it the jobs each frame.
 //
@@ -144,6 +167,7 @@ class ActivityPanel
   private:
     void draw_content(ui::Canvas &canvas, const gfx::Rect &area) const;
     bool has_finished() const;
+    float row_height(std::size_t row) const;
     // The last first row that still fills the sheet: scrolling stops there.
     int last_first() const;
 
@@ -153,7 +177,8 @@ class ActivityPanel
     float clock_ = 0.0f;
     // The room for rows, known once the sheet has laid out: kept as it draws.
     mutable float rows_height_ = 600.0f;
-    int first_ = 0; // the row at the top
+    mutable std::vector<int> row_lines_; // how many lines each row's text takes
+    int first_ = 0;                      // the row at the top
     bool clear_asked_ = false;
     bool reduced_motion_ = false;
 };
