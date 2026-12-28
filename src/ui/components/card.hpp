@@ -24,6 +24,7 @@ struct CardItem
 {
     std::string title;
     std::string subtitle;
+    std::string subtitle_short;    // stands in for one too long for the card, when given
     std::string badge;             // a short pill in a corner of the art ("NEW", "4K")
     std::uint32_t texture = 0;     // the artwork; 0 draws the placeholder gradient
     gfx::Rect uv = gfx::kFullUv;   // gfx::kCanvasUv for textures you rendered into
@@ -34,9 +35,17 @@ struct CardItem
     float progress = -1.0f;        // 0..1 draws a bar along the bottom of the art
     bool selected = false;         // draws the check
     bool disabled = false;         // dimmed; containers refuse confirm on it
-    // No surface under the art: for a picture that does not fill it (a box
-    // among square icons), drawn by the `art` slot straight on the page.
+    // No surface under the art: for one that is a thing of its own (a box in
+    // perspective), drawn by the `art` slot straight on the page.
     bool bare = false;
+    // How much it gets of the light round the card in focus, 0..1. That lies
+    // under the picture: where this does not fill its place (a box that is
+    // turning) the light shows beside it, as a box of its own.
+    float light = 1.0f;
+    // Its picture is somewhere else for now, where the screen draws it: what
+    // lies under, on and round a picture is gone with it, and the words under
+    // it stay.
+    bool away = false;
     int tag = 0; // yours
 };
 
@@ -81,6 +90,8 @@ struct CardLook
     float check_size = 30.0f;
     // ---- focus ----
     float focus_scale = 1.06f;         // size at full focus; 1 keeps it still
+    float grow_from = 0.5f;            // what stays where it is as it grows: 0 its top edge,
+                                       // 0.5 its middle, 1 its bottom edge
     float lift = 6.0f;                 // pixels it rises at full focus
     float press_scale = 0.04f;         // how far a press pushes it back in
     bool shadow = true;                // a soft shadow grows under it (soft, flat and glass themes)
@@ -108,6 +119,13 @@ struct CardState
 using CardArt = std::function<void(Canvas &canvas, const gfx::Rect &art, float radius,
                                    const CardItem &item, float focus)>;
 
+// Says where an item's picture is in the rectangle the card has for its art,
+// for a collection whose cards are one size and whose pictures are not (a wide
+// box among square icons). The picture, the surface under it, its marks, its
+// shadow and the focus keep to that; the words stay under the whole. It may
+// reach a little past `art`.
+using CardPlace = std::function<gfx::Rect(const CardItem &item, const gfx::Rect &art)>;
+
 // ---- measuring ----
 // The room the text takes under the art (0 unless CardText::below).
 float card_text_height(const CardLook &look);
@@ -117,6 +135,15 @@ float card_height(const CardLook &look, float width);
 gfx::Rect card_art(const CardLook &look, const gfx::Rect &card);
 // What the focus surrounds: the plate when there is one, the art otherwise.
 gfx::Rect card_frame(const CardLook &look, const gfx::Rect &card);
+// The same for an item whose picture has a place of its own (no slot: as above).
+gfx::Rect card_frame(const CardLook &look, const gfx::Rect &card, const CardItem &item,
+                     const CardPlace &place);
+// Whether that is there to be surrounded: not where the picture is away, and
+// the card has no plate.
+bool card_stands(const CardLook &look, const CardItem &item);
+// Part of the way from one frame to another (0: a, 1: b), for the one focus
+// indicator that glides between cards whose frames differ.
+gfx::Rect card_between(const gfx::Rect &a, const gfx::Rect &b, float t);
 // The corner of that frame in this theme.
 float card_radius(const ComponentStyle &style, const CardLook &look, const gfx::Rect &frame);
 // The scale and the rise of a card in a state (1 and 0 under reduced motion).
@@ -127,10 +154,11 @@ float card_lift(const ComponentStyle &style, const CardLook &look, const CardSta
 float card_ring_reach(const Theme &theme);
 
 // ---- drawing ----
-// A card into `card`, scaled about its centre and lifted as its state says.
+// A card into `card`, scaled about its middle (or an edge, look.grow_from) and
+// lifted as its state says.
 void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look,
                const gfx::Rect &card, const CardItem &item, const CardState &state,
-               const CardArt &art = {});
+               const CardArt &art = {}, const CardPlace &place = {});
 // The two halves of the focus indicator, for owners that draw one for all
 // their cards: the halo goes under the focused card, the ring over it.
 // `frame` is card_frame() after the card's scale and lift.
@@ -138,8 +166,12 @@ void draw_card_halo(Canvas &canvas, const ComponentStyle &style, const CardLook 
                     const gfx::Rect &frame, gfx::Color glow, float amount);
 void draw_card_ring(Canvas &canvas, const ComponentStyle &style, const CardLook &look,
                     const gfx::Rect &frame, float amount);
-// `frame` as a card of this scale and lift shows it (scaled about `card`).
-gfx::Rect card_placed(const gfx::Rect &card, const gfx::Rect &frame, float scale, float lift);
+// `frame` as a card of this scale and lift shows it (scaled about `card`, from
+// where the look has it grow).
+gfx::Rect card_placed(const CardLook &look, const gfx::Rect &card, const gfx::Rect &frame,
+                      float scale, float lift);
+// The height on `card` that stays where it is as it grows (look.grow_from).
+float card_grows_from(const CardLook &look, const gfx::Rect &card);
 
 // Which edges of a collection hand the focus back to the screen instead of
 // refusing. The component then reports the edge through exit().
@@ -171,7 +203,8 @@ class Card
 {
   public:
     CardStyle style;
-    CardArt art; // draws the artwork yourself
+    CardArt art;         // draws the artwork yourself
+    CardPlace art_place; // where in the art's rectangle the picture is
 
     void draw(Canvas &canvas, const gfx::Rect &card, const CardItem &item, float focus,
               float press = 0.0f) const;

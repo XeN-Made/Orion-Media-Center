@@ -136,6 +136,32 @@ float GridView::scroll_for(const Layout &at, int top) const
     return row_y(at, top) - (row_opens_section(top) ? style.section_gap : 0.0f);
 }
 
+bool GridView::fits(const Layout &at, int top, int row) const
+{
+    return row_y(at, row) + at.cell_h - scroll_for(at, top) <= at.view.h + at.spare;
+}
+
+int GridView::last_top(const Layout &at) const
+{
+    if (sections_.empty())
+        return std::max(at.rows - at.full_rows, 0);
+    int top = 0;
+    while (top < at.rows - 1 && !fits(at, top, at.rows - 1))
+        ++top;
+    return top;
+}
+
+float GridView::rest_at(const Layout &at, int top, int row) const
+{
+    float scroll = scroll_for(at, top);
+    if (row > top)
+        scroll = std::max(scroll, row_y(at, row) + at.cell_h - at.view.h);
+    // The end of the list stands on the foot of the view. In one that holds a
+    // row and most of the next, the last row was left alone at its top, over
+    // an empty screen.
+    return std::min(scroll, std::max(content_height(at) - at.view.h, 0.0f));
+}
+
 float GridView::content_height(const Layout &at) const
 {
     return at.rows > 0 ? row_y(at, at.rows - 1) + at.cell_h : 0.0f;
@@ -154,8 +180,16 @@ Color GridView::accent_of(int index) const
 
 void GridView::set_bounds(const Rect &bounds)
 {
+    // Higher, lower or elsewhere, the cells stay as they are, and the rows
+    // glide to where they rest in the new room. In another width, or after a
+    // change of the style's sizes, every cell is another one: no glide then.
+    const bool shown = bounds_.h > 0.0f;
     bounds_ = bounds;
-    retarget(true);
+    const Layout at = layout();
+    const std::array<float, 5> sizes = {at.cell_w, at.cell_h, style.gap_x, style.gap_y,
+                                        static_cast<float>(columns())};
+    retarget(!shown || sizes != sizes_);
+    sizes_ = sizes;
 }
 
 void GridView::set_focus(int index, bool snap)
@@ -224,11 +258,17 @@ GridView::Layout GridView::layout() const
     at.cell_h = style.cell_height > 0.0f ? style.cell_height : card_height(style.card, at.cell_w);
     at.cell_h = std::max(at.cell_h, 8.0f);
     if (style.padding < 0.0f)
-        at.pad_y = card_ring_reach(style.theme) + 3.0f + at.cell_h * grow * 0.5f + style.card.lift;
+        at.pad_y = card_ring_reach(style.theme) + 3.0f + style.card.lift +
+                   at.cell_h * grow * std::max(style.card.grow_from, 1.0f - style.card.grow_from);
     at.view = {bounds_.x + pad_x, bounds_.y + at.pad_y, across * at.cell_w + gaps,
                std::max(bounds_.h - 2.0f * at.pad_y, 1.0f)};
     at.pitch = at.cell_h + style.gap_y;
-    at.full_rows = std::max(1, static_cast<int>((at.view.h + style.gap_y + 0.5f) / at.pitch));
+    // The padding is room for the focused row to grow into; the others need
+    // little of it. A row that is out of the view by less than they can spare
+    // is whole, then, and the grid moves by just that much to give it the
+    // focus: one that lacked a pixel for its second row scrolled a page a row.
+    at.spare = std::max(at.pad_y * 0.75f, 0.5f);
+    at.full_rows = std::max(1, static_cast<int>((at.view.h + style.gap_y + at.spare) / at.pitch));
     return at;
 }
 
@@ -299,30 +339,24 @@ void GridView::retarget(bool snap)
     focus_ = std::clamp(focus_, 0, count() - 1);
     const Rect target = content_rect(at, focus_);
     // The grid scrolls by whole rows, the least that brings the focused row
-    // into view: no row is ever cut at the top, and whatever does not fit at
-    // the bottom peeks in, faded, to say there is more.
+    // into view: whatever does not fit at the bottom peeks in, faded, to say
+    // there is more. No row is cut at the top but at the end of the list,
+    // where the last ones stand on the view's foot (rest_at).
     const int row = row_of(focus_);
     if (sections_.empty())
     {
         top_row_ = std::clamp(top_row_, row - at.full_rows + 1, row);
-        top_row_ = std::clamp(top_row_, 0, std::max(at.rows - at.full_rows, 0));
     }
     else
     {
-        // Uneven rows: the same rule, measured. Never past the top that
-        // shows the last row whole, never below the focused row, and as
-        // little as brings the focused row in.
-        const auto fits = [&](int top, int r)
-        { return row_y(at, r) + at.cell_h - scroll_for(at, top) <= at.view.h + 0.5f; };
-        int lowest = 0;
-        while (lowest < at.rows - 1 && !fits(lowest, at.rows - 1))
-            ++lowest;
+        // Uneven rows: the same rule, measured. Never below the focused row,
+        // and as little as brings that in.
         top_row_ = std::clamp(top_row_, 0, row);
-        while (top_row_ < row && !fits(top_row_, row))
+        while (top_row_ < row && !fits(at, top_row_, row))
             ++top_row_;
-        top_row_ = std::min(top_row_, lowest);
     }
-    scroll_.target = scroll_for(at, top_row_);
+    top_row_ = std::clamp(top_row_, 0, last_top(at)); // which shows the last row whole
+    scroll_.target = rest_at(at, top_row_, row);
     highlight_.target(target);
     const Color lit = accent_of(focus_);
     glow_.target(lit);
@@ -427,15 +461,16 @@ void GridView::draw(Canvas &canvas) const
     gfx::DrawList &list = canvas.list;
     const Layout at = layout();
     const float scroll = scroll_.value;
-    const bool overflow =
-        sections_.empty() ? at.rows > at.full_rows : content_height(at) > at.view.h + 0.5f;
+    const bool overflow = last_top(at) > 0;
     const float active = active_amount_.value;
 
     // Sideways the clip is wide enough for shadows and rings; up and down it
-    // is the bounds themselves once rows scroll through them.
+    // is the bounds themselves once rows scroll through them, and what a grid
+    // with nothing under it has beside them (run_on).
     constexpr float kBleed = 28.0f;
+    const float foot = bounds_.h + style.run_on;
     list.push_clip({bounds_.x - kBleed, bounds_.y - (overflow ? 0.0f : kBleed),
-                    bounds_.w + 2.0f * kBleed, bounds_.h + (overflow ? 0.0f : 2.0f * kBleed)});
+                    bounds_.w + 2.0f * kBleed, overflow ? foot : bounds_.h + 2.0f * kBleed});
 
     const auto on_screen = [&](const Rect &c) -> Rect
     { return {at.view.x + c.x, at.view.y + c.y - scroll, c.w, c.h}; };
@@ -447,7 +482,7 @@ void GridView::draw(Canvas &canvas) const
         // A row that has scrolled out above is gone entirely, not left as a
         // sliver in the padding.
         const float top = std::max(bounds_.y, at.view.y - style.gap_y);
-        const float shown = std::min(r.y + r.h - top, bounds_.y + bounds_.h - r.y);
+        const float shown = std::min(r.y + r.h - top, bounds_.y + foot - r.y);
         // Eased both ways: a sliver is all but gone, half a row is plain to see.
         return tween::smoothstep(shown / (r.h * style.edge_fade));
     };
@@ -487,14 +522,15 @@ void GridView::draw(Canvas &canvas) const
                                 (held ? nudge_y : 0.0f));
         if (content)
         {
-            list.push_transform(card_scale(style, style.card, state), r.cx(), r.cy(), 0.0f,
+            list.push_transform(card_scale(style, style.card, state), r.cx(),
+                                card_grows_from(style.card, r), 0.0f,
                                 -card_lift(style, style.card, state));
             content(canvas, r, item, index, focus);
             list.pop_transform();
         }
         else
         {
-            draw_card(canvas, style, style.card, r, item, state, art);
+            draw_card(canvas, style, style.card, r, item, state, art, art_place);
         }
         list.pop_transform();
         list.pop_opacity();
@@ -509,7 +545,7 @@ void GridView::draw(Canvas &canvas) const
     int first_row = std::clamp(static_cast<int>(std::floor((scroll - at.pad_y) / at.pitch)), 0,
                                std::max(at.rows - 1, 0));
     int last_row =
-        std::clamp(static_cast<int>(std::floor((scroll + bounds_.h) / at.pitch)), 0, at.rows - 1);
+        std::clamp(static_cast<int>(std::floor((scroll + foot) / at.pitch)), 0, at.rows - 1);
     if (!sections_.empty())
     {
         // Labels push rows down: walk to the ones in view.
@@ -517,7 +553,7 @@ void GridView::draw(Canvas &canvas) const
         while (first_row < at.rows - 1 && row_y(at, first_row + 1) <= scroll - at.pad_y)
             ++first_row;
         last_row = first_row;
-        while (last_row < at.rows - 1 && row_y(at, last_row + 1) < scroll + bounds_.h)
+        while (last_row < at.rows - 1 && row_y(at, last_row + 1) < scroll + foot)
             ++last_row;
         const Painter paint(list, canvas.fonts, theme, canvas.glass);
         const Color ink = style.card.on_panel ? theme.text_muted : paint.page_text_muted();
@@ -580,11 +616,28 @@ void GridView::draw(Canvas &canvas) const
     CardState lead;
     lead.focus = active;
     lead.press = press_.value;
-    const Rect frame =
-        card_placed(under, content ? under : card_frame(style.card, under),
-                    card_scale(style, style.card, lead), card_lift(style, style.card, lead));
-    const float amount = (0.35f + 0.65f * active) * entrance(focus_) * visibility(under);
-    draw_card_halo(canvas, style, style.card, frame, glow_.value(), amount * active);
+    Rect around = content ? under : card_frame(style.card, under);
+    if (art_place && !content)
+    {
+        // Between pictures of different shapes, as much of each one's as it
+        // has of the focus.
+        around = card_frame(style.card, under, item_at(focus_), art_place);
+        float weight = 0.0f;
+        for (int i = 0; i < hot_count; ++i)
+        {
+            weight += hot_focus[i];
+            around = card_between(around, card_frame(style.card, under, item_at(hot[i]), art_place),
+                                  hot_focus[i] / weight);
+        }
+    }
+    const Rect frame = card_placed(style.card, under, around, card_scale(style, style.card, lead),
+                                   card_lift(style, style.card, lead));
+    const CardItem &focused = item_at(focus_);
+    const float amount = card_stands(style.card, focused)
+                             ? (0.35f + 0.65f * active) * entrance(focus_) * visibility(under)
+                             : 0.0f;
+    draw_card_halo(canvas, style, style.card, frame, glow_.value(),
+                   amount * active * focused.light);
     for (int i = 0; i < hot_count; ++i)
         draw_cell(hot[i], hot_focus[i]);
     draw_card_ring(canvas, style, style.card, frame, amount);
@@ -599,15 +652,7 @@ void GridView::draw(Canvas &canvas) const
                                               : content_height(at) + style.gap_y;
         const float size = std::max(track * std::min(at.view.h / total, 1.0f), 36.0f);
         const float travel = track - size;
-        float reach = static_cast<float>(at.rows - at.full_rows) * at.pitch;
-        if (!sections_.empty())
-        {
-            int lowest = 0;
-            while (lowest < at.rows - 1 &&
-                   content_height(at) - scroll_for(at, lowest) > at.view.h + 0.5f)
-                ++lowest;
-            reach = scroll_for(at, lowest);
-        }
+        const float reach = rest_at(at, last_top(at), at.rows - 1);
         const float along = reach > 0.0f ? scroll / reach : 0.0f;
         const float x = bounds_.x + bounds_.w + 8.0f;
         const float round = theme.corner == Corner::round && theme.radius >= 2.0f ? 2.0f : 0.0f;

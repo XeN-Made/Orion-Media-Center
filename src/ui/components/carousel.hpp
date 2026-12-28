@@ -35,6 +35,11 @@ struct CarouselStyle : ComponentStyle
     // rests this far from the left edge once the row has scrolled. paged: the
     // neighbouring pages show this much at both ends.
     float peek = 56.0f;
+    // leading: the row begins this far from the left edge, and scrolls through
+    // that room. With bounds as wide as the screen and `inset` and `peek` both
+    // the page's margin, the focused item always rests at the margin and those
+    // before it leave past the screen's edge.
+    float inset = 0.0f;
     bool stop_at_end = true; // leading: the row stops when its last item reaches the right edge
     // ---- look ----
     float neighbour_fade = 0.0f; // 0..1: opacity lost per item of distance from the focus
@@ -46,6 +51,9 @@ struct CarouselStyle : ComponentStyle
     float dot_size = 8.0f;
     float dots_gap = 18.0f;      // between the row and the dots
     float entrance_step = 0.04f; // seconds between items arriving, outward from the focus
+    // The focused item stays as large while the focus is elsewhere, as a
+    // centered shelf's always does. false: it goes back to its size at rest.
+    bool keep_size = false;
     // ---- behaviour ----
     // Past the last item comes the first. A centered shelf with enough items
     // to fill its width becomes a ring that turns on for ever; otherwise the
@@ -79,6 +87,9 @@ class Carousel
     std::string title; // drawn above the row; empty for none
     Slot content;      // replaces the card: draw an item yourself (the focus ring stays)
     CardArt art;       // replaces only the artwork of the default card
+    // Where in the art's rectangle an item's picture is, where they are not
+    // all of one shape.
+    CardPlace art_place;
 
     void set_items(std::vector<CardItem> items);
     const std::vector<CardItem> &items() const
@@ -130,6 +141,12 @@ class Carousel
     // Where an item is on screen right now (scroll applied, before its focus
     // scale).
     gfx::Rect item_rect(int index) const;
+    // Where the one in focus rests, as large as the focus makes it there: for
+    // what the screen puts beside it.
+    gfx::Rect focus_rect() const;
+    // Where its picture is right now, on its way too: for a screen that takes
+    // it from there.
+    gfx::Rect picture_rect() const;
 
   private:
     struct Layout
@@ -137,9 +154,11 @@ class Carousel
         float item_w = 0.0f;
         float item_h = 0.0f;
         float pitch = 0.0f; // item plus gap
+        float inset = 0.0f; // where the row begins
         float push = 0.0f;  // how far the focused item's growth moves its neighbours
         float row_y = 0.0f;
-        float span = 0.0f; // all items, at rest
+        float below = 0.0f; // how far the focused item grows past the row's foot
+        float span = 0.0f;  // all items, at rest
         int per_page = 1;
         int pages = 1;
     };
@@ -147,7 +166,12 @@ class Carousel
     float scroll_target(const Layout &at) const;
     float content_x(const Layout &at, float index) const;
     bool endless(const Layout &at) const;
+    bool keeps_size() const
+    {
+        return style.keep_size || style.mode == CarouselMode::centered;
+    }
     int nearest_slot(int index) const;
+    CardState state_of(float nearby) const;
     void retarget(bool snap);
 
     std::vector<CardItem> items_;

@@ -97,12 +97,14 @@ Carousel::Layout Carousel::layout() const
     at.item_w = std::max(at.item_w, 8.0f);
     at.item_h = style.item_height > 0.0f ? style.item_height : card_height(style.card, at.item_w);
     at.pitch = at.item_w + style.gap;
+    at.inset = style.mode == CarouselMode::leading ? style.inset : 0.0f;
     // A page is a fixed window: its items grow over each other like the
     // cells of a grid. In the other modes the focused item pushes the row.
     at.push =
         style.mode == CarouselMode::paged || style.reduced_motion ? 0.0f : at.item_w * grow * 0.5f;
     const float title_h = title.empty() ? 0.0f : style.title_size + style.title_gap;
-    at.row_y = bounds_.y + title_h + at.item_h * grow * 0.5f + style.card.lift;
+    at.row_y = bounds_.y + title_h + at.item_h * grow * style.card.grow_from + style.card.lift;
+    at.below = at.item_h * grow * (1.0f - style.card.grow_from);
     at.span = static_cast<float>(count) * at.pitch - style.gap;
     return at;
 }
@@ -112,8 +114,7 @@ float Carousel::preferred_height() const
     const Layout at = layout();
     const float dots =
         style.mode == CarouselMode::paged && style.dots ? style.dots_gap + style.dot_size : 0.0f;
-    return at.row_y - bounds_.y + at.item_h * (1.0f + 0.5f * (style.card.focus_scale - 1.0f)) +
-           dots + 4.0f;
+    return at.row_y - bounds_.y + at.item_h + at.below + dots + 4.0f;
 }
 
 int Carousel::page() const
@@ -144,9 +145,10 @@ float Carousel::scroll_target(const Layout &at) const
     }
     default:
     {
-        float wanted = std::max(at_focus - style.peek, 0.0f);
+        float wanted = std::max(at.inset + at_focus - style.peek, 0.0f);
         if (style.stop_at_end)
-            wanted = std::min(wanted, std::max(at.span + 2.0f * at.push - bounds_.w, 0.0f));
+            wanted =
+                std::min(wanted, std::max(at.inset + at.span + 2.0f * at.push - bounds_.w, 0.0f));
         return wanted;
     }
     }
@@ -157,8 +159,8 @@ float Carousel::scroll_target(const Layout &at) const
 // over by that growth, so the gaps stay what they are while it travels.
 float Carousel::content_x(const Layout &at, float index) const
 {
-    const float grown = style.mode == CarouselMode::centered ? 1.0f : active_amount_.value;
-    return index * at.pitch +
+    const float grown = keeps_size() ? 1.0f : active_amount_.value;
+    return at.inset + index * at.pitch +
            at.push * grown * (std::clamp(index - position_.value, -1.0f, 1.0f) + 1.0f);
 }
 
@@ -167,6 +169,48 @@ Rect Carousel::item_rect(int index) const
     const Layout at = layout();
     return {bounds_.x + content_x(at, static_cast<float>(nearest_slot(index))) - scroll_.value,
             at.row_y, at.item_w, at.item_h};
+}
+
+Rect Carousel::focus_rect() const
+{
+    const Layout at = layout();
+    CardState state;
+    state.focus = active_ ? 1.0f : 0.0f;
+    state.emphasis = keeps_size() || active_ ? 1.0f : 0.0f;
+    const float push = at.push * state.emphasis;
+    const Rect rest{bounds_.x + at.inset + static_cast<float>(slot_) * at.pitch + push -
+                        scroll_target(at),
+                    at.row_y, at.item_w, at.item_h};
+    return card_placed(style.card, rest, rest, card_scale(style, style.card, state),
+                       card_lift(style, style.card, state));
+}
+
+Rect Carousel::picture_rect() const
+{
+    if (items_.empty())
+        return {};
+    const Layout at = layout();
+    const Rect card{bounds_.x + content_x(at, static_cast<float>(slot_)) - scroll_.value, at.row_y,
+                    at.item_w, at.item_h};
+    const float nearby =
+        tween::clamp01(1.0f - std::fabs(static_cast<float>(slot_) - position_.value));
+    const CardState state = state_of(nearby);
+    return card_placed(
+        style.card, card,
+        card_frame(style.card, card, items_[static_cast<std::size_t>(focus_)], art_place),
+        card_scale(style, style.card, state), card_lift(style, style.card, state));
+}
+
+// How an item looks that is this near to the focus, 0..1.
+CardState Carousel::state_of(float nearby) const
+{
+    const float active = active_amount_.value;
+    CardState state;
+    state.focus = nearby * active;
+    // The wheel keeps its shape when the focus is elsewhere; a shelf lets go.
+    state.emphasis = keeps_size() ? nearby : nearby * active;
+    state.press = nearby > 0.5f ? press_.value : 0.0f;
+    return state;
 }
 
 void Carousel::retarget(bool snap)
@@ -203,7 +247,7 @@ Event Carousel::handle(const InputFrame &input, Feedback &feedback)
     // Where the focused item will rest: sounds come from there.
     const auto resting_x = [&]()
     {
-        const float x = bounds_.x + static_cast<float>(slot_) * at.pitch + at.push -
+        const float x = bounds_.x + at.inset + static_cast<float>(slot_) * at.pitch + at.push -
                         scroll_target(at) + at.item_w * 0.5f;
         return std::clamp(x, bounds_.x, bounds_.x + bounds_.w);
     };
@@ -333,7 +377,7 @@ void Carousel::draw(Canvas &canvas) const
         return tween::stagger(age_, std::abs(index - slot_), style.entrance_step, 0.34f);
     };
     const float nudge = shake(refusal_.value, canvas.time, 9.0f);
-    const bool centered = style.mode == CarouselMode::centered;
+    const bool keeps = keeps_size();
 
     const bool ring = endless(at);
     // `slot` is a place on the row; on a ring it wraps onto the items.
@@ -350,11 +394,7 @@ void Carousel::draw(Canvas &canvas) const
         if (alpha <= 0.0f)
             return;
         const bool held = nearby > 0.5f;
-        CardState state;
-        state.focus = nearby * active;
-        // The wheel keeps its shape when the focus is elsewhere; a shelf lets go.
-        state.emphasis = centered ? nearby : nearby * active;
-        state.press = held ? press_.value : 0.0f;
+        CardState state = state_of(nearby);
         state.marks = false; // one ring glides for the whole shelf
         // A picture cut by the edge reads as "there is more"; a cut word
         // reads as a mistake. The words wait until the item is nearly whole.
@@ -365,14 +405,15 @@ void Carousel::draw(Canvas &canvas) const
             (style.reduced_motion ? 0.0f : 28.0f * (1.0f - arrived)) + (held ? nudge : 0.0f), 0.0f);
         if (content)
         {
-            list.push_transform(card_scale(style, style.card, state), r.cx(), r.cy(), 0.0f,
+            list.push_transform(card_scale(style, style.card, state), r.cx(),
+                                card_grows_from(style.card, r), 0.0f,
                                 -card_lift(style, style.card, state));
             content(canvas, r, item, index, state.focus);
             list.pop_transform();
         }
         else
         {
-            draw_card(canvas, style, style.card, r, item, state, art);
+            draw_card(canvas, style, style.card, r, item, state, art, art_place);
         }
         list.pop_transform();
         list.pop_opacity();
@@ -383,10 +424,11 @@ void Carousel::draw(Canvas &canvas) const
     const float reach = kBleed + 2.0f * at.push;
     const int low = ring ? -(1 << 20) : 0;
     const int high = ring ? (1 << 20) : count - 1;
+    const float from = scroll_.value - at.inset;
     const int first =
-        std::clamp(static_cast<int>(std::floor((scroll_.value - reach) / at.pitch)) - 1, low, high);
-    const int last = std::clamp(
-        static_cast<int>(std::ceil((scroll_.value + bounds_.w + reach) / at.pitch)), low, high);
+        std::clamp(static_cast<int>(std::floor((from - reach) / at.pitch)) - 1, low, high);
+    const int last =
+        std::clamp(static_cast<int>(std::ceil((from + bounds_.w + reach) / at.pitch)), low, high);
     const int under = std::clamp(static_cast<int>(std::floor(position_.value)), low, high);
     const int beside = std::min(under + 1, high);
     const auto nearness = [&](int slot)
@@ -402,13 +444,29 @@ void Carousel::draw(Canvas &canvas) const
                     at.item_w, at.item_h};
     CardState lead;
     lead.focus = active;
-    lead.emphasis = centered ? 1.0f : active;
+    lead.emphasis = keeps ? 1.0f : active;
     lead.press = press_.value;
-    const Rect frame =
-        card_placed(spot, content ? spot : card_frame(style.card, spot),
-                    card_scale(style, style.card, lead), card_lift(style, style.card, lead));
-    const float amount = (0.35f + 0.65f * active) * entrance(slot_) * edge(spot);
-    draw_card_halo(canvas, style, style.card, frame, glow_.value(), amount * active);
+    Rect around = content ? spot : card_frame(style.card, spot);
+    if (art_place && !content)
+    {
+        // Between two pictures of different shapes, part of the way from one
+        // to the other.
+        const auto of = [&](int slot)
+        {
+            const int index = ring ? wrapped(slot, count) : slot;
+            return card_frame(style.card, spot, items_[static_cast<std::size_t>(index)], art_place);
+        };
+        around = card_between(of(under), of(beside),
+                              tween::clamp01(position_.value - static_cast<float>(under)));
+    }
+    const Rect frame = card_placed(style.card, spot, around, card_scale(style, style.card, lead),
+                                   card_lift(style, style.card, lead));
+    const CardItem &focused = items_[static_cast<std::size_t>(focus_)];
+    const float amount = card_stands(style.card, focused)
+                             ? (0.35f + 0.65f * active) * entrance(slot_) * edge(spot)
+                             : 0.0f;
+    draw_card_halo(canvas, style, style.card, frame, glow_.value(),
+                   amount * active * focused.light);
     const bool beside_on_top = nearness(beside) > nearness(under);
     draw_item(beside_on_top ? under : beside, nearness(beside_on_top ? under : beside));
     if (beside != under)
@@ -426,8 +484,7 @@ void Carousel::draw(Canvas &canvas) const
         const float width = static_cast<float>(at.pages) * (dot + gap) - gap + (bar - dot);
         if (width <= bounds_.w)
         {
-            const float grow = std::max(style.card.focus_scale - 1.0f, 0.0f);
-            const float y = at.row_y + at.item_h * (1.0f + grow * 0.5f) + style.dots_gap;
+            const float y = at.row_y + at.item_h + at.below + style.dots_gap;
             const float round =
                 theme.corner == Corner::round && theme.radius >= 2.0f ? dot * 0.5f : 0.0f;
             const Color lit = theme.focus.a > 0.6f ? theme.focus : theme.primary;

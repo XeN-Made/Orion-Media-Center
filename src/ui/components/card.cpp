@@ -95,6 +95,16 @@ void mark(Painter &paint, const Theme &theme, const Rect &r, float radius, Color
         paint.stroke(r, radius, std::min(theme.border, 2.5f), theme.outline);
 }
 
+// A card's second line in its room: a little smaller where it is too long,
+// and its short form where that is not enough.
+FittedText second_line(const Painter &paint, const CardItem &item, float size, float room)
+{
+    const float at = body_size_for(paint, item.subtitle, size, room);
+    if (item.subtitle_short.empty() || paint.body_width(item.subtitle, at) <= room)
+        return {fit_body(paint, item.subtitle, at, room), at};
+    return shrink_body(paint, item.subtitle_short, size, room);
+}
+
 float text_x(gfx::Align align, const Rect &r, float inset)
 {
     if (align == gfx::Align::center)
@@ -130,6 +140,24 @@ Rect card_art(const CardLook &look, const Rect &card)
 Rect card_frame(const CardLook &look, const Rect &card)
 {
     return look.plate ? card : card_art(look, card);
+}
+
+Rect card_frame(const CardLook &look, const Rect &card, const CardItem &item,
+                const CardPlace &place)
+{
+    const Rect frame = card_frame(look, card);
+    return look.plate || !place ? frame : place(item, frame);
+}
+
+bool card_stands(const CardLook &look, const CardItem &item)
+{
+    return look.plate || !item.away;
+}
+
+Rect card_between(const Rect &a, const Rect &b, float t)
+{
+    return {tween::lerp(a.x, b.x, t), tween::lerp(a.y, b.y, t), tween::lerp(a.w, b.w, t),
+            tween::lerp(a.h, b.h, t)};
 }
 
 float card_radius(const ComponentStyle &style, const CardLook &look, const Rect &frame)
@@ -168,10 +196,16 @@ float card_ring_reach(const Theme &theme)
     }
 }
 
-Rect card_placed(const Rect &card, const Rect &frame, float scale, float lift)
+float card_grows_from(const CardLook &look, const Rect &card)
 {
-    return {card.cx() + (frame.x - card.cx()) * scale,
-            card.cy() + (frame.y - card.cy()) * scale - lift, frame.w * scale, frame.h * scale};
+    return card.y + card.h * look.grow_from;
+}
+
+Rect card_placed(const CardLook &look, const Rect &card, const Rect &frame, float scale, float lift)
+{
+    const float still = card_grows_from(look, card);
+    return {card.cx() + (frame.x - card.cx()) * scale, still + (frame.y - still) * scale - lift,
+            frame.w * scale, frame.h * scale};
 }
 
 void draw_card_halo(Canvas &canvas, const ComponentStyle &style, const CardLook &look,
@@ -234,7 +268,8 @@ void draw_card_ring(Canvas &canvas, const ComponentStyle &style, const CardLook 
 }
 
 void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look, const Rect &card,
-               const CardItem &item, const CardState &state, const CardArt &art)
+               const CardItem &item, const CardState &state, const CardArt &art,
+               const CardPlace &place)
 {
     const Theme &theme = style.theme;
     gfx::DrawList &list = canvas.list;
@@ -246,42 +281,49 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
 
     const float opacity = (item.disabled ? 0.42f : 1.0f) * (1.0f - look.dim * (1.0f - focus));
     list.push_opacity(opacity);
-    list.push_transform(card_scale(style, look, state), card.cx(), card.cy(), 0.0f,
-                        -card_lift(style, look, state));
+    list.push_transform(card_scale(style, look, state), card.cx(), card_grows_from(look, card),
+                        0.0f, -card_lift(style, look, state));
 
-    const Rect frame = card_frame(look, card);
+    const Rect frame = card_frame(look, card, item, place);
     const float radius = card_radius(style, look, frame);
+    const bool stands = card_stands(look, item);
+    const bool here = !item.away; // its picture, and all that lies on it
 
     // ---- under the card: its shadow and its light ----
-    if (look.shadow && focus > 0.01f && casts_soft_shadow(theme))
+    if (stands && look.shadow && focus > 0.01f && casts_soft_shadow(theme))
     {
         const Color dark{theme.shadow.r, theme.shadow.g, theme.shadow.b,
                          std::max(theme.shadow.a, 0.34f) * focus};
         list.shadow({frame.x + 4.0f, frame.y + 10.0f + 8.0f * focus, frame.w - 8.0f, frame.h},
                     radius, 22.0f + 16.0f * focus, dark);
     }
-    if (state.marks)
-        draw_card_halo(canvas, style, look, frame, item.accent, focus);
+    if (stands && state.marks)
+        draw_card_halo(canvas, style, look, frame, item.accent, focus * item.light);
 
     // ---- the plate and the art ----
     Rect body = card;
     if (look.plate)
         body = paint.surface(card, radius, theme.surface, theme.outline, 1.0f - press);
-    Rect picture = card_art(look, body);
+    const Rect room = card_art(look, body);
+    Rect picture = place ? place(item, room) : room;
+    // What the words keep under the picture where that ends above its room.
+    const float below = room.y + room.h - picture.y - picture.h;
     float picture_radius = look.plate ? std::max(radius - look.plate_padding, 0.0f) : radius;
     const Color well = item.top.a > 0.0f ? item.top : theme.surface_high;
-    if (!look.plate && !item.bare)
+    if (here && !look.plate && !item.bare)
     {
         // The art is a surface of the theme: it gets the language's shadow,
         // edge and pressed state, and shows through until a picture arrives.
         picture = paint.surface(picture, radius, well, theme.outline, 1.0f - press);
     }
     const Rect bed = picture; // the themed shape the picture lies in
-    if (framed(theme))
+    if (framed(theme) && !item.bare)
         picture = picture.inset(theme.border);
     picture_radius = image_radius(theme, picture, picture_radius);
 
-    if (art)
+    if (!here)
+        ; // the screen draws it
+    else if (art)
         art(canvas, picture, picture_radius, item, focus);
     else if (item.texture != 0)
         list.image(item.texture, picture, cover_uv(item.uv, item.image_aspect, picture), kWhite,
@@ -293,10 +335,10 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
         paint.well(picture, picture_radius, well);
 
     // ---- text over the art ----
-    const bool bar = item.progress >= 0.0f;
+    const bool bar = here && item.progress >= 0.0f;
     const float bar_room = bar ? look.progress_height + 10.0f : 0.0f;
     const float words = tween::clamp01(state.text);
-    if (look.text == CardText::over && !item.title.empty() && words > 0.0f)
+    if (here && look.text == CardText::over && !item.title.empty() && words > 0.0f)
     {
         list.push_opacity(words);
         const bool two = look.subtitle_size > 0.0f && !item.subtitle.empty();
@@ -312,12 +354,12 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
         float baseline = picture.y + picture.h - look.text_inset - bar_room;
         if (two)
         {
-            paint.body(fit_body(paint, item.subtitle, look.subtitle_size, room), x,
-                       baseline - look.subtitle_size * 0.2f, look.subtitle_size,
+            const FittedText line = second_line(paint, item, look.subtitle_size, room);
+            paint.body(line.text, x, baseline - look.subtitle_size * 0.2f, line.size,
                        ink.with_alpha(0.78f), look.align);
             baseline -= look.subtitle_size * 1.3f;
         }
-        paint.label(fit_label(paint, item.title, look.title_size, room), x,
+        paint.label(fit_name(paint, item.title, look.title_size, room), x,
                     baseline - look.title_size * 0.2f, look.title_size, ink, look.align);
         list.pop_opacity();
     }
@@ -338,7 +380,7 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
         if (filled > 1.0f)
             list.rounded_rect({track.x, track.y, filled, track.h}, round, theme.accent);
     }
-    if (!item.badge.empty())
+    if (here && !item.badge.empty())
     {
         const float size = look.badge_size;
         const float width = paint.label_width(item.badge, size) + size * 1.4f;
@@ -354,7 +396,7 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
         paint.label(item.badge, pill.cx(), pill.cy() + size * 0.35f, size,
                     Painter::on(theme.accent), gfx::Align::center);
     }
-    if (checked > 0.01f)
+    if (here && checked > 0.01f)
     {
         // The check pops: it overshoots its size once and settles.
         const float size =
@@ -376,7 +418,7 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
     }
 
     // The outline again, over the picture that has just covered it.
-    if (!look.plate && !framed(theme) && theme.border > 0.0f)
+    if (here && !look.plate && !item.bare && !framed(theme) && theme.border > 0.0f)
         paint.stroke(bed, radius, theme.border,
                      theme.style == SurfaceStyle::glass ? theme.light : theme.outline);
 
@@ -391,17 +433,19 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
         const float inset = look.align == gfx::Align::left && !look.plate ? 2.0f : 0.0f;
         const float room = std::max(in.w - 2.0f * inset, 20.0f);
         const float x = text_x(look.align, in, inset);
-        const float first = bed.y + bed.h + look.text_gap + look.title_size * 0.82f;
-        paint.label(fit_label(paint, item.title, look.title_size, room), x, first, look.title_size,
+        const float first = bed.y + bed.h + below + look.text_gap + look.title_size * 0.82f;
+        paint.label(fit_name(paint, item.title, look.title_size, room), x, first, look.title_size,
                     ink, look.align);
         if (look.subtitle_size > 0.0f && !item.subtitle.empty())
-            paint.body(fit_body(paint, item.subtitle, look.subtitle_size, room), x,
-                       first + look.subtitle_size * 1.3f, look.subtitle_size,
+        {
+            const FittedText line = second_line(paint, item, look.subtitle_size, room);
+            paint.body(line.text, x, first + look.subtitle_size * 1.3f, line.size,
                        gfx::mix(quiet, ink, focus * 0.5f), look.align);
+        }
         list.pop_opacity();
     }
 
-    if (state.marks)
+    if (stands && state.marks)
         draw_card_ring(canvas, style, look, look.plate ? body : bed, focus);
 
     list.pop_transform();
@@ -414,13 +458,13 @@ void Card::draw(Canvas &canvas, const Rect &card, const CardItem &item, float fo
     CardState state;
     state.focus = focus;
     state.press = press;
-    draw_card(canvas, style, style, card, item, state, art);
+    draw_card(canvas, style, style, card, item, state, art, art_place);
 }
 
 void Card::draw(Canvas &canvas, const Rect &card, const CardItem &item,
                 const CardState &state) const
 {
-    draw_card(canvas, style, style, card, item, state, art);
+    draw_card(canvas, style, style, card, item, state, art, art_place);
 }
 
 } // namespace hui::ui

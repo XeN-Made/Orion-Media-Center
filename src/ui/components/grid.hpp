@@ -6,6 +6,7 @@
 
 #include "ui/components/card.hpp"
 
+#include <array>
 #include <functional>
 #include <string>
 #include <vector>
@@ -33,8 +34,9 @@ struct GridStyle : ComponentStyle
     // ring without being clipped. Negative: worked out from the card and theme.
     float padding = -1.0f;
     // ---- look ----
-    bool scroll_thumb = true;     // shown only when the grid overflows
-    float edge_fade = 0.8f;       // a row cut by the clip fades over this share of its height
+    bool scroll_thumb = true; // shown only when the grid overflows
+    float edge_fade = 0.8f;   // a row cut by the clip fades over this share of its height
+    float run_on = 0.0f;      // rows go on past the bounds by this much, as to the screen's foot
     float entrance_step = 0.035f; // seconds between cells arriving (a diagonal wave); 0 for none
     // ---- behaviour ----
     GridWrap wrap = GridWrap::none;
@@ -78,6 +80,9 @@ class GridView
     GridStyle style;
     Slot content; // replaces the card: draw a cell yourself (the focus ring stays)
     CardArt art;  // replaces only the artwork of the default card
+    // Where in the art's rectangle an item's picture is, where they are not
+    // all of one shape.
+    CardPlace art_place;
     // The colour of the light around the focused cell of a grid whose cells
     // are not CardItems (see set_count); alpha 0 keeps the theme's focus.
     using Accent = std::function<gfx::Color(int index)>;
@@ -108,7 +113,8 @@ class GridView
     {
         return items_[static_cast<std::size_t>(index)];
     }
-    // Call again after changing sizes in `style` to settle without a glide.
+    // Call again after changing sizes in `style` to settle without a glide. With
+    // cells of the same sizes the rows glide to where they rest in new bounds.
     void set_bounds(const gfx::Rect &bounds);
     const gfx::Rect &bounds() const
     {
@@ -157,7 +163,8 @@ class GridView
         float cell_h = 0.0f;
         float pad_y = 0.0f;
         float pitch = 0.0f; // a row plus the gap under it
-        int full_rows = 1;  // rows that fit in the view entirely
+        int full_rows = 1;  // rows that are whole in the view
+        float spare = 0.0f; // by which a whole row may be out of it (layout())
         gfx::Rect view;     // where the rows scroll
     };
     Layout layout() const;
@@ -169,8 +176,12 @@ class GridView
     int row_start(int row) const;
     int row_length(int row) const;
     bool row_opens_section(int row) const;
-    float row_y(const Layout &at, int row) const;      // its cells' top, in content space
-    float scroll_for(const Layout &at, int top) const; // with `top` the first row in view
+    float row_y(const Layout &at, int row) const;        // its cells' top, in content space
+    float scroll_for(const Layout &at, int top) const;   // with `top` the first row in view
+    bool fits(const Layout &at, int top, int row) const; // whether `row` is whole then
+    int last_top(const Layout &at) const;                // the first row at the list's end
+    // Where the scroll stops with `top` the first row and `row` in view.
+    float rest_at(const Layout &at, int top, int row) const;
     float content_height(const Layout &at) const;
     int step(const Layout &at, Direction direction, bool round) const;
     void retarget(bool snap);
@@ -191,7 +202,8 @@ class GridView
     std::vector<float> checks_;
     gfx::Rect bounds_{0.0f, 0.0f, 800.0f, 500.0f};
     int focus_ = 0;
-    int column_ = 0; // the column the player chose; short rows do not overwrite it
+    int column_ = 0;               // the column the player chose; short rows do not overwrite it
+    std::array<float, 5> sizes_{}; // of the cells, as the bounds were last set
     bool active_ = true;
     float age_ = 10.0f;
     Direction exit_ = Direction::none;

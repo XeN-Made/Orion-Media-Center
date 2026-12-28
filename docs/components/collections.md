@@ -51,8 +51,9 @@ containers call.
 
 | Field | Effect |
 | --- | --- |
-| `title` | The card's name, cut with "..." when it does not fit |
-| `subtitle` | A second, quieter line |
+| `title` | The card's name, cut with "..." when it does not fit; the brackets it ends in ("(Disc 2)") stay |
+| `subtitle` | A second, quieter line, a little smaller where it is too long |
+| `subtitle_short` | What stands there instead when even that does not fit |
 | `badge` | A short pill in a corner of the art ("NEW", "4K"), in the theme's accent |
 | `texture` | The artwork; 0 draws the placeholder gradient instead |
 | `uv` | The part of the texture to show (`gfx::kFullUv`, or `gfx::kCanvasUv` for textures you rendered into) |
@@ -62,7 +63,9 @@ containers call.
 | `progress` | 0..1 draws a bar along the bottom of the art; negative draws none |
 | `selected` | Draws the check |
 | `disabled` | Dimmed; containers refuse confirm on it |
-| `bare` | No surface under the art: for a picture that does not fill it (a box among square icons), drawn by the `art` slot straight on the page |
+| `bare` | No surface under the art, nor an outline around it: for one that is a thing of its own (a box in perspective), drawn by the `art` slot straight on the page |
+| `light` | How much it gets of the light round the card in focus, 0..1 (1). That lies under the picture: where this does not fill its place (a box that is turning) it would show beside it |
+| `away` | Its picture is somewhere else for now, where the screen draws it: nothing of it is drawn, nor what lies under, on or round it; the words under it stay |
 | `tag` | An integer of yours |
 
 ### Style (`ui::CardLook`; `ui::CardStyle` is `ComponentStyle` plus this)
@@ -85,6 +88,7 @@ containers call.
 | `progress_height` | 6 | Thickness of the progress bar |
 | `check_size` | 30 | Size of the "selected" check |
 | `focus_scale` | 1.06 | Size at full focus; 1 keeps the card still |
+| `grow_from` | 0.5 | What stays where it is as the card grows: 0 its top edge, 0.5 its middle, 1 its bottom edge. With 0 a row hangs from one line |
 | `lift` | 6 | Pixels the card rises at full focus |
 | `press_scale` | 0.04 | How far a press pushes it back in |
 | `shadow` | true | A soft shadow grows under the focused card. Only in themes whose depth is a soft shadow (flat, soft, gloss, glass) |
@@ -110,11 +114,12 @@ overload that takes a `CardState`, and `draw_card`, give the rest:
 | `text` | 1 | Opacity of title and subtitle. `Carousel` fades the words of an item its edge cuts |
 | `marks` | true | Draw the ring and the glow. False when the owner draws one gliding indicator for all its cards |
 
-### Slot
+### Slots
 
 | Slot | Replaces |
 | --- | --- |
 | `art` (`ui::CardArt`) | The artwork. Receives the canvas, the art's rectangle, the corner radius it should use, the item and the focus amount |
+| `art_place` (`ui::CardPlace`) | Where the picture is in the art's rectangle, for cards of one size whose pictures are of several shapes (a wide box among square icons). Receives the item and that rectangle, and returns the picture's; the surface under it, the marks, the shadow and the focus keep to it, the words stay under the whole |
 
 ### Helpers
 
@@ -122,8 +127,9 @@ overload that takes a `CardState`, and `draw_card`, give the rest:
 | --- | --- |
 | `card_height(look, width)` | How tall a card of that width is (`Card::height_for`) |
 | `card_text_height(look)` | The room the text takes under the art |
-| `card_art(look, card)`, `card_frame(look, card)` | Where the art sits; what the focus surrounds |
+| `card_art(look, card)`, `card_frame(look, card)` | Where the art sits; what the focus surrounds (with an item and its `art_place`: that item's) |
 | `card_scale`, `card_lift` | The scale and rise of a card in a state |
+| `card_placed(look, card, frame, scale, lift)`, `card_grows_from(look, card)` | A part of a card where that scale and rise put it; the height that stays where it is |
 | `draw_card_halo`, `draw_card_ring` | The two halves of the focus indicator (under and over the card), for layouts that draw one gliding indicator for all their cards |
 
 A card returns no events and plays no cues: it has no input of its own.
@@ -131,8 +137,10 @@ A card returns no events and plays no cues: it has no input of its own.
 ## GridView
 
 A grid of cards for libraries, stores, galleries and pickers. One focus glides
-between cells. The grid scrolls by whole rows on a spring, so no row is ever
-cut at the top; what does not fit at the bottom peeks in, faded. The focus
+between cells. The grid scrolls by whole rows on a spring, so no row is cut at
+the top; what does not fit at the bottom peeks in, faded. Only at the end of
+the list, where the last row stands on the foot of the view, is it the row at
+the top that peeks in. The focus
 remembers its column when it passes through a shorter last row. All four edges
 refuse softly, or hand the focus back to the screen.
 
@@ -223,6 +231,7 @@ grid.set_focus_at_top(catalogue.first_under('M'));   // a letter rail's jump
 | `padding` | -1 | Room kept inside the bounds so the focused cell can grow and wear its ring unclipped; negative works it out from the card and the theme |
 | `scroll_thumb` | true | A thin position marker, only when the grid overflows |
 | `edge_fade` | 0.8 | A row cut by the clip fades over this share of its height; 0 turns it off |
+| `run_on` | 0 | Rows that do not fit go on this far below the bounds: with nothing under the grid, to the foot of the screen. The rows still come to rest inside the bounds |
 | `entrance_step` | 0.035 | Seconds between cells arriving after `enter()`, as a diagonal wave from the first row in view; 0 for none |
 | `wrap` | `none` | `GridWrap::none`, `rows` (a row and a column each wrap onto themselves) or `flow` (reading order: the end of a row continues on the next one, the last cell on the first). Going round never happens on a held direction |
 | `exits` | none | `EdgeExits{up, down, left, right}`: edges that hand the focus back instead of refusing. An exit beats the wrap on its edge |
@@ -235,6 +244,7 @@ grid.set_focus_at_top(catalogue.first_under('M'));   // a letter rail's jump
 | --- | --- |
 | `content` | The whole card: draw a cell yourself. The rectangle is already scaled and lifted by the focus; the gliding ring, scrolling and fades stay |
 | `art` | Only the artwork of the default card (see Card) |
+| `art_place` | Where each item's picture is in its card (see Card). The gliding ring takes the shape of the one it goes to on the way |
 
 `content` receives the canvas, the cell's rectangle on screen, the item, its
 index and its focus amount (0..1).
@@ -255,14 +265,16 @@ Also: `set_focus(index, snap)`, `set_focus_at_top(index)`, `count()`, `set_activ
 the focused cell settle while another component has the focus, `enter()` to
 replay the entrance, `cell_rect(index)`, `columns()`, `rows()`. Call
 `set_bounds` again after changing sizes in `style` to settle without a glide;
-without that call the focus and the scroll glide to their new places.
+without that call the focus and the scroll glide to their new places. Bounds
+that grow, shrink or move while the cells keep their sizes do not stop a glide:
+the rows go along, and glide to where they rest in the new room.
 
 ## Carousel
 
 A horizontal shelf of cards. The focus is a position that glides along the
 row, and the row scrolls so the focus stays where the mode wants it. The
-focused item grows about its centre and pushes its neighbours aside, so the
-gaps keep their size while it travels.
+focused item grows (about its centre, or from an edge: `card.grow_from`) and
+pushes its neighbours aside, so the gaps keep their size while it travels.
 
 | Mode | Behaviour |
 | --- | --- |
@@ -303,6 +315,7 @@ shelf.draw(canvas);
 | `gap` | 22 | Space between items |
 | `per_page` | 0 | paged: items on a page; the item width is then worked out so a page fills the shelf. 0 fits as many items of `item_width` as there is room for |
 | `peek` | 56 | How much of what comes before stays in view. leading: the focused item rests this far from the left edge once the row has scrolled. paged: the neighbouring pages show this much at both ends |
+| `inset` | 0 | leading: the row begins this far from the left edge, and scrolls through that room. With bounds as wide as the screen and `inset` and `peek` both the page's margin, the focused item always rests at the margin, and those before it leave past the screen's edge |
 | `stop_at_end` | true | leading: the row stops when its last item reaches the right edge, and the focus walks on |
 | `neighbour_fade` | 0 | 0..1: opacity lost per item of distance from the focus |
 | `edge_fade` | 0.9 | Items fade over this share of their width where the shelf cuts them; 0 turns it off |
@@ -310,6 +323,7 @@ shelf.draw(canvas);
 | `counter` | true | "07 / 24" at the right end of the title line |
 | `dots`, `dot_size`, `dots_gap` | true, 8, 18 | paged: one dot per page under the row; the current one is a short bar |
 | `entrance_step` | 0.04 | Seconds between items arriving after `enter()`, outward from the focus; 0 for none |
+| `keep_size` | false | The focused item stays as large while the focus is elsewhere, as a centered shelf's always does |
 | `wrap` | false | Past the last item comes the first. A centered shelf whose items overflow its width by three or more becomes a ring; any other shelf runs back to its other end, and not on a held direction |
 | `exits` | none | `EdgeExits`: `left` and `right` hand the focus back instead of refusing |
 
@@ -319,6 +333,7 @@ shelf.draw(canvas);
 | --- | --- |
 | `content` | The whole card: draw an item yourself (a banner, a profile, a chapter). The rectangle is already scaled and lifted; the gliding ring, scrolling and fades stay |
 | `art` | Only the artwork of the default card (see Card) |
+| `art_place` | Where each item's picture is in its card (see Card). The gliding ring takes the shape of the one it goes to on the way |
 
 ### Events and cues
 
@@ -334,8 +349,11 @@ shelf.draw(canvas);
 | Back | `cancelled` | `sounds.cancel` |
 
 Also: `set_focus(index, snap)`, `set_active(false)` (a shelf lets its focused
-item settle back; a centered wheel keeps its shape and only fades its ring),
-`enter()`, `preferred_height()`, `item_rect(index)`, `page()`, `pages()`.
+item settle back, unless `keep_size`; a centered wheel keeps its shape and only
+fades its ring), `enter()`, `preferred_height()`, `item_rect(index)`,
+`focus_rect()` (where the one in focus rests, as large as it is there: for what
+the screen puts beside it), `picture_rect()` (where its picture is right now:
+for a screen that takes it from there), `page()`, `pages()`.
 
 ## Moving the focus between collections
 
