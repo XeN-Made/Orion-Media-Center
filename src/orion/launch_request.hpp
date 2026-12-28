@@ -8,8 +8,9 @@
 // start; for a game an emulator plays, that is the emulator. Then come the
 // emulator's arguments, one a line, and the lines the helper carries out
 // itself: @install puts a file ORION staged where the emulator reads it,
-// @return brings ORION back when the game closes, @notify says so on the
-// console, @record keeps how long it was played.
+// @name is what the player calls it, @return brings ORION back when the game
+// closes, @notify says so on the console, @record keeps how long it was
+// played.
 //
 //   orion::LaunchWish wish;
 //   wish.title_id = title.id;
@@ -26,6 +27,7 @@
 #include "library/library.hpp"
 
 #include <string>
+#include <vector>
 
 namespace hui::orion
 {
@@ -38,6 +40,9 @@ struct LaunchWish
     // sees it. No emulator: a console title, started by its ID.
     const library::EmulatorApp *app = nullptr;
     std::string rom;
+    // For one that is told the game by a note: what it says
+    // (library::start_note). ORION has staged it (staged_note).
+    std::string note;
     std::string state_dir;        // ORION's own folder, where it stages files
     bool return_on_close = false; // the player wants ORION back afterwards
     std::string self;             // ORION's own title ID; empty when not known
@@ -46,12 +51,19 @@ struct LaunchWish
 
 // The files ORION writes in its own folder for the helper to install: an
 // emulator's launcher cannot read what ORION writes in the emulator's folder
-// before it decides, and PS5SX2's is out of ORION's reach.
+// before it decides, and the notes' places are out of ORION's reach.
 std::string staged_retroarch_args(const std::string &state_dir);
 std::string staged_retroarch_test_run(const std::string &state_dir);
-std::string staged_ps5sx2_note(const std::string &state_dir);
+std::string staged_retroarch_continue(const std::string &state_dir);
+std::string staged_note(const std::string &state_dir, const library::EmulatorApp &app);
 
 // The request for this start.
 std::string launch_request(const LaunchWish &wish);
+
+// The files of these emulators that a start changed and that nobody put back,
+// as the console went off before the game was closed: a line each for the
+// helper, which ORION asks as it opens. Nothing, as a rule.
+std::string put_back_request(const std::vector<library::EmulatorApp> &apps,
+                             const std::string &state_dir);
 
 } // namespace hui::orion

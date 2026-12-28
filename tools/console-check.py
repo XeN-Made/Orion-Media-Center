@@ -392,6 +392,10 @@ def main():
         data = console.read(f"{STATE}/{name}")
         if data is not None:
             (results / name).write_bytes(data[-512 * 1024:])
+    # The helper's log is in ORION's own folder where it may not write in STATE.
+    data = console.read(f"/data/homebrew/{title}/launch-helper.txt")
+    if data is not None:
+        (results / "launch-helper-own-folder.txt").write_bytes(data[-512 * 1024:])
     share = (console.read(f"{STATE}/smb-share.txt") or b"").decode("utf-8", "replace")
     console.close()
 
