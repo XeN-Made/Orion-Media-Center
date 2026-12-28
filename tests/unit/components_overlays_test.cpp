@@ -197,6 +197,47 @@ TEST_F(ComponentsOverlays, DialogPanelFollowsItsTextAndAlignment)
     EXPECT_EQ(dialog.focus(), 1);
 }
 
+// A title too long for its lines loses the end of the name in it, once the
+// dialog knows which of its words are one; else its own end.
+TEST_F(ComponentsOverlays, DialogShortensTheNameInItsTitle)
+{
+    const std::string name = "The Extraordinarily Long Voyage of the Paper Lantern Around the "
+                             "Harbour and Back Again Before the Tide";
+    DialogContent content;
+    content.title = "Delete " + name + "?";
+    content.buttons = {{"Cancel"}, {"Delete"}};
+    const auto title = [&]()
+    {
+        Dialog dialog;
+        hui::ui::Canvas target = canvas();
+        dialog.open(content, feedback_);
+        list_.keep_text(true);
+        list_.clear();
+        dialog.draw(target);
+        std::string read;
+        for (const std::string &line : list_.kept_text())
+        {
+            if (line == "Cancel")
+                break;
+            read += (read.empty() ? "" : " ") + line;
+        }
+        return read;
+    };
+    const std::string cut = title();
+    EXPECT_TRUE(cut.starts_with("Delete The Extraordinarily")) << cut;
+    EXPECT_TRUE(cut.ends_with("...")) << cut;
+    content.title_name = name;
+    const std::string shortened = title();
+    EXPECT_TRUE(shortened.starts_with("Delete The Extraordinarily")) << shortened;
+    EXPECT_TRUE(shortened.ends_with("...?")) << shortened;
+    // One that fits stays, and so does a title the name is not in.
+    content.title = "Delete Kiln?";
+    content.title_name = "Kiln";
+    EXPECT_EQ(title(), "Delete Kiln?");
+    content.title_name = "Reef";
+    EXPECT_EQ(title(), "Delete Kiln?");
+}
+
 // DialogButtons::fit: side by side while every label fits its button, one
 // under the other when one would be cut.
 TEST_F(ComponentsOverlays, DialogFitStacksItsAnswersWhenALabelDoesNotFit)
@@ -412,6 +453,26 @@ TEST_F(ComponentsOverlays, DialogFitFollowsTheThemesFace)
     }
     EXPECT_GT(stacks, 0);
     EXPECT_GT(rows, stacks);
+}
+
+// Where a sheet's title ends, in the face and the size it is drawn in.
+TEST_F(ComponentsOverlays, SheetSaysWhereItsTitleEnds)
+{
+    Sheet sheet;
+    const Rect area = sheet.content_rect();
+    EXPECT_FLOAT_EQ(sheet.title_end(fonts_), area.x) << "no title";
+    for (const hui::ui::Theme &theme : hui::ui::themes())
+    {
+        sheet.style.theme = theme;
+        sheet.set_title("Up");
+        const float brief = sheet.title_end(fonts_);
+        EXPECT_GT(brief, area.x + 20.0f) << theme.id;
+        sheet.set_title("Up next");
+        EXPECT_GT(sheet.title_end(fonts_), brief + 20.0f) << theme.id;
+        sheet.set_title("Everything there is to play this evening, and what comes after it");
+        EXPECT_LE(sheet.title_end(fonts_), area.x + area.w) << theme.id;
+        EXPECT_GT(sheet.title_end(fonts_), area.x + area.w * 0.6f) << theme.id;
+    }
 }
 
 TEST_F(ComponentsOverlays, SheetSlidesFromItsEdgeAndOnlyWantsBack)
@@ -634,6 +695,28 @@ TEST(WrapText, BreaksAWordWiderThanALine)
     // After a line break of the text's own.
     EXPECT_EQ(hui::ui::wrap_text("Gone for good:\n" + word, 14.0f, 4, characters),
               (Lines{"Gone for good:", "abcdefghijklmn", "opqrstuvwxyz"}));
+}
+
+// "Quiet Bay (Disc" and "2)" on the line below read as neither.
+TEST(WrapText, KeepsAShortGroupInBracketsTogether)
+{
+    EXPECT_EQ(hui::ui::wrap_text("Quiet Bay (Disc 2)", 16.0f, 3, characters),
+              (Lines{"Quiet Bay", "(Disc 2)"}));
+    EXPECT_EQ(hui::ui::wrap_text("Delete Quiet Bay [Rev 1]? No", 23.0f, 3, characters),
+              (Lines{"Delete Quiet Bay", "[Rev 1]? No"}));
+    EXPECT_EQ(hui::ui::wrap_text("Quiet Bay (Disc 2) too", 22.0f, 3, characters),
+              (Lines{"Quiet Bay (Disc 2) too"}));
+    // Where a line has no room for it, it breaks at its space.
+    EXPECT_EQ(hui::ui::wrap_text("Bay (Disc 2)", 6.0f, 3, characters),
+              (Lines{"Bay", "(Disc", "2)"}));
+    // A longer one is part of a sentence, one that is not closed is none, and
+    // a break of the text's own stays where it is.
+    EXPECT_EQ(hui::ui::wrap_text("Bay (with all of its boats) too", 16.0f, 4, characters),
+              (Lines{"Bay (with all of", "its boats) too"}));
+    EXPECT_EQ(hui::ui::wrap_text("Bay (Disc 2 of 4", 9.0f, 3, characters),
+              (Lines{"Bay (Disc", "2 of 4"}));
+    EXPECT_EQ(hui::ui::wrap_text("Bay (Disc\n2) too", 20.0f, 3, characters),
+              (Lines{"Bay (Disc", "2) too"}));
 }
 
 // A path is let go after a slash, so a folder's name stays whole, unless

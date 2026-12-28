@@ -199,16 +199,9 @@ void NotificationCenter::rebuild()
 
 void NotificationCenter::sync()
 {
-    Theme theme = style.theme;
-    if (style.on_panel)
-    {
-        // The list writes its section titles in the page's text colours; on
-        // a sheet those are the panel's.
-        theme.page_text = theme.text;
-        theme.page_text_muted = theme.text_muted;
-    }
     ListStyle &rows = list_.style;
-    rows.theme = theme;
+    rows.theme = style.theme;
+    rows.on_page = !style.on_panel;
     rows.sounds = style.sounds;
     rows.reduced_motion = style.reduced_motion;
     rows.highlight = style.highlight;

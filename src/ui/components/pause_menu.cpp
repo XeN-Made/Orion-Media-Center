@@ -112,10 +112,7 @@ void PauseMenu::sync()
 {
     ListStyle &rows = list_.style;
     static_cast<ComponentStyle &>(rows) = style;
-    // The rows sit on this menu's panel, not on the page: give the list the
-    // panel's text colours (it has no "on a surface" switch of its own).
-    rows.theme.page_text = style.theme.text;
-    rows.theme.page_text_muted = style.theme.text_muted;
+    rows.on_page = false; // the rows sit on this menu's panel
     rows.row_height = style.row_height;
     rows.gap = style.row_gap;
     rows.header_height = kHeaderRow;

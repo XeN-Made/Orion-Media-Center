@@ -291,8 +291,16 @@ Dialog::Layout Dialog::layout(const Canvas &canvas) const
     const float text_width = std::max(inner - indent, 40.0f);
 
     if (!content_.title.empty())
-        out.title = wrap_heading(canvas, theme, content_.title, style.title_size, text_width,
-                                 style.title_lines);
+    {
+        const auto wrapped = [&](std::string_view text, int lines)
+        { return wrap_heading(canvas, theme, text, style.title_size, text_width, lines); };
+        // Counted in lines: the longest name that leaves the title whole.
+        const auto lines = [&](std::string_view text)
+        { return static_cast<float>(wrapped(text, style.title_lines + 1).size()); };
+        out.title = wrapped(shorten_part(content_.title, content_.title_name,
+                                         static_cast<float>(style.title_lines), lines),
+                            style.title_lines);
+    }
     if (!content_.body.empty())
         out.body = wrap_body(paint, content_.body, style.body_size, text_width, style.body_lines);
 

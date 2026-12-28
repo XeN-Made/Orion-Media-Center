@@ -105,6 +105,23 @@ Rect Sheet::content_rect() const
             std::max(panel.y + panel.h - style.padding - top, 0.0f)};
 }
 
+float Sheet::title_end(const Fonts &fonts) const
+{
+    const Rect area = content_rect();
+    if (title_.empty())
+        return area.x;
+    gfx::DrawList scratch; // a canvas needs a list, even to measure
+    const Canvas canvas{scratch, fonts};
+    return area.x +
+           heading_width(canvas, style.theme, shown_title(canvas, area.w), style.title_size);
+}
+
+std::string Sheet::shown_title(const Canvas &canvas, float width) const
+{
+    return fit_name(title_, width, [&](std::string_view s)
+                    { return heading_width(canvas, style.theme, s, style.title_size); });
+}
+
 Event Sheet::handle(const InputFrame &input, Feedback &feedback)
 {
     if (!open_ || !input.is_pressed(Action::back))
@@ -213,12 +230,9 @@ void Sheet::draw(Canvas &canvas) const
     const Rect area = content_rect();
     if (!title_.empty())
     {
-        const std::vector<std::string> title =
-            wrap_heading(canvas, theme, title_, style.title_size, area.w, 1);
         const float top = area.y - style.title_size * 1.25f - style.padding * 0.55f;
-        if (!title.empty())
-            paint.heading(title[0], area.x, top + style.title_size * 0.9f, style.title_size,
-                          theme.text);
+        paint.heading(shown_title(canvas, area.w), area.x, top + style.title_size * 0.9f,
+                      style.title_size, theme.text);
         if (style.divider)
             list.rounded_rect({area.x, area.y - style.padding * 0.3f, area.w, 1.5f}, 0.0f,
                               theme.text_muted.with_alpha(0.25f));

@@ -175,6 +175,24 @@ TEST_F(ComponentsActions, IconButtonTogglesCountsAndRefuses)
     EXPECT_TRUE(asked(Cue::error));
 }
 
+// A button that is an icon alone has no words, so no line under them either:
+// a dot stood under the lens and the gear of the full screen view.
+TEST_F(ComponentsActions, AnIconWithoutABodyIsTheIconAlone)
+{
+    IconButton button;
+    button.style.role = ButtonRole::ghost;
+    button.set_bounds({100.0f, 100.0f, 60.0f, 60.0f});
+    button.icon = [](hui::ui::Canvas &canvas, const Rect &box, hui::gfx::Color ink, float, float)
+    { canvas.list.circle(box.cx(), box.cy(), box.w * 0.5f, ink); };
+    for (const hui::ui::Theme &theme : hui::ui::themes())
+    {
+        button.style.theme = theme;
+        hui::ui::Canvas target = canvas();
+        button.draw(target);
+        EXPECT_EQ(target.list.instances().size(), 1u) << theme.name;
+    }
+}
+
 TEST_F(ComponentsActions, ButtonGroupMovesRefusesWrapsAndExits)
 {
     ButtonGroup group;
@@ -496,6 +514,37 @@ TEST_F(ComponentsActions, BannerPushesContentAndIsAnswered)
     EXPECT_EQ(banner.controls(), 2);
     EXPECT_EQ(send(banner, press(Action::back)), Event::none);
     EXPECT_TRUE(banner.is_shown());
+}
+
+// A spotlight as large as the screen leaves its bubble no side: it lies on
+// what it is about, and a pointer would be lost there.
+TEST_F(ComponentsActions, CoachMarkOverItsSpotlightHasNoPointer)
+{
+    using hui::ui::TooltipPlacement;
+    const auto shapes = [&](const hui::gfx::Rect &target, float pointer, TooltipPlacement wanted)
+    {
+        CoachMark coach;
+        coach.style.pointer = pointer;
+        std::vector<hui::ui::CoachStep> one(1);
+        one[0].target = target;
+        one[0].placement = wanted;
+        one[0].title = "The library";
+        one[0].text = "Everything there is to play";
+        coach.start(one, feedback_);
+        settle(coach, 2.0f);
+        hui::ui::Canvas page = canvas();
+        coach.draw(page);
+        return list_.instances().size();
+    };
+    const hui::gfx::Rect small{800.0f, 400.0f, 300.0f, 120.0f};
+    const hui::gfx::Rect large{40.0f, 40.0f, 1840.0f, 1000.0f};
+    for (const TooltipPlacement wanted : {TooltipPlacement::above, TooltipPlacement::below,
+                                          TooltipPlacement::left, TooltipPlacement::right})
+    {
+        SCOPED_TRACE(static_cast<int>(wanted));
+        EXPECT_GT(shapes(small, 14.0f, wanted), shapes(small, 0.0f, wanted));
+        EXPECT_EQ(shapes(large, 14.0f, wanted), shapes(large, 0.0f, wanted));
+    }
 }
 
 TEST_F(ComponentsActions, CoachMarkStepsGlidesAndEnds)

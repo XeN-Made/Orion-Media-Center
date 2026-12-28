@@ -33,6 +33,9 @@ struct DialogContent
     std::string body;                  // wrapped; '\n' starts a new line
     std::vector<DialogButton> buttons; // one to three; an empty list gets "OK"
     int default_button = 0;            // where the focus opens (see destructive)
+    // Of the title, what is shortened when it is too long for its lines: the
+    // name of what the question is about. The words around it stay whole.
+    std::string title_name{};
 };
 
 enum class DialogButtons : std::uint8_t

@@ -31,7 +31,7 @@ so `open()`, `close()` and `ToastStack::update()` take the `ui::Feedback`.
 | `status_color(theme, kind)` | `theme.success`, `theme.warning`, `theme.danger`; `theme.primary` for info and question |
 | `draw_status_icon(canvas, theme, kind, cx, cy, size)` | The symbol, drawn from shapes. Stroke-only themes get an outlined symbol, square themes a square plate, warning is always a triangle |
 | `draw_overlay_panel(canvas, theme, rect, frosted, tint, radius)` | The panel of anything that floats, frosted or solid (see below) |
-| `wrap_body`, `wrap_heading`, `heading_width` | Word wrap and measuring in the faces `Painter::body` and `Painter::heading` use. At most `max_lines` lines, the last ending in "..." when text was left over. A word wider than a line goes on over the next ones (a path after a slash where it can), so a long path keeps its end |
+| `wrap_body`, `wrap_heading`, `heading_width` | Word wrap and measuring in the faces `Painter::body` and `Painter::heading` use. At most `max_lines` lines, the last ending in "..." when text was left over. A word wider than a line goes on over the next ones (a path after a slash where it can), so a long path keeps its end. A short group in brackets ("(Disc 2)") is not broken |
 | `wrap_text(text, width, max_lines, measure)` | The same with a measure of the caller's |
 | `opaque_over(base, color)` | A translucent colour as it looks on a base colour, made opaque |
 
@@ -74,8 +74,9 @@ dialog.draw(canvas);
 ```
 
 `DialogContent`: `icon`, `title`, `body` (`'\n'` forces a line break),
-`buttons` (each a `label`, a `ui::ButtonKind`, `destructive` and `room_for`)
-and `default_button`. An empty button list gets one "OK" button; more than
+`buttons` (each a `label`, a `ui::ButtonKind`, `destructive` and `room_for`),
+`default_button`, and `title_name`: the name in the title ("Delete Moss
+Engine?"), which alone is shortened when the title is too long for its lines. An empty button list gets one "OK" button; more than
 three are cut to three.
 
 **Default focus.** The focus opens on `default_button`. If that button is
@@ -179,8 +180,9 @@ panel never draws outside its bounds.
 
 Other calls: `set_title()`, `set_bounds()`, `open(feedback)`,
 `close(feedback)`, `dismiss()`, `is_open()`, `visible()`, `panel_rect()` (the
-part on screen once settled) and `content_rect()` (where the slot draws: give
-it to the component inside).
+part on screen once settled), `content_rect()` (where the slot draws: give
+it to the component inside) and `title_end(fonts)` (where the title ends, for
+what a screen puts beside it).
 
 | Knob | Default | Effect |
 | --- | --- | --- |

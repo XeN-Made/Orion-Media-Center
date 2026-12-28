@@ -13,15 +13,25 @@
 namespace hui::ui
 {
 
+// What of a label too long for its row gives way to "...".
+enum class LabelCut : std::uint8_t
+{
+    end,       // of words
+    beginning, // of a path: its end says where one is
+    middle,    // of a file's name: it begins with what it is and ends with its version
+};
+
 struct MenuItem
 {
     std::string label;
     std::string shortcut;   // quiet text at the end of the row ("R3", "Hold")
     bool separator = false; // a line between groups; skipped by the focus
+    bool header = false;    // a heading, or a line that says something: greyed, skipped too
     bool disabled = false;  // focusable, but refuses confirm
     bool danger = false;    // destructive: drawn in the theme's danger colour
     bool checkable = false; // confirm flips `checked` instead of activating
     bool checked = false;
+    LabelCut cut = LabelCut::end;
     int tag = 0; // yours
 };
 
@@ -40,6 +50,7 @@ struct MenuStyle : ComponentStyle
     // ---- geometry ----
     float width = 380.0f;
     float row_height = 56.0f;
+    float min_row_height = 38.0f;   // rows get this short to fit the bounds; past it they scroll
     float separator_height = 18.0f; // the room a separator takes
     float padding = 8.0f;           // between the panel and its rows
     float row_padding = 18.0f;      // inside a row, left and right
@@ -67,7 +78,9 @@ struct MenuStyle : ComponentStyle
 
 // A popover menu anchored to a rectangle (a row, a card, a tab). It opens with
 // a spring from the anchor, points at it, and moves or flips to stay inside
-// its bounds, which are the part of the screen it may use.
+// its bounds, which are the part of the screen it may use. With more items
+// than fit there its rows get shorter, and past style.min_row_height they
+// scroll with the focus.
 //
 //   ui::Menu menu;
 //   menu.style.theme = theme;
@@ -108,16 +121,14 @@ class Menu
         return items_[static_cast<std::size_t>(index)];
     }
     // The part of the screen the menu must stay inside.
-    void set_bounds(const gfx::Rect &bounds)
-    {
-        bounds_ = bounds;
-    }
+    void set_bounds(const gfx::Rect &bounds);
     const gfx::Rect &bounds() const
     {
         return bounds_;
     }
 
-    // Opens at an anchor with the open cue; the focus starts on the first item.
+    // Opens at an anchor with the open cue; the focus starts on the first item
+    // it can rest on. With headings alone there is none, and nothing is lit.
     void open(const gfx::Rect &anchor, Feedback &feedback);
     // Closes with the close cue. handle() calls it on back.
     void close(Feedback &feedback);
@@ -139,11 +150,21 @@ class Menu
     {
         return focus_;
     }
+    // On a line or a heading: the next item it can rest on, or else the last.
     void set_focus(int index, bool snap = true);
 
     // Where the panel is, and the side of the anchor it ended up on.
     gfx::Rect panel_rect() const;
     MenuSide side() const;
+    // Whether it shows its pointer: not where it had to go over its anchor.
+    bool points() const;
+    // Where a row is on screen right now (scroll applied).
+    gfx::Rect row_rect(int index) const;
+    // The width at which no row's label is cut short, its shortcut, the
+    // tick's column and the glyph's room counted: for entries not known
+    // beforehand (a name), or that read longer in another language.
+    //   menu.style.width = std::clamp(menu.preferred_width(fonts), 380.0f, 600.0f);
+    float preferred_width(const Fonts &fonts) const;
 
     Event handle(const InputFrame &input, Feedback &feedback);
     void update(float dt);
@@ -156,12 +177,26 @@ class Menu
         MenuSide side = MenuSide::below;
         float tip_x = 0.0f; // the pointer's tip
         float tip_y = 0.0f;
+        bool points = true; // it is clear of the anchor
+    };
+    // The rows as they fit the bounds.
+    struct Rows
+    {
+        float width = 0.0f;
+        float height = 0.0f;    // an item's
+        float separator = 0.0f; // a separator's
+        float content = 0.0f;   // all of them together
+        float view = 0.0f;      // how much of that the panel shows
+        bool scroll = false;    // it shows less than all
     };
     Placement place() const;
-    float item_height(int index) const;
-    float item_top(int index) const;
-    float content_height() const;
+    Rows rows() const;
+    float item_height(int index, const Rows &rows) const;
+    float item_top(int index, const Rows &rows) const;
+    float scrolled(const Rows &rows) const;
+    bool rests(int index) const;
     int step(int from, int direction) const;
+    int nearest(int index) const;
     void retarget(bool snap);
     void draw_pointer(Canvas &canvas, const Placement &at) const;
 
@@ -175,6 +210,7 @@ class Menu
     tween::Bounce amount_; // 0 closed .. 1 open
     tween::Spring danger_; // 1 while the focus is on a destructive item
     Highlight highlight_;
+    Scroller scroll_;
     Pulse press_;
 };
 

@@ -115,9 +115,14 @@ class Sheet
     gfx::Rect panel_rect() const;
     // Where the content slot draws: give it to the component inside.
     gfx::Rect content_rect() const;
+    // Where its title ends on the line it stands on, for what a screen puts
+    // beside it (a note, a count); the content's left edge without a title.
+    float title_end(const Fonts &fonts) const;
 
   private:
     float header_height() const;
+    // The title as a line this wide has room for it.
+    std::string shown_title(const Canvas &canvas, float width) const;
     // The bounds without the footer: where the panel may be.
     gfx::Rect room() const;
 
