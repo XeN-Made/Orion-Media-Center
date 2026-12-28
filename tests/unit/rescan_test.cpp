@@ -264,6 +264,25 @@ TEST(Rescan, PassesOverTheGamesAnEarlierSearchFound)
     EXPECT_EQ(names_of(found->roms), (std::vector<std::string>{"First's game", "Second's game"}));
 }
 
+// An emulator uninstalled since the library was read is in it until ORION
+// opens again: its games are not looked for.
+TEST(Rescan, PassesOverTheAppsThatAreGone)
+{
+    for (const bool threaded : {false, true})
+    {
+        library::Rescan rescan([](const std::vector<Title> &titles) { return games_of(titles); },
+                               threaded);
+        const std::vector<Title> titles = {app("PPSA00001", "First"), app("PPSA00002", "Second")};
+        rescan.ask();
+        rescan.start(titles, {"PPSA00001", "PPSA00009"});
+        EXPECT_EQ(names_of(found_by(rescan).roms), (std::vector<std::string>{"Second's game"}));
+        rescan.ask(); // installed again
+        rescan.start(titles, {});
+        EXPECT_EQ(names_of(found_by(rescan).roms),
+                  (std::vector<std::string>{"First's game", "Second's game"}));
+    }
+}
+
 TEST(Rescan, ItsEndWaitsForASearchThatRuns)
 {
     Gate gate;

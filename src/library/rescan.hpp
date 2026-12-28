@@ -11,6 +11,8 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace hui::library
@@ -53,9 +55,10 @@ class Rescan
     // A search is wanted.
     void ask();
     // Starts the search that was asked for, over a copy of these titles
-    // without the games an earlier search found. Nothing unless one was
+    // without the games an earlier search found and without the apps that
+    // are gone from the console since (by title ID). Nothing unless one was
     // asked for, and nothing while one runs or waits to be taken.
-    void start(const std::vector<Title> &titles);
+    void start(const std::vector<Title> &titles, const std::unordered_set<std::string> &gone = {});
     // What the search found, once.
     std::optional<EmulatorGames> take();
     // A search is wanted, runs or waits to be taken: the library's games are

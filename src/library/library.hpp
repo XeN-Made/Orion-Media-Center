@@ -4,14 +4,20 @@
 
 #pragma once
 
+#include "library/title_notes.hpp"
+
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace hui::library
 {
+
+struct GameSet; // library/game_set.hpp
 
 // Which home-screen area the title declares (param.json applicationCategoryType,
 // or the PS4 param.sfo CATEGORY).
@@ -73,9 +79,11 @@ struct Title
     // are let go when there are too many.
     std::uint64_t cover_seen = 0;
     // The colour along the icon's left edge (edge_colour, 0xRRGGBB), known
-    // once the icon was decoded: what a case's spine is printed in.
+    // once the icon was decoded: what a case's spine is printed in. And
+    // whether a strip runs down that edge (side_strip).
     std::uint32_t edge_colour = 0;
     bool edge_known = false;
+    bool side_strip = false;
     // The same picture kept sharp (up to kSharpSize) while a design shows it
     // large, then released (library::Pictures). sharp_width < 0: it could not
     // be read; not tried again.
@@ -112,6 +120,9 @@ struct Title
     // Its cover on the server, for the box art downloader to try first when
     // no emulator has art for it. Empty for a file on the console.
     std::string remote_cover;
+    // The files of a game that is a folder on its server, once they are here:
+    // `path` is the list ORION keeps of them. Null for every other game.
+    std::shared_ptr<const GameSet> set;
     bool is_rom() const
     {
         return !system.empty();
@@ -144,6 +155,9 @@ struct EmulatorApp
     std::string name;     // "RetroArch"
     std::string title_id; // the app to start ("PPSA99169")
     std::string root;     // its folder as ORION sees it
+    // Where it keeps its games, settings and logs, for the one that may have
+    // been given another place for them (PS5SX3); empty for the others.
+    std::string data;
     std::vector<std::string> systems; // what it plays ("Nintendo - GameCube")
     // The folders it looks in by itself that exist here, as ORION sees them.
     std::vector<std::string> folders;
@@ -158,6 +172,9 @@ struct Emulator
     std::vector<EmulatorApp> apps; // in the order emulators.hpp knows them
     std::vector<Core> cores;       // RetroArch's
     std::vector<System> systems;   // with games, sorted by name
+    // Every folder games were looked for in: the emulators' own and the
+    // player's, each where it is now.
+    std::vector<std::string> places;
     const EmulatorApp *app(std::string_view key) const
     {
         for (const EmulatorApp &app : apps)
@@ -179,7 +196,6 @@ struct Emulator
     }
 };
 
-// What the designs receive: the titles found at start-up.
 // A picture of a case from <state_dir>/cases/<key>.png (library/case_templates.hpp),
 // uploaded: Cases view draws a cover in its window, then the picture over it.
 struct CaseTemplate
@@ -192,6 +208,7 @@ struct CaseTemplate
     float window_y = 0.0f;
     float window_w = 0.0f;
     float window_h = 0.0f;
+    float window_rise = 0.0f;  // how much higher it begins beside its middle
     bool window_solid = false; // a flat colour, not clear: the cover goes over it
     // Only the printed sleeve, no plastic round it (ORION's own pictures): a
     // 3D case sets it inside its moulding's rims. A player's picture may be
@@ -199,6 +216,18 @@ struct CaseTemplate
     bool sleeve = false;
 };
 
+// A picture for a title's tile that turned up while ORION runs. One that a
+// download brought is the title's own from now on: under a picture of the
+// player's it waits (Title::own_icon). One it only wears for a while, a cover
+// tried on or what it showed before that, goes over whatever is there.
+struct NewIcon
+{
+    std::string id;
+    std::string path;
+    bool worn = false;
+};
+
+// What the designs receive: the titles found at start-up.
 struct Library
 {
     std::vector<Title> titles;
@@ -214,12 +243,47 @@ struct Library
     std::string self_path;
     // ORION's own title ID: never listed (merge_registered skips it).
     std::string self_id;
+    // The folders the titles were looked for in (ScanOptions::roots), which
+    // are those ShadowMountPlus looks in: a game ORION installs goes into one
+    // of them (orion::install_places). Empty: its usual ones.
+    std::vector<std::string> roots;
+    // ORION's own folder as ORION sees it ("/app0" in a title's sandbox): its
+    // helper programs (assets/payloads), its notes and its param.json are
+    // read from it. A test names a folder of its own.
+    std::string app_dir = "/app0";
+    // The ports ORION serves on and asks at, 0 for each one's usual: its
+    // page for a phone or a PC (orion/key_page.hpp), a package for the
+    // console's installer (orion/package_server.hpp), ShadowMountPlus's list
+    // of titles (orion/shadowmount_api.hpp). A test takes free ones.
+    int key_page_port = 0;
+    int package_port = 0;
+    int shadowmount_port = 0;
+    // Seconds before the console's ELF loader is tried again, when it did
+    // not answer as ORION started. A test does not wait.
+    int loader_wait = 10;
+    // What ORION does by itself after its start waits its turn, seconds
+    // apart (the play time, the shared drives, RomM, the network drives, the
+    // look for updates, What's new). A part of each wait: a program that
+    // tests ORION has it wait a tenth (orion/test_mode.hpp).
+    float start_pace = 1.0f;
+    // What comes before the names of the console's drives ("/data",
+    // "/mnt/usb0") where a game is installed: nothing on a console. A test
+    // has them under a folder of its own.
+    std::string drives_root;
+    // The console's address on its network, where a test names one: asked
+    // of the system when empty (orion::local_address).
+    std::string network_address;
     // The app's own theme files (orion/theme_file.hpp); the player's are in
     // <state_dir>/themes. Empty: the kit's themes, built in.
     std::string themes_dir;
     // The emulators installed and the systems they have games for. Their
     // games are in `titles` too, marked by Title::system.
     Emulator emulator;
+    // Other IDs than the one they have here that games are known by (they were
+    // played while their drive was at another port, or their file is listed
+    // twice): that ID, and the game's. keep_titles (library/drive_games.hpp)
+    // finds them.
+    std::unordered_map<std::string, std::string> known_as;
     // ORION shows its first-run setup until it is finished (orion/setup_panel.hpp).
     // The app sets this; tests and the PC tour leave it off unless asked.
     bool offer_setup = false;
@@ -230,11 +294,22 @@ struct Library
     // (library::Pictures): a design that asks for a cover once asks again for
     // the ones in view that have none.
     int covers_let_go = 0;
-    // The picture of the disc of the game being started (app::Context's
-    // disc_wanted), for the launch scene: its file and its texture, 0 while
-    // there is none. The app loads it (library::Pictures).
+    // The picture of the disc or cartridge of the game whose case is open,
+    // or the picture printed on its disc (app::Context's disc_wanted), for
+    // the launch scene: its file, its texture, 0 while there is none, and
+    // its size. The app loads it (library::Pictures).
     std::string disc_file;
     std::uint32_t disc_texture = 0;
+    int disc_width = 0;
+    int disc_height = 0;
+    std::uint32_t disc_edge = 0; // the colour along its left, 0xRRGGBB
+    bool disc_round = false;     // cut out round (round_cut)
+    // The picture of the machine that game goes into (app::Context's
+    // machine_wanted, orion/machine_pictures.hpp) and the one of its lid on
+    // the way: 0 while they are not there, or there is none.
+    std::string machine;
+    std::uint32_t machine_texture = 0;
+    std::uint32_t machine_lid_texture = 0;
 };
 
 // The three shelves the Library groups titles on.
@@ -280,6 +355,20 @@ void follow_shadowmount(ScanOptions *options, std::string_view config, std::stri
 // Reads every root. Unreadable roots, folders without metadata and unknown
 // files are skipped silently; the result is sorted by name.
 std::vector<Title> scan(const ScanOptions &options);
+// Titles that came while ORION runs, each at its path: the folder or the image
+// of a game just installed. They are read as scan reads them, so that nothing
+// else has to be looked through again, and listed. A title that is listed
+// already is left alone while its own folder or image is there; one the system
+// had from elsewhere, or whose files are gone, is the one at the path from now
+// on, still called and labelled what the player chose. icon_cache is
+// ScanOptions::icon_cache. Returns the IDs of those that joined or moved: a
+// path that holds no title gives none, nor does an image whose name has no ID
+// (merge_registered lists that one, once the system has it).
+std::vector<std::string> add_titles(Library &library, const std::vector<std::string> &paths,
+                                    const std::string &icon_cache);
+// The ID of the title at a path, its folder or its image, as a scan would list
+// it; empty where it would list none.
+std::string title_id_at(const std::string &path);
 // The console's titles whose sharper picture ORION saved (<folder>/<ID>.png,
 // the home screen's 512-pixel icon0.png; ShadowMountPlus caches 128 pixels)
 // show that instead. Returns how many.
@@ -287,7 +376,8 @@ int prefer_saved_icons(Library &library, const std::string &folder);
 // Of the titles a copying run into <folder> went over (ids), those whose
 // cover must be loaded again: the ones it copied anew (copied), and the ones
 // with a copy that show something else. A title shown from an unchanged copy
-// keeps its texture, and one with the player's own picture keeps that.
+// keeps its texture. Under a picture of the player's, the one the title came
+// with counts (own_icon).
 std::vector<std::string> icons_to_reload(const Library &library,
                                          const std::vector<std::string> &ids,
                                          const std::vector<std::string> &copied,
@@ -306,17 +396,22 @@ std::vector<std::string> icons_to_reload(const Library &library,
 // there with the picture it had takes its cover back, with its size and
 // edge colour, the sharp copy of it, its wide copy, and its full cover with
 // the file it came from (attach_full_covers then keeps it, or says it
-// changed); the textures nobody took back are returned, to be freed.
+// changed); the textures nobody took back are returned, to be freed. A picture
+// is the one it had in another box art folder too, where the player keeps them
+// now.
 std::vector<Title> take_rom_pictures(const Library &library);
 std::vector<std::uint32_t> return_rom_pictures(Library &library, std::vector<Title> &held);
+// Covers that downloads brought while a search for the games ran: it may have
+// gone over their folder before. A game it found no picture for gets its own.
+void add_icons(Library &library, const std::vector<NewIcon> &icons);
 // The player's names for titles (id, name); an empty name gives a title the
 // name it came with back. Returns how many titles changed.
 int apply_names(Library &library, const std::vector<std::pair<std::string, std::string>> &names);
-// The kinds the player's built-in labels give titles (id, label id): "ps5"
+// The kinds the player's built-in labels give titles (their label ids): "ps5"
 // and "ps4" (GAME, PS4) make a game of it, "homebrew" homebrew, "media"
 // media. A title no longer labelled so is its own kind again. Returns how
 // many titles changed.
-int apply_kinds(Library &library, const std::vector<std::pair<std::string, std::string>> &labels);
+int apply_kinds(Library &library, const TitleNotes &labels);
 // The player's own pictures, in <folder> (/data/orion/custom-art): a PNG or
 // JPEG named after a title's ID, its name, or a game's file shows instead of
 // the title's picture; names match as box art does (art_key), so case and
@@ -327,7 +422,8 @@ std::vector<std::string> apply_custom_art(Library &library, const std::string &f
 // <scans> (/data/orion/case-scans; named as custom art is, a picture wider
 // than tall with back, spine and front), else, for a game, the one
 // downloaded for it to <art_dir>/full/<system>/<art_stem>.png. Returns the
-// IDs whose full cover changed (their full textures are stale).
+// IDs whose full cover changed (their full textures are stale); the one it had
+// is no other for being in another box art folder now.
 // The folder, under <art>/full, of the full covers downloaded for the
 // console's own titles: "<title ID>.png" each.
 inline constexpr const char *kConsoleFullCovers = "Console";
@@ -340,7 +436,8 @@ std::vector<std::string> attach_full_covers(Library &library, const std::string 
 std::string registered_line(const Title &title);
 // Adds the cache's titles that are not listed yet (nor skip_id, ORION's own),
 // as Source::installed, with <icons>/<ID>.png as their picture when there is
-// one. Returns how many were added.
+// one. An image, listed by what its file name says, takes the name the system
+// has for it. Returns how many were added or are called something else now.
 int merge_registered(Library &library, std::string_view cache, const std::string &icons,
                      const std::string &skip_id);
 

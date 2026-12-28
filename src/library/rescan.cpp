@@ -30,7 +30,7 @@ void Rescan::ask()
     asked_ = true;
 }
 
-void Rescan::start(const std::vector<Title> &titles)
+void Rescan::start(const std::vector<Title> &titles, const std::unordered_set<std::string> &gone)
 {
     if (!asked_)
         return;
@@ -45,8 +45,8 @@ void Rescan::start(const std::vector<Title> &titles)
     // Without the games, thousands of them on some consoles, which the
     // search would only pass over.
     const auto own = std::make_shared<std::vector<Title>>();
-    std::copy_if(titles.begin(), titles.end(), std::back_inserter(*own),
-                 [](const Title &title) { return !title.is_rom(); });
+    std::copy_if(titles.begin(), titles.end(), std::back_inserter(*own), [&gone](const Title &title)
+                 { return !title.is_rom() && gone.count(title.id) == 0; });
     if (threaded_ && thread_.start(
                          [this, own]
                          {

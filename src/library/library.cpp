@@ -11,6 +11,7 @@
 
 #include "library/library.hpp"
 
+#include "core/letters.hpp"
 #include "core/save_file.hpp"
 #include "library/art_match.hpp"
 #include "library/emulators.hpp"
@@ -93,8 +94,59 @@ std::string trim(std::string_view text)
 // A name made of separators only ("-", "_", ".") says nothing.
 bool has_letters(std::string_view text)
 {
-    return std::any_of(text.begin(), text.end(),
-                       [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; });
+    for (std::size_t at = 0; at < text.size();)
+    {
+        if (is_letter(next_codepoint(text, &at)))
+            return true;
+    }
+    return false;
+}
+
+// Whether a part of an image's name is only what tools write beside the ID:
+// the folder a dump comes in ("PPSA01234-app0"), a version, a region, the kind
+// of the image. One number alone may be a game's name.
+bool is_tools_words(std::string_view text)
+{
+    constexpr std::string_view kApart = " -_.";
+    constexpr std::string_view kWords[] = {"app", "app0",  "patch",  "patch0", "dump", "ps4", "ps5",
+                                           "usa", "eur",   "jpn",    "asia",   "us",   "eu",  "jp",
+                                           "uk",  "exfat", "ffpfsc", "ffpkg",  "ffpfs"};
+    int numbers = 0;
+    int others = 0;
+    for (std::size_t at = text.find_first_not_of(kApart); at != std::string_view::npos;)
+    {
+        const std::size_t end = std::min(text.find_first_of(kApart, at), text.size());
+        const std::string word = plain_name(text.substr(at, end - at));
+        const std::size_t digits = word.starts_with('v') ? 1 : 0; // "v1.02"
+        const bool number = word.size() > digits &&
+                            word.find_first_not_of("0123456789", digits) == std::string::npos;
+        if (!number && std::find(std::begin(kWords), std::end(kWords), word) == std::end(kWords))
+            return false;
+        ++(number && digits == 0 ? numbers : others);
+        at = text.find_first_not_of(kApart, end);
+    }
+    return others > 0 || numbers > 1;
+}
+
+// The publisher's part of a content ID ("UP0001-PPSA01234_00-QUIETBAY00000001").
+bool is_publisher(std::string_view text)
+{
+    return text.size() == 6 && text.find_first_not_of("0123456789", 2) == std::string_view::npos;
+}
+
+// A game's name on one line, with a blank for what ends one: some are written
+// in two ("Harbour\nThe Long Night").
+std::string on_one_line(std::string_view text)
+{
+    std::string name;
+    for (const char c : text)
+    {
+        if (static_cast<unsigned char>(c) > 0x20)
+            name += c;
+        else if (!name.empty() && name.back() != ' ')
+            name += ' ';
+    }
+    return trim(name);
 }
 
 std::uint32_t read_u32(std::string_view bytes, std::size_t at)
@@ -176,22 +228,23 @@ bool read_param_json(std::string_view text, Title *title)
     if (!is_title_id(id))
         return false;
 
-    // The display name lives under the default language; fall back to
-    // English, then to any language that has one.
-    const json::Value &names = root["localizedParameters"];
-    std::string name =
-        names[names["defaultLanguage"].string_or("en-US")]["titleName"].string_or("");
-    if (name.empty())
-        name = names["en-US"]["titleName"].string_or("");
-    for (const auto &member : names.members())
-    {
-        if (!name.empty())
-            break;
-        name = member.second["titleName"].string_or("");
-    }
+    // The display name lives under the default language. English follows, and
+    // then any other, where there is none or it cannot be read here: a
+    // Japanese edition was a row of question marks, and had its English name
+    // in the same file.
+    const json::Value &languages = root["localizedParameters"];
+    std::vector<std::string> names;
+    const auto add = [&names](const json::Value &language)
+    { names.push_back(on_one_line(language["titleName"].string_or(""))); };
+    add(languages[languages["defaultLanguage"].string_or("en-US")]);
+    add(languages["en-US"]);
+    add(languages["en-GB"]);
+    for (const auto &member : languages.members())
+        add(member.second);
+    const std::string name = name_to_show(names);
 
     title->id = id;
-    title->name = name.empty() ? id : trim(name);
+    title->name = name.empty() ? id : name;
     title->version = root["contentVersion"].string_or("");
     title->platform = Platform::ps5;
     title->homebrew = root["applicationDrmType"].string_or("") == "free";
@@ -218,8 +271,13 @@ bool read_param_sfo(std::string_view bytes, Title *title)
         keys > bytes.size() || data > bytes.size())
         return false;
 
+    // TITLE is the name in the game's own language; TITLE_00 and on are those
+    // in the console's, of which 01 is American and 18 British English.
+    constexpr std::size_t kOwn = 0;
+    constexpr std::size_t kAmerican = 1;
+    constexpr std::size_t kBritish = 2;
+    std::vector<std::string> names(3);
     std::string id;
-    std::string name;
     std::string category;
     std::string version;
     for (std::uint32_t i = 0; i < count; ++i)
@@ -240,7 +298,13 @@ bool read_param_sfo(std::string_view bytes, Title *title)
         if (key == "TITLE_ID")
             id = std::string(value);
         else if (key == "TITLE")
-            name = trim(value);
+            names[kOwn] = on_one_line(value);
+        else if (key == "TITLE_01")
+            names[kAmerican] = on_one_line(value);
+        else if (key == "TITLE_18")
+            names[kBritish] = on_one_line(value);
+        else if (key.size() == 8 && key.starts_with("TITLE_"))
+            names.push_back(on_one_line(value));
         else if (key == "CATEGORY")
             category = std::string(value);
         else if (key == "APP_VER")
@@ -248,6 +312,7 @@ bool read_param_sfo(std::string_view bytes, Title *title)
     }
     if (!is_title_id(id))
         return false;
+    const std::string name = name_to_show(names);
     title->id = id;
     title->name = name.empty() ? id : name;
     title->version = version;
@@ -289,39 +354,53 @@ bool parse_image_name(std::string_view file_name, Title *title)
         return false;
 
     // Release names put the title before the ID; ShadowMountPlus's own naming
-    // is "ID - Title". Separators around the name are dropped.
+    // is "ID - Title". Separators around the name are dropped, and what is
+    // left of brackets around the ID ("Title [", "] Title").
     const auto strip = [](std::string_view text)
     {
-        while (!text.empty() && (text.front() == ' ' || text.front() == '-' || text.front() == '_'))
+        constexpr std::string_view kBefore = " -_])";
+        constexpr std::string_view kAfter = " -_[(";
+        while (!text.empty() && kBefore.find(text.front()) != std::string_view::npos)
             text.remove_prefix(1);
-        while (!text.empty() && (text.back() == ' ' || text.back() == '-' || text.back() == '_'))
+        while (!text.empty() && kAfter.find(text.back()) != std::string_view::npos)
             text.remove_suffix(1);
         return text;
     };
-    std::string_view name = strip(stem.substr(at + 9));
-    if (at > 0 && has_letters(strip(stem.substr(0, at))))
-        name = strip(stem.substr(0, at));
     // A release group's tags go ("[SPSX]-", "(EUR)"), and a name written with
     // dots or underscores for spaces ("Planet.Zoo") gets its spaces back.
-    const bool spaced = name.find(' ') != std::string_view::npos;
-    std::string clean;
-    for (std::size_t i = 0; i < name.size(); ++i)
+    const auto cleaned = [&strip](std::string_view part)
     {
-        const char close = name[i] == '[' ? ']' : name[i] == '(' ? ')' : '\0';
-        if (const std::size_t end = close != '\0' ? name.find(close, i) : std::string_view::npos;
-            end != std::string_view::npos)
+        part = strip(part);
+        const bool spaced = part.find(' ') != std::string_view::npos;
+        std::string clean;
+        for (std::size_t i = 0; i < part.size(); ++i)
         {
-            i = end;
-            continue;
+            const char close = part[i] == '[' ? ']' : part[i] == '(' ? ')' : '\0';
+            if (const std::size_t end =
+                    close != '\0' ? part.find(close, i) : std::string_view::npos;
+                end != std::string_view::npos)
+            {
+                i = end;
+                continue;
+            }
+            const char c = !spaced && (part[i] == '.' || part[i] == '_') ? ' ' : part[i];
+            if (c != ' ' || (!clean.empty() && clean.back() != ' '))
+                clean += c;
         }
-        const char c = !spaced && (name[i] == '.' || name[i] == '_') ? ' ' : name[i];
-        if (c != ' ' || (!clean.empty() && clean.back() != ' '))
-            clean += c;
-    }
-    name = strip(clean);
+        return std::string(strip(clean));
+    };
+    const auto names_it = [](const std::string &part)
+    { return has_letters(part) && !is_tools_words(part); };
+    const std::string before = cleaned(stem.substr(0, at));
+    const std::string after = cleaned(stem.substr(at + 9));
+    // What goes on with "_00-" is a content ID, and names nothing.
+    const bool content_id = stem.substr(at + 9).starts_with("_00-");
 
     title->id = std::string(stem.substr(at, 9));
-    title->name = has_letters(name) ? std::string(name) : title->id;
+    if (names_it(before) && !(content_id && is_publisher(before)))
+        title->name = before;
+    else
+        title->name = !content_id && names_it(after) ? after : title->id;
     title->platform = platform_of(title->id);
     title->category = Category::game;
     title->source = Source::image;
@@ -344,7 +423,7 @@ std::string registered_line(const Title &title)
 int merge_registered(Library &library, std::string_view cache, const std::string &icons,
                      const std::string &skip_id)
 {
-    int added = 0;
+    int changed = 0;
     std::size_t start = 0;
     while (start < cache.size())
     {
@@ -372,12 +451,17 @@ int merge_registered(Library &library, std::string_view cache, const std::string
         if (listed != library.titles.end())
         {
             // An image's name was read from its file name; the system's is
-            // the game's own. A name the player gave it stays (apply_names
-            // keeps the one it came with in own_name).
+            // the game's own, and taken unless only the file's can be read. A
+            // name the player gave it stays (apply_names keeps the one it came
+            // with in own_name).
             const std::string_view registered = line.substr(at);
-            if (listed->source == Source::image && has_letters(registered))
-                (listed->own_name.empty() ? listed->name : listed->own_name) =
-                    std::string(registered);
+            std::string &name = listed->own_name.empty() ? listed->name : listed->own_name;
+            if (listed->source == Source::image && name != registered && has_letters(registered) &&
+                (can_be_read(registered) || !can_be_read(name)))
+            {
+                name = std::string(registered);
+                ++changed;
+            }
             continue;
         }
         const auto number = [](std::string_view text, int top)
@@ -400,24 +484,19 @@ int merge_registered(Library &library, std::string_view cache, const std::string
         if (file_exists(icon))
             title.icon = icon;
         library.titles.push_back(std::move(title));
-        ++added;
+        ++changed;
     }
-    return added;
+    return changed;
 }
 
-int apply_kinds(Library &library, const std::vector<std::pair<std::string, std::string>> &labels)
+int apply_kinds(Library &library, const TitleNotes &labels)
 {
     int changed = 0;
     for (Title &title : library.titles)
     {
         if (title.is_rom())
             continue; // a game for an emulator is its system's
-        std::string label;
-        for (const auto &[id, wears] : labels)
-        {
-            if (id == title.id)
-                label = wears;
-        }
+        const std::string &label = labels.of(title.id);
         const bool game = label == "ps5" || label == "ps4";
         const bool wanted = game || label == "homebrew" || label == "media";
         if (!wanted && !title.kind_set)
@@ -443,6 +522,24 @@ int apply_kinds(Library &library, const std::vector<std::pair<std::string, std::
         }
     }
     return changed;
+}
+
+void add_icons(Library &library, const std::vector<NewIcon> &icons)
+{
+    std::unordered_map<std::string_view, const std::string *> files;
+    for (const NewIcon &icon : icons)
+    {
+        if (!icon.worn)
+            files.insert_or_assign(icon.id, &icon.path);
+    }
+    if (files.empty())
+        return;
+    for (Title &title : library.titles)
+    {
+        const auto file = title.icon.empty() ? files.find(title.id) : files.end();
+        if (file != files.end())
+            title.icon = *file->second;
+    }
 }
 
 int apply_names(Library &library, const std::vector<std::pair<std::string, std::string>> &names)
@@ -526,6 +623,27 @@ class PictureFolder
 
 } // namespace
 
+namespace
+{
+
+// Whether two files are one picture: the same one, or one in the box art folder
+// and its copy in the folder that is in use now (<folder>/<system>/<name>.png).
+bool same_picture(std::string_view one, std::string_view other)
+{
+    const auto in_folder = [](std::string_view path)
+    {
+        const std::size_t name = path.rfind('/');
+        const std::size_t system = name == 0 || name == std::string_view::npos
+                                       ? std::string_view::npos
+                                       : path.rfind('/', name - 1);
+        return system == std::string_view::npos ? std::string_view() : path.substr(system);
+    };
+    const std::string_view inside = in_folder(one);
+    return one == other || (!inside.empty() && inside == in_folder(other));
+}
+
+} // namespace
+
 std::vector<Title> take_rom_pictures(const Library &library)
 {
     std::vector<Title> held;
@@ -551,18 +669,20 @@ std::vector<std::uint32_t> return_rom_pictures(Library &library, std::vector<Tit
             continue;
         Title &old = *found->second;
         // Its cover, when the scan found the same picture for it or none.
-        if (old.texture != 0 && (title.icon.empty() || title.icon == old.icon))
+        if (old.texture != 0 && (title.icon.empty() || same_picture(title.icon, old.icon)))
         {
-            title.icon = old.icon;
+            if (title.icon.empty())
+                title.icon = old.icon;
             title.texture = std::exchange(old.texture, 0u);
             title.icon_width = old.icon_width;
             title.icon_height = old.icon_height;
             title.edge_colour = old.edge_colour;
             title.edge_known = old.edge_known;
+            title.side_strip = old.side_strip;
             title.cover_seen = old.cover_seen;
         }
         // The sharp copy is of the same file.
-        if (old.sharp_texture != 0 && title.icon == old.icon)
+        if (old.sharp_texture != 0 && same_picture(title.icon, old.icon))
         {
             title.sharp_texture = std::exchange(old.sharp_texture, 0u);
             title.sharp_width = old.sharp_width;
@@ -634,11 +754,9 @@ std::vector<std::string> attach_full_covers(Library &library, const std::string 
             if (console != downloaded.end() && console->second.count(title.id + ".png") != 0)
                 picture = full + "/" + kConsoleFullCovers + "/" + title.id + ".png";
         }
-        if (picture != title.full_cover)
-        {
-            title.full_cover = std::move(picture);
+        if (!same_picture(picture, title.full_cover))
             changed.push_back(title.id);
-        }
+        title.full_cover = std::move(picture);
     }
     return changed;
 }
@@ -673,10 +791,12 @@ int prefer_saved_icons(Library &library, const std::string &folder)
     int found = 0;
     for (Title &title : library.titles)
     {
+        // Under a picture of the player's it is the one the title came with.
+        std::string &icon = title.own_icon.empty() ? title.icon : title.own_icon;
         const std::string saved = folder + "/" + title.id + ".png";
-        if (title.is_rom() || title.icon == saved || !file_exists(saved))
+        if (title.is_rom() || icon == saved || !file_exists(saved))
             continue;
-        title.icon = saved;
+        icon = saved;
         ++found;
     }
     return found;
@@ -692,9 +812,10 @@ std::vector<std::string> icons_to_reload(const Library &library,
     std::vector<std::string> reload;
     for (const Title &title : library.titles)
     {
+        const std::string &icon = title.own_icon.empty() ? title.icon : title.own_icon;
         const std::string saved = folder + "/" + title.id + ".png";
-        if (title.is_rom() || !title.own_icon.empty() || asked.count(title.id) == 0 ||
-            (title.icon == saved && fresh.count(title.id) == 0) || !file_exists(saved))
+        if (title.is_rom() || asked.count(title.id) == 0 ||
+            (icon == saved && fresh.count(title.id) == 0) || !file_exists(saved))
             continue;
         reload.push_back(title.id);
     }
@@ -929,21 +1050,63 @@ std::vector<Title> scan(const ScanOptions &options)
             title.icon = cached_icon(cache, options.icon_cache, title.id);
     }
 
-    const auto folded = [](const std::string &text)
-    {
-        std::string out(text);
-        for (char &c : out)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return out;
-    };
     std::sort(titles.begin(), titles.end(),
-              [&](const Title &a, const Title &b)
+              [](const Title &a, const Title &b)
               {
-                  const std::string fa = folded(a.name);
-                  const std::string fb = folded(b.name);
-                  return fa != fb ? fa < fb : a.id < b.id;
+                  const std::string first = plain_name(a.name);
+                  const std::string second = plain_name(b.name);
+                  return first != second ? first < second : a.id < b.id;
               });
     return titles;
+}
+
+std::vector<std::string> add_titles(Library &library, const std::vector<std::string> &paths,
+                                    const std::string &icon_cache)
+{
+    ScanOptions options;
+    options.titles = paths;
+    options.icon_cache = icon_cache;
+    if (!library.self_id.empty())
+        options.exclude.push_back(library.self_id);
+    std::vector<std::string> joined;
+    for (Title &title : scan(options))
+    {
+        const auto listed = std::find_if(library.titles.begin(), library.titles.end(),
+                                         [&](const Title &t) { return t.id == title.id; });
+        struct stat info = {};
+        if (listed != library.titles.end() && !listed->path.empty() &&
+            ::stat(listed->path.c_str(), &info) == 0)
+            continue;
+        joined.push_back(title.id);
+        if (listed == library.titles.end())
+        {
+            library.titles.push_back(std::move(title));
+            continue;
+        }
+        // What the player calls it, labelled it and chose for it stays; what
+        // it came with is what lies there now. (An image's name is a guess at
+        // its file name: the one listed is as good or better.)
+        std::string &name = listed->own_name.empty() ? listed->name : listed->own_name;
+        std::string &icon = listed->own_icon.empty() ? listed->icon : listed->own_icon;
+        if (title.source == Source::folder)
+            name = std::move(title.name);
+        if (!title.icon.empty() && !file_exists(icon))
+            icon = std::move(title.icon);
+        if (!title.version.empty())
+            listed->version = std::move(title.version);
+        listed->source = title.source;
+        listed->path = std::move(title.path);
+        listed->added = title.added;
+    }
+    return joined;
+}
+
+std::string title_id_at(const std::string &path)
+{
+    ScanOptions options;
+    options.titles = {path};
+    const std::vector<Title> found = scan(options);
+    return found.empty() ? std::string() : found.front().id;
 }
 
 std::vector<Title> scan_payloads(const std::vector<std::string> &folders)
