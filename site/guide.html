@@ -19,6 +19,7 @@
         <a href="./#emulators">Emulators</a>
         <a href="themes.html">Themes</a>
         <a href="./#install">Install</a>
+        <a href="app-tester.html">App Tester</a>
         <a href="https://github.com/XeN-Made/Orion-Media-Center">GitHub</a>
         <a href="https://discord.gg/SS7N7ukzQv">Discord</a>
         <a href="https://ko-fi.com/xenorion">Support on Ko-fi</a>
@@ -47,6 +48,7 @@
         <li><a href="#installing">Installing games</a></li>
         <li><a href="#packages">Packages</a></li>
         <li><a href="#console-share">The console on a PC</a></li>
+        <li><a href="#autoboot">Autoboot</a></li>
         <li><a href="#settings">Every setting</a></li>
         <li><a href="#files">Files and logs</a></li>
         <li><a href="#trouble">When something goes wrong</a></li>
@@ -362,6 +364,45 @@
       </div>
     </section>
 
+    <section id="autoboot">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="eyebrow">Autoboot</span>
+          <h2>Open ORION after every jailbreak</h2>
+          <p>ORION comes with a small payload, <code>orion-autostart.elf</code>. Your autoloader sends
+            it with the others; it waits until nothing else is in front, then opens ORION. If you start
+            a game straight away instead, it stays out of the way.</p>
+        </div>
+        <h3>With Payload Manager</h3>
+        <p>Most autoloaders (Y2JB, BD-JB, Lua, the WebKit one) start Payload Manager, which then loads
+          its own list.</p>
+        <ol class="steps">
+          <li><strong>Turn it on in ORION:</strong> Settings (R3), System, <strong>Autoboot ORION after the
+            jailbreak</strong>. The first-run setup asks for it too.</li>
+          <li><strong>Get the payload.</strong> It is in the release ZIP at
+            <code>PPSA99062/assets/payloads/orion-autostart.elf</code>. Copy it to the top of a USB drive
+            and plug that into the PS5, or keep it on your PC.</li>
+          <li><strong>Open Payload Manager.</strong> It opens in the PS5's browser after the jailbreak, or
+            on a PC at <code>http://&lt;your PS5's IP&gt;:8084</code>. Import the payload there, from the USB
+            drive or the PC.</li>
+          <li><strong>Add it to the Autoload list, last,</strong> after ShadowMountPlus: ORION has to be on
+            the home screen before it can be opened. Then save.</li>
+          <li><strong>Turn off <em>auto browser open</em></strong> in Payload Manager, and ORION opens by
+            itself. With it on, ORION opens once you close the browser.</li>
+        </ol>
+        <h3 style="margin-top:1.6em">With an <code>autoload.txt</code></h3>
+        <p>Some autoloaders read a list from a <code>ps5_autoloader</code> folder, on a USB drive or in
+          <code>/data</code>. Turn autoboot on in ORION as above, put <code>orion-autostart.elf</code> in
+          that folder, and add its name as the last line of <code>autoload.txt</code>, after
+          ShadowMountPlus.</p>
+        <p class="note"><strong>ORION does not open?</strong> Check that the switch in Settings is on and that
+          the payload comes after ShadowMountPlus. The payload gives up after 30 minutes, and writes every
+          step it took to <code>/data/orion/autostart.txt</code>. Coming from the old
+          <code>PPSA99061</code>? If your autoloader names the payload by its path, point it at the
+          <code>PPSA99062</code> folder.</p>
+      </div>
+    </section>
+
     <section id="settings">
       <div class="wrap">
         <div class="section-head">
@@ -495,7 +536,7 @@
           <tr><td><strong>Language</strong></td><td>English, Deutsch, Español, Português (Brasil), Magyar or Svenska; Automatic follows the console.</td></tr>
           <tr><td><strong>Return to ORION after a game</strong></td><td>Close a game from the PS button menu and ORION opens again.</td></tr>
           <tr><td><strong>Open ORION after rest mode</strong></td><td>When the console wakes on the home screen, ORION opens; a game left running stays in front.</td></tr>
-          <tr><td><strong>Autoboot ORION after the jailbreak</strong></td><td>ORION opens on its own after each jailbreak, once the payload shown below it (<code>orion-autostart.elf</code>) is last in your autoloader.</td></tr>
+          <tr><td><strong>Autoboot ORION after the jailbreak</strong></td><td>ORION opens on its own after each jailbreak, once the payload shown below it (<code>orion-autostart.elf</code>) is last in your autoloader. <a href="#autoboot">Step by step</a>.</td></tr>
           <tr><td><strong>Run setup again</strong></td><td>The first-run steps again: the look, your tabs, games and labels, emulators, box art and autoboot.</td></tr>
         </tbody></table></div>
 
