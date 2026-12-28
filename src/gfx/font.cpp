@@ -6,57 +6,22 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 
 namespace hui::gfx
 {
 
 namespace ff = font_format;
 
-std::uint32_t next_codepoint(std::string_view text, std::size_t *index)
+namespace
 {
-    const auto byte = [&](std::size_t at) { return static_cast<unsigned char>(text[at]); };
-    const std::size_t i = *index;
-    const unsigned char lead = byte(i);
-    int length = 1;
-    std::uint32_t value = lead;
-    if (lead >= 0xf0 && lead < 0xf8)
-    {
-        length = 4;
-        value = lead & 0x07u;
-    }
-    else if (lead >= 0xe0)
-    {
-        length = 3;
-        value = lead & 0x0fu;
-    }
-    else if (lead >= 0xc0)
-    {
-        length = 2;
-        value = lead & 0x1fu;
-    }
-    else if (lead >= 0x80)
-    {
-        *index = i + 1;
-        return 0xfffd;
-    }
-    if (i + static_cast<std::size_t>(length) > text.size())
-    {
-        *index = text.size();
-        return 0xfffd;
-    }
-    for (int k = 1; k < length; ++k)
-    {
-        const unsigned char continuation = byte(i + static_cast<std::size_t>(k));
-        if ((continuation & 0xc0u) != 0x80u)
-        {
-            *index = i + 1;
-            return 0xfffd;
-        }
-        value = (value << 6) | (continuation & 0x3fu);
-    }
-    *index = i + static_cast<std::size_t>(length);
-    return value;
+
+bool pair_before(const ff::Kern &a, const ff::Kern &b)
+{
+    return a.first != b.first ? a.first < b.first : a.second < b.second;
 }
+
+} // namespace
 
 bool Font::load(std::string_view data)
 {
@@ -103,24 +68,56 @@ bool Font::load(std::string_view data)
             return false;
         }
     }
+    // They are looked up by halving, which needs them in order.
+    if (!std::is_sorted(glyphs_.begin(), glyphs_.end(), [](const ff::Glyph &a, const ff::Glyph &b)
+                        { return a.codepoint < b.codepoint; }) ||
+        !std::is_sorted(kerns_.begin(), kerns_.end(), pair_before))
+    {
+        error_ = "glyphs out of order";
+        return false;
+    }
+    index_glyphs();
     return true;
+}
+
+void Font::index_glyphs()
+{
+    direct_.fill(0);
+    pairs_from_.clear();
+    pairs_from_.reserve(glyphs_.size() + 1);
+    for (std::size_t i = 0; i < glyphs_.size(); ++i)
+    {
+        const std::uint32_t codepoint = glyphs_[i].codepoint;
+        if (codepoint < direct_.size() && direct_[codepoint] == 0)
+            direct_[codepoint] = static_cast<std::uint32_t>(i) + 1;
+        const auto first = std::lower_bound(kerns_.begin(), kerns_.end(),
+                                            ff::Kern{codepoint, 0, 0.0f}, pair_before);
+        pairs_from_.push_back(static_cast<std::uint32_t>(first - kerns_.begin()));
+    }
+    pairs_from_.push_back(static_cast<std::uint32_t>(kerns_.size()));
 }
 
 const ff::Glyph *Font::find(std::uint32_t codepoint) const
 {
+    if (codepoint < direct_.size())
+    {
+        const std::uint32_t place = direct_[codepoint];
+        return place != 0 ? &glyphs_[place - 1] : nullptr;
+    }
     const auto it =
         std::lower_bound(glyphs_.begin(), glyphs_.end(), codepoint,
                          [](const ff::Glyph &g, std::uint32_t c) { return g.codepoint < c; });
     return it != glyphs_.end() && it->codepoint == codepoint ? &*it : nullptr;
 }
 
-float Font::kern(std::uint32_t first, std::uint32_t second) const
+float Font::kern(const ff::Glyph &first, std::uint32_t second) const
 {
-    const auto it = std::lower_bound(
-        kerns_.begin(), kerns_.end(), std::make_pair(first, second),
-        [](const ff::Kern &k, const std::pair<std::uint32_t, std::uint32_t> &key)
-        { return k.first != key.first ? k.first < key.first : k.second < key.second; });
-    return it != kerns_.end() && it->first == first && it->second == second ? it->amount : 0.0f;
+    const auto place = static_cast<std::size_t>(&first - glyphs_.data());
+    const auto begin = kerns_.begin() + pairs_from_[place];
+    const auto end = kerns_.begin() + pairs_from_[place + 1];
+    const auto it =
+        std::lower_bound(begin, end, ff::Kern{first.codepoint, second, 0.0f}, pair_before);
+    return it != end && it->first == first.codepoint && it->second == second ? it->amount : 0.0f;
 }
 
 std::string Font::fit(std::string_view text, float size, float max_width, float tracking) const
@@ -157,37 +154,85 @@ bool Font::has_glyph(std::uint32_t codepoint) const
     return false;
 }
 
-Font::Resolved Font::resolve(std::uint32_t *codepoint) const
+bool Font::draws(std::uint32_t codepoint) const
 {
-    if (const ff::Glyph *glyph = find(*codepoint))
+    return has_glyph(codepoint) || look_alike(codepoint).has_value();
+}
+
+Font::Resolved Font::resolve(std::uint32_t codepoint) const
+{
+    if (const ff::Glyph *glyph = find(codepoint))
         return {this, glyph, 0};
     for (const Fallback &fallback : fallbacks_)
     {
-        if (const ff::Glyph *glyph = fallback.face->find(*codepoint))
+        if (const ff::Glyph *glyph = fallback.face->find(codepoint))
             return {fallback.face, glyph, fallback.texture};
     }
-    *codepoint = '?';
-    return {this, find('?'), 0};
+    return {};
+}
+
+std::string Font::stand_in(std::uint32_t codepoint) const
+{
+    const std::optional<std::string> look = look_alike(codepoint);
+    if (!look)
+        return has_glyph('?') ? "?" : "";
+    // It may be a letter that this face has not either (ţ for ț in the
+    // Pixel theme's), which has a plainer look of its own.
+    std::string drawn;
+    for (std::size_t index = 0; index < look->size();)
+    {
+        const std::uint32_t next = next_codepoint(*look, &index);
+        if (has_glyph(next))
+            append_codepoint(&drawn, next);
+        else
+            drawn += stand_in(next);
+    }
+    return drawn;
+}
+
+std::string Font::drawable(std::string_view text) const
+{
+    std::string drawn;
+    for (std::size_t index = 0; index < text.size();)
+    {
+        std::uint32_t codepoint = next_codepoint(text, &index);
+        // One that does not go with the letter is left out: that reads better
+        // than a question mark behind it.
+        for (std::size_t after = index; after < text.size(); index = after)
+        {
+            const std::uint32_t accent = next_codepoint(text, &after);
+            if (accent < 0x300 || accent > 0x36F)
+                break;
+            if (const std::uint32_t whole = with_accent(codepoint, accent);
+                whole != 0 && draws(whole))
+                codepoint = whole;
+        }
+        if (has_glyph(codepoint))
+            append_codepoint(&drawn, codepoint);
+        else
+            drawn += stand_in(codepoint);
+    }
+    return drawn;
 }
 
 float Font::measure(std::string_view text, float size, float tracking) const
 {
     float width = 0.0f;
-    std::uint32_t previous = 0;
+    const ff::Glyph *previous = nullptr;
     const Font *previous_face = nullptr;
     int glyphs = 0;
     for (std::size_t index = 0; index < text.size();)
     {
-        std::uint32_t codepoint = next_codepoint(text, &index);
-        const Resolved resolved = resolve(&codepoint);
+        const std::uint32_t codepoint = next_codepoint(text, &index);
+        const Resolved resolved = resolve(codepoint);
         if (resolved.glyph == nullptr)
-            continue;
+            return measure(drawable(text), size, tracking);
         // Each face has metrics of its own; pairs are kerned within one face.
         const float scale = size / resolved.face->header_.pixel_size;
-        if (previous != 0 && previous_face == resolved.face)
-            width += resolved.face->kern(previous, codepoint) * scale;
+        if (previous != nullptr && previous_face == resolved.face)
+            width += resolved.face->kern(*previous, codepoint) * scale;
         width += resolved.glyph->advance * scale;
-        previous = codepoint;
+        previous = resolved.glyph;
         previous_face = resolved.face;
         ++glyphs;
     }
@@ -203,19 +248,23 @@ float Font::layout(std::string_view text, float x, float y, float size, Align al
         pen -= width * 0.5f;
     else if (align == Align::right)
         pen -= width;
-    std::uint32_t previous = 0;
+    const std::size_t first = quads.size();
+    const ff::Glyph *previous = nullptr;
     const Font *previous_face = nullptr;
     for (std::size_t index = 0; index < text.size();)
     {
-        std::uint32_t codepoint = next_codepoint(text, &index);
-        const Resolved resolved = resolve(&codepoint);
+        const std::uint32_t codepoint = next_codepoint(text, &index);
+        const Resolved resolved = resolve(codepoint);
         const ff::Glyph *glyph = resolved.glyph;
         if (glyph == nullptr)
-            continue;
+        {
+            quads.resize(first);
+            return layout(drawable(text), x, y, size, align, quads, tracking);
+        }
         const ff::Header &face = resolved.face->header_;
         const float scale = size / face.pixel_size;
-        if (previous != 0 && previous_face == resolved.face)
-            pen += resolved.face->kern(previous, codepoint) * scale;
+        if (previous != nullptr && previous_face == resolved.face)
+            pen += resolved.face->kern(*previous, codepoint) * scale;
         if (glyph->w > 0 && glyph->h > 0)
         {
             const float inverse_w = 1.0f / static_cast<float>(face.atlas_width);
@@ -234,10 +283,26 @@ float Font::layout(std::string_view text, float x, float y, float size, Align al
             quads.push_back(quad);
         }
         pen += glyph->advance * scale + tracking;
-        previous = codepoint;
+        previous = glyph;
         previous_face = resolved.face;
     }
     return width;
+}
+
+std::size_t group_end(std::string_view text, std::size_t at)
+{
+    // As long as "(Disc 1 of 12)": a longer one is part of a sentence, and
+    // breaks like the rest of it.
+    constexpr std::size_t kLongest = 14;
+    if (at >= text.size() || (text[at] != '(' && text[at] != '['))
+        return at;
+    const std::string_view group = text.substr(at, kLongest);
+    const std::size_t last = group.find(text[at] == '(' ? ')' : ']');
+    if (last == std::string_view::npos ||
+        group.substr(0, last).find('\n') != std::string_view::npos)
+        return at;
+    const std::size_t end = text.find_first_of(" \n", at + last);
+    return end == std::string_view::npos ? text.size() : end;
 }
 
 std::vector<std::string> Font::wrap(std::string_view text, float size, float max_width) const
@@ -257,6 +322,10 @@ std::vector<std::string> Font::wrap(std::string_view text, float size, float max
             std::size_t word_end = paragraph.find(' ', word_start);
             if (word_end == std::string_view::npos)
                 word_end = paragraph.size();
+            if (const std::size_t group = group_end(paragraph, word_start);
+                group > word_end &&
+                measure(paragraph.substr(word_start, group - word_start), size) <= max_width)
+                word_end = group;
             const std::string_view word = paragraph.substr(word_start, word_end - word_start);
             std::string candidate =
                 line.empty() ? std::string(word) : line + " " + std::string(word);

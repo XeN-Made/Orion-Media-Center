@@ -39,6 +39,15 @@ struct Fonts
     FontRef hand;     // Patrick Hand: handwriting (the Sketch theme)
 };
 
+// Montserrat has no Greek, and Patrick Hand neither that nor Cyrillic. A name
+// in those letters is drawn with the body's face there, instead of question
+// marks. To be called once, when all of them are loaded.
+inline void lend_letters(const Fonts &fonts, gfx::Font *display, gfx::Font *hand)
+{
+    display->add_fallback(fonts.semibold.font, fonts.semibold.texture);
+    hand->add_fallback(fonts.regular.font, fonts.regular.texture);
+}
+
 // Draws one line with its baseline at y; x is the left edge, centre or right
 // edge depending on align. Returns the width.
 inline float text(gfx::DrawList &list, const FontRef &font, std::string_view value, float x,
@@ -63,6 +72,8 @@ constexpr char32_t upper_letter(char32_t c)
         return 0x3A3; // final sigma
     if (c >= 0x450 && c <= 0x45F)
         return c - 0x50;
+    if (c == 0x219 || c == 0x21B)
+        return c - 1; // Romanian's, which are drawn with a cedilla
     const bool odd_run = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
     if (odd_run)
         return c % 2 == 0 ? c - 1 : c;

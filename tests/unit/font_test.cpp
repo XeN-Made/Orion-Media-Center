@@ -5,11 +5,18 @@
 #include "core/save_file.hpp"
 #include "font_loader.hpp"
 #include "gfx/font.hpp"
+#include "ui/fonts.hpp"
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cmath>
+#include <cstring>
 #include <initializer_list>
+#include <map>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef HUI_SOURCE_DIR
@@ -49,6 +56,20 @@ std::string small_face(std::initializer_list<std::uint32_t> codepoints, float pi
     return data;
 }
 
+std::string utf8(std::uint32_t codepoint)
+{
+    const auto byte = [](std::uint32_t value) { return static_cast<char>(value); };
+    if (codepoint < 0x80)
+        return {byte(codepoint)};
+    if (codepoint < 0x800)
+        return {byte(0xc0u | (codepoint >> 6)), byte(0x80u | (codepoint & 0x3fu))};
+    if (codepoint < 0x10000)
+        return {byte(0xe0u | (codepoint >> 12)), byte(0x80u | ((codepoint >> 6) & 0x3fu)),
+                byte(0x80u | (codepoint & 0x3fu))};
+    return {byte(0xf0u | (codepoint >> 18)), byte(0x80u | ((codepoint >> 12) & 0x3fu)),
+            byte(0x80u | ((codepoint >> 6) & 0x3fu)), byte(0x80u | (codepoint & 0x3fu))};
+}
+
 const Font &inter()
 {
     static Font font = hui::testing::load_font("inter-semibold");
@@ -75,6 +96,72 @@ TEST(Font, RejectsCorruptData)
     EXPECT_FALSE(font.load(data.substr(0, data.size() - 1)));
     data[0] = 'X';
     EXPECT_FALSE(font.load(data));
+}
+
+TEST(Font, RejectsLettersOutOfOrder)
+{
+    Font font;
+    EXPECT_TRUE(font.load(small_face({'a', 'b', 'c'}, 10.0f, 6.0f)));
+    EXPECT_FALSE(font.load(small_face({'a', 'c', 'b'}, 10.0f, 6.0f)));
+    EXPECT_EQ(font.error(), "glyphs out of order");
+}
+
+// Every face against its own file: each letter's width, each pair's kerning,
+// and none for a pair the file does not have.
+TEST(Font, HasTheWidthsAndPairsOfItsFile)
+{
+    namespace ff = hui::gfx::font_format;
+    for (const char *name : {"inter-regular", "inter-semibold", "montserrat-medium",
+                             "dejavu-sans-mono", "patrick-hand", "press-start-2p"})
+    {
+        SCOPED_TRACE(name);
+        std::string data;
+        ASSERT_TRUE(hui::save::read_file(
+            std::string(HUI_SOURCE_DIR) + "/assets/fonts/" + name + ".huifont", &data));
+        ff::Header header;
+        std::memcpy(&header, data.data(), sizeof(header));
+        std::vector<ff::Glyph> glyphs(header.glyph_count);
+        std::memcpy(glyphs.data(), data.data() + sizeof(header), glyphs.size() * sizeof(ff::Glyph));
+        std::vector<ff::Kern> kerns(header.kern_count);
+        if (!kerns.empty())
+            std::memcpy(kerns.data(),
+                        data.data() + sizeof(header) + glyphs.size() * sizeof(ff::Glyph),
+                        kerns.size() * sizeof(ff::Kern));
+        const Font font = hui::testing::load_font(name);
+        std::map<std::uint32_t, float> advances;
+        int wrong = 0;
+        for (const ff::Glyph &glyph : glyphs)
+        {
+            advances[glyph.codepoint] = glyph.advance;
+            const float width = font.measure(utf8(glyph.codepoint), header.pixel_size);
+            wrong += std::fabs(width - glyph.advance) > 0.01f ? 1 : 0;
+        }
+        EXPECT_EQ(wrong, 0) << "letters";
+        std::set<std::pair<std::uint32_t, std::uint32_t>> paired;
+        for (const ff::Kern &kern : kerns)
+        {
+            paired.insert({kern.first, kern.second});
+            if (advances.count(kern.first) == 0 || advances.count(kern.second) == 0)
+                continue;
+            const float width =
+                font.measure(utf8(kern.first) + utf8(kern.second), header.pixel_size);
+            const float expected = advances[kern.first] + kern.amount + advances[kern.second];
+            wrong += std::fabs(width - expected) > 0.01f ? 1 : 0;
+        }
+        EXPECT_EQ(wrong, 0) << "pairs";
+        for (std::size_t i = 0; i < glyphs.size(); i += 3)
+        {
+            for (std::size_t j = 0; j < glyphs.size(); j += 7)
+            {
+                const std::uint32_t a = glyphs[i].codepoint, b = glyphs[j].codepoint;
+                if (paired.count({a, b}) != 0)
+                    continue;
+                const float width = font.measure(utf8(a) + utf8(b), header.pixel_size);
+                wrong += std::fabs(width - advances[a] - advances[b]) > 0.01f ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(wrong, 0) << "pairs it does not have";
+    }
 }
 
 TEST(Font, MeasureScalesLinearlyAndKerns)
@@ -120,6 +207,125 @@ TEST(Font, UnknownCharactersFallBackToQuestionMark)
     const Font &font = inter();
     EXPECT_FLOAT_EQ(font.measure("\xE2\x98\x83", 30), font.measure("?", 30)); // U+2603 snowman
     EXPECT_FLOAT_EQ(font.measure("\xFF", 30), font.measure("?", 30));         // invalid byte
+}
+
+// What a text looks like: where each glyph stands and which it is.
+std::vector<std::array<float, 4>> drawn(const Font &font, const std::string &text,
+                                        Align align = Align::left)
+{
+    std::vector<GlyphQuad> quads;
+    font.layout(text, 0.0f, 0.0f, 30.0f, align, quads);
+    std::vector<std::array<float, 4>> all;
+    for (const GlyphQuad &quad : quads)
+        all.push_back({quad.x0, quad.u0, quad.v0, static_cast<float>(quad.texture)});
+    return all;
+}
+
+// A blank or a hyphen that keeps two words together, "Ⅱ" in one character,
+// signs as wide as a Kanji: names have them, no face does, and each was a
+// question mark.
+TEST(Font, DrawsWhatReadsTheSameForWhatItLacks)
+{
+    struct Case
+    {
+        const char *text;
+        const char *as;
+    };
+    static constexpr Case kCases[] = {
+        {"Dusk\u00A0Harbour", "Dusk Harbour"},
+        {"Co\u2011op \u2010 Low\u2012Tide", "Co-op - Low-Tide"},
+        {"Tide Ⅱ, tide ⅳ", "Tide II, tide iv"},
+        {"Ember：Ｒｕｎ！", "Ember:Run!"},
+        {"Ember꞉ Run ∕ Walk", "Ember: Run / Walk"},
+        {"Kiln\u200B Row\uFEFF\u2060", "Kiln Row"},
+        {"Șoim Țară și țară", "Şoim Ţară şi ţară"},
+        {"Ơ ơ Ư ư Ế ế Ỹ", "O o U u E e Y"},
+        {"Іва їде", "Iва ïде"},
+        {"Kiln™\uFE0F", "Kiln™"},
+        {"Low★Tide", "Low*Tide"},
+        {"Harbour\nRow\tBay", "Harbour Row Bay"},
+    };
+    const Font &font = inter();
+    for (const Case &one : kCases)
+    {
+        for (const Align align : {Align::left, Align::center, Align::right})
+            EXPECT_EQ(drawn(font, one.text, align), drawn(font, one.as, align)) << one.text;
+        EXPECT_FLOAT_EQ(font.measure(one.text, 30, 2), font.measure(one.as, 30, 2)) << one.text;
+    }
+    // The pixel face has no T with a cedilla either.
+    const Font pixel = hui::testing::load_font("press-start-2p");
+    EXPECT_EQ(drawn(pixel, "Țară ț"), drawn(pixel, "Tară t"));
+}
+
+// A Mac writes the accents of a file's name as characters of their own. They
+// were question marks behind their letters: "Cafe?".
+TEST(Font, DrawsAnAccentOnTheLetterBeforeIt)
+{
+    struct Case
+    {
+        const char *text;
+        const char *as;
+    };
+    static constexpr Case kCases[] = {
+        {"Cafe\u0301 E\u0301lan", "Café Élan"},
+        {"O\u030Bsze\u030A", "Ősze"}, // no "e" with a ring
+        {"A\u030Angstro\u0308m, Dvor\u030Ca\u0301k", "Ångström, Dvořák"},
+        {"и\u0306 Е\u0308", "й Ё"},
+        {"e\u0302\u0301", "ê"}, // the second has no place on it
+        {"S\u0326", "Ş"},
+        {"\u0301Row", "Row"},
+    };
+    const Font &font = inter();
+    for (const Case &one : kCases)
+        EXPECT_EQ(drawn(font, one.text), drawn(font, one.as)) << one.text;
+    // A face that has the letter, but not with its accent, draws the letter.
+    Font plain;
+    ASSERT_TRUE(plain.load(small_face({0x3A9}, 10.0f, 6.0f))) << plain.error();
+    EXPECT_EQ(drawn(plain, "Ω\u0301").size(), 1u);
+    // The Greek letters of the next few code points are none of them, and a
+    // text may end in the middle of one.
+    EXPECT_EQ(drawn(font, "a\u0377"), drawn(font, "a?"));
+    EXPECT_EQ(drawn(font, "a\xCC"), drawn(font, "a?"));
+    EXPECT_EQ(drawn(font, "a\xCCz"), drawn(font, "a?z"));
+}
+
+// Every look draws the letters that can_be_read (core/letters.hpp) says can be
+// read, and no other: what a game is called is decided by that.
+TEST(Font, EveryFaceDrawsWhatCanBeRead)
+{
+    std::map<std::string, Font> faces;
+    for (const char *name : {"inter-regular", "inter-semibold", "montserrat-medium",
+                             "dejavu-sans-mono", "patrick-hand", "press-start-2p"})
+        faces[name] = hui::testing::load_font(name);
+    hui::ui::Fonts fonts;
+    fonts.regular = {&faces["inter-regular"], 1};
+    fonts.semibold = {&faces["inter-semibold"], 2};
+    EXPECT_FALSE(faces["montserrat-medium"].draws(0x3B4)) << "a Greek letter";
+    EXPECT_FALSE(faces["patrick-hand"].draws(0x416)) << "a Russian one";
+    hui::ui::lend_letters(fonts, &faces["montserrat-medium"], &faces["patrick-hand"]);
+    for (const auto &[name, face] : faces)
+    {
+        std::string wrong;
+        for (std::uint32_t c = 0x20; c < 0x10000; ++c)
+        {
+            // Not letters: a Greek dot, and three places that are free.
+            const bool none = c == 0x387 || c == 0x38B || c == 0x38D || c == 0x3A2;
+            if (none || (c >= 0xD800 && c < 0xE000) || !hui::is_letter(c) ||
+                face.draws(c) == hui::can_be_read(utf8(c)))
+                continue;
+            wrong += utf8(c) + " ";
+        }
+        EXPECT_EQ(wrong, "") << name;
+    }
+    // From the face it was lent by, that of the same weight.
+    std::vector<GlyphQuad> quads;
+    faces["patrick-hand"].layout("aЖ", 0.0f, 0.0f, 30.0f, Align::left, quads);
+    faces["montserrat-medium"].layout("aΔ", 0.0f, 0.0f, 30.0f, Align::left, quads);
+    ASSERT_EQ(quads.size(), 4u);
+    EXPECT_EQ(quads[0].texture, 0u);
+    EXPECT_EQ(quads[1].texture, 1u);
+    EXPECT_EQ(quads[2].texture, 0u);
+    EXPECT_EQ(quads[3].texture, 0u) << "a delta it has, as a sign of its own";
 }
 
 TEST(Font, AsksItsFallbacksForWhatItLacks)
@@ -173,6 +379,31 @@ TEST(Font, WrapsAtWordsAndNewlines)
     for (const std::string &line : lines)
         EXPECT_LE(font.measure(line, 30), 300.0f + 1e-3f) << line;
     EXPECT_EQ(lines.back(), "Next");
+}
+
+TEST(Font, KeepsAShortGroupInBracketsOnOneLine)
+{
+    const Font &font = inter();
+    using Lines = std::vector<std::string>;
+    const float wide = font.measure("Quiet Bay (Disc", 30) + 1.0f;
+    EXPECT_EQ(font.wrap("Quiet Bay (Disc 2)", 30, wide), (Lines{"Quiet Bay", "(Disc 2)"}));
+    EXPECT_EQ(font.wrap("Quiet Bay (Disc\n2)", 30, wide), (Lines{"Quiet Bay (Disc", "2)"}));
+    // Where no line has room for it, it breaks at its space.
+    const float narrow = font.measure("(Disc", 30) + 1.0f;
+    EXPECT_EQ(font.wrap("Bay (Disc 2)", 30, narrow), (Lines{"Bay", "(Disc", "2)"}));
+
+    // Where such a group ends: with what stands right behind it, and only if
+    // it is a short one that begins there.
+    using hui::gfx::group_end;
+    const std::string_view text = "a (Disc 2)? (Disc 1 of 12) (as in the first one) (b";
+    EXPECT_EQ(group_end(text, 0), 0u);
+    EXPECT_EQ(group_end(text, 2), 11u);
+    EXPECT_EQ(group_end(text, 12), 26u);
+    EXPECT_EQ(group_end(text, 27), 27u);
+    EXPECT_EQ(group_end(text, 49), 49u);
+    EXPECT_EQ(group_end(text, text.size()), text.size());
+    EXPECT_EQ(group_end("[!]", 0), 3u);
+    EXPECT_EQ(group_end("(a\nb)", 0), 0u);
 }
 
 TEST(Font, BreaksAWordWiderThanTheLine)

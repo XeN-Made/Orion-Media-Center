@@ -4,8 +4,10 @@
 
 #pragma once
 
+#include "core/letters.hpp"
 #include "gfx/font_format.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -71,7 +73,8 @@ class Font
 
     // Breaks text into lines no wider than max_width, at word boundaries; a
     // word wider than a line (a long address, text in a script that writes no
-    // spaces) breaks between code points.
+    // spaces) breaks between code points. A short group in brackets is not
+    // broken where a line has room for it (group_end()).
     std::vector<std::string> wrap(std::string_view text, float size, float max_width) const;
 
     // Another face for the code points this one lacks: a font for other
@@ -100,8 +103,11 @@ class Font
     {
         return atlas_;
     }
-    // True when this face or one of its fallbacks draws the code point.
+    // True when this face or one of its fallbacks has the code point.
     bool has_glyph(std::uint32_t codepoint) const;
+    // True when it is drawn as what it is or as what reads the same
+    // (look_alike in core/letters.hpp), and not as a question mark.
+    bool draws(std::uint32_t codepoint) const;
 
   private:
     struct Fallback
@@ -118,22 +124,40 @@ class Font
     };
 
     const font_format::Glyph *find(std::uint32_t codepoint) const;
-    float kern(std::uint32_t first, std::uint32_t second) const;
-    // The glyph for *codepoint here or in a fallback; a face that has none
-    // draws '?' (and *codepoint becomes '?'). glyph is null when even that is
-    // missing.
-    Resolved resolve(std::uint32_t *codepoint) const;
+    // How much nearer second stands to first, a glyph of this face.
+    float kern(const font_format::Glyph &first, std::uint32_t second) const;
+    void index_glyphs();
+    // The glyph for a code point here or in a fallback; null in neither.
+    Resolved resolve(std::uint32_t codepoint) const;
+    // A text with a character that none of them has, made of those they have:
+    // what reads the same, or a question mark; and accents that are written
+    // after their letter on it. Few texts need it, so measure() and layout()
+    // begin with the text itself and turn to this at such a character.
+    std::string drawable(std::string_view text) const;
+    std::string stand_in(std::uint32_t codepoint) const;
 
     font_format::Header header_{};
     std::vector<font_format::Glyph> glyphs_;
     std::vector<font_format::Kern> kerns_;
+    // A frame looks up thousands of letters, and a face has up to 36,000
+    // pairs: searching all of them for each letter was half of the time a
+    // screen of text took. The letters of the Latin languages have their
+    // place in a table (one more than the glyph's; 0: not in this face), and
+    // a pair is looked for among those of its first letter alone.
+    std::array<std::uint32_t, 0x250> direct_{};
+    std::vector<std::uint32_t> pairs_from_; // each glyph's first pair, and the end
     std::vector<std::uint8_t> atlas_;
     std::vector<Fallback> fallbacks_;
     std::string error_;
 };
 
-// Decodes the next UTF-8 codepoint from text at *index (advancing it);
-// invalid bytes decode as U+FFFD.
-std::uint32_t next_codepoint(std::string_view text, std::size_t *index);
+// The next character of a UTF-8 text (core/letters.hpp).
+using hui::next_codepoint;
+
+// Where lines are broken, a short group in brackets is one word, with its
+// spaces: a name's "(Disc 2)" over two lines reads as neither. This is where
+// such a group ends that begins at `at`, with what stands right behind it
+// ("(Disc 2)?"); `at` itself where none begins there.
+std::size_t group_end(std::string_view text, std::size_t at);
 
 } // namespace hui::gfx
