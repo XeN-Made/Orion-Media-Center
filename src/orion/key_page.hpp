@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "core/i18n.hpp"
 #include "orion/shares.hpp"
 
 #include <atomic>
@@ -27,13 +28,17 @@ inline constexpr int kKeyPagePort = 9062;
 // network drive (orion/shares.hpp) and sets *shares.
 // With `check`, a network drive is signed in to and its folder listed
 // before it is kept; one that cannot be opened is not, and the page says why.
+// The page is in `language` (nullptr: English).
 std::string answer_key_request(std::string_view request, const std::string &state_dir, bool *saved,
-                               bool *shares = nullptr, const SmbLister *check = nullptr);
+                               bool *shares = nullptr, const SmbLister *check = nullptr,
+                               const i18n::Language *language = nullptr);
 
 // ORION's logs from state_dir as a ZIP for the player to attach to a bug
 // report: the files named in kLogFiles (never keys.txt or anything holding a
-// key or token), each its newest 512 KB, and what ORION is (param.json).
-std::string logs_zip(const std::string &state_dir);
+// key or token), each its newest 512 KB. From ORION's own folder what ORION
+// is (param.json) and the launch helper's log, where the helper keeps it when
+// it may not write in state_dir.
+std::string logs_zip(const std::string &state_dir, const std::string &app_dir = "/app0");
 
 // Whether a request has its headers and as much body as they announce.
 bool request_complete(std::string_view request);
@@ -66,13 +71,19 @@ class KeyPage
     KeyPage(const KeyPage &) = delete;
     KeyPage &operator=(const KeyPage &) = delete;
 
-    // False when the port cannot be had (another app holds it).
     // How a network drive is tried before it is added (sys::smb_list); set
     // before start().
     void set_share_check(SmbLister check)
     {
         check_ = std::move(check);
     }
+    // The language the page is in from its next answer on (nullptr: English),
+    // while it runs too. It must outlive the page, or the next one given.
+    void speak(const i18n::Language *language)
+    {
+        language_ = language;
+    }
+    // False when the port cannot be had (another app holds it).
     bool start(std::string state_dir, int port = kKeyPagePort);
     void stop();
     bool running() const
@@ -98,6 +109,7 @@ class KeyPage
     std::atomic<bool> stopping_{false};
     std::atomic<bool> saved_{false};
     std::atomic<bool> shares_{false};
+    std::atomic<const i18n::Language *> language_{nullptr};
     SmbLister check_;
 };
 

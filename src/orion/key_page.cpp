@@ -4,8 +4,10 @@
 
 #include "orion/key_page.hpp"
 
+#include "core/own_address.hpp"
 #include "core/save_file.hpp"
 #include "core/zip.hpp"
+#include "orion/reasons.hpp"
 #include "orion/romm.hpp"
 #include "orion/shares.hpp"
 #include "orion/steamgriddb.hpp"
@@ -15,6 +17,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -28,6 +31,8 @@ namespace hui::orion
 
 namespace
 {
+
+using i18n::marked;
 
 constexpr std::size_t kMaxRequest = 16u << 10;
 constexpr std::size_t kMaxClients = 8;
@@ -47,6 +52,7 @@ constexpr const char *kLogFiles[] = {
     "ftp-port.txt",       "title.txt",
     "shares.txt",         "new-title-id.txt",
     "library.json",       "theme.json",
+    "boot-before.txt",
 };
 constexpr std::size_t kMaxLogBytes = 512u << 10; // the newest part of a long log
 
@@ -58,7 +64,23 @@ std::string response(std::string_view status, std::string_view body)
            std::to_string(body.size()) + "\r\n\r\n" + std::string(body);
 }
 
-// The form; `note` says what just happened (empty: nothing yet).
+// What the page says, in the language ORION is in: given to it, not asked
+// for, because the page is answered on a thread of its own.
+struct Words
+{
+    const i18n::Language *language = nullptr;
+
+    std::string operator()(std::string_view english) const
+    {
+        return i18n::tr_in(language, english);
+    }
+    std::string operator()(std::string_view english,
+                           std::initializer_list<std::string_view> args) const
+    {
+        return i18n::fill(i18n::tr_in(language, english), args);
+    }
+};
+
 // What the page shows of ORION's settings: never a key itself.
 struct Shown
 {
@@ -110,17 +132,32 @@ std::string escaped(std::string_view text)
 // The page: a tab for each thing it sets, the one asked for open. A QR
 // code names its tab after a "#" (".../#smb"); a form's answer opens the
 // form's own. Without scripts every tab shows, one under another.
-std::string page(const Shown &now, std::string_view note, bool good, std::string_view tab = "art")
+// `note` says what just happened (empty: nothing yet).
+std::string page(const Shown &now, const Words &say, std::string_view note, bool good,
+                 std::string_view tab = "art")
 {
+    // A language file's words go in as text, whatever signs they hold.
+    const auto text = [&say](std::string_view english) { return escaped(say(english)); };
+    // A field of a form, under what it asks for: as a hint in the field that
+    // was cut on a phone, right where its example is.
+    const auto field = [&text](std::string_view asks, std::string_view name, std::string_view kind)
+    {
+        return "<label>" + text(asks) + "<input name=\"" + std::string(name) +
+               "\" autocomplete=\"off\" " + std::string(kind) + "></label>";
+    };
+    constexpr std::string_view kAsTyped = "autocapitalize=\"off\" spellcheck=\"false\"";
     std::string html =
-        "<!doctype html><html><head><meta charset=\"utf-8\">"
+        "<!doctype html><html lang=\"" +
+        escaped(say.language != nullptr ? std::string_view(say.language->code) : "en") +
+        "\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         "<title>ORION</title><style>"
         "body{font-family:system-ui,sans-serif;background:#0b1020;color:#e8ecf6;margin:0;"
         "display:flex;min-height:100vh;align-items:flex-start;justify-content:center}"
         "main{width:min(30rem,calc(100% - 2rem));padding:2rem 0}"
         "h1{font-size:1.4rem;margin:0 0 .8rem}h2{font-size:1.15rem;margin:0 0 .4rem}"
-        "p{color:#aab3c8;line-height:1.45}input{width:100%;box-sizing:border-box;padding:.8rem;"
+        "p,label{color:#aab3c8;line-height:1.45}label{display:block;margin-top:.8rem}"
+        "input{width:100%;box-sizing:border-box;margin-top:.3rem;padding:.8rem;"
         "border-radius:.6rem;border:1px solid #2c3550;background:#141b31;color:#fff;"
         "font-size:1rem}button{margin-top:.8rem;padding:.75rem 1.4rem;border:0;"
         "border-radius:.6rem;background:#5b7cfa;color:#fff;font-size:1rem}"
@@ -132,57 +169,63 @@ std::string page(const Shown &now, std::string_view note, bool good, std::string
         ".good{background:#14351f;color:#a6f0bd}.bad{background:#3a1820;color:#f6b0bd}"
         "</style><noscript><style>section{display:block;margin-bottom:2rem}nav{display:none}"
         "</style></noscript></head><body data-tab=\"" +
-        std::string(tab) +
-        "\"><main><h1>ORION Media Center</h1><nav><a href=\"#art\">Box art</a>"
-        "<a href=\"#romm\">RomM</a><a href=\"#smb\">Network drive</a><a href=\"#logs\">Logs</a>"
-        "</nav>";
+        std::string(tab) + "\"><main><h1>ORION Media Center</h1><nav><a href=\"#art\">" +
+        text(marked("Box art")) + "</a><a href=\"#romm\">RomM</a><a href=\"#smb\">" +
+        text(marked("Network drive")) + "</a><a href=\"#logs\">" + text(marked("Logs")) +
+        "</a></nav>";
     if (!note.empty())
         html += std::string("<div class=\"note ") + (good ? "good" : "bad") + "\">" +
-                escaped(std::string(note)) + "</div>";
-    html += std::string("<section id=\"art\"><h2>SteamGridDB key</h2><p>Free at steamgriddb.com: "
-                        "your profile, Preferences, API. ORION uses it for covers no other "
-                        "source has, and for Find other art.</p><p>Now: ") +
-            (now.grid_key ? "a key is set." : "no key yet.") +
-            "</p><form method=\"post\" action=\"/key\"><input name=\"steamgriddb\" "
-            "autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" "
-            "placeholder=\"Paste the key here; empty removes it\"><button>Save</button>"
-            "</form></section>";
-    html +=
-        "<section id=\"romm\"><h2>RomM</h2><p>Your RomM server, and the code RomM shows to pair "
-        "a device (your profile, Client tokens, a new token, Pair). Its games then show on "
-        "their systems' tabs.</p><p>Now: " +
-        (now.romm.empty() ? std::string("no server.")
-                          : escaped(now.romm) + (now.paired ? ", paired." : ", not paired yet.")) +
-        "</p><form method=\"post\" action=\"/romm\"><input name=\"romm_url\" "
-        "autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" "
-        "placeholder=\"Address with the port, like 192.168.1.20:8080 (empty keeps it)\">"
-        "<input name=\"romm_code\" style=\"margin-top:.6rem\" autocomplete=\"off\" "
-        "autocapitalize=\"characters\" spellcheck=\"false\" placeholder=\"Pairing code\">"
-        "<button>Save and pair</button></form></section>";
+                escaped(note) + "</div>";
+    html += "<section id=\"art\"><h2>" + text(marked("SteamGridDB key")) + "</h2><p>" +
+            text(marked("Free at steamgriddb.com: your profile, Preferences, API. ORION uses it "
+                        "for covers no other source has, and for Find other art.")) +
+            "</p><p>" +
+            text(now.grid_key ? marked("Now: a key is set.") : marked("Now: no key yet.")) +
+            "</p><form method=\"post\" action=\"/key\">" +
+            field(marked("Paste the key here; empty removes it"), "steamgriddb", kAsTyped) +
+            "<button>" + text(marked("Save")) + "</button></form></section>";
+    const std::string romm = now.romm.empty() ? say(marked("Now: no server."))
+                             : now.paired     ? say(marked("Now: {0}, paired."), {now.romm})
+                                          : say(marked("Now: {0}, not paired yet."), {now.romm});
+    html += "<section id=\"romm\"><h2>RomM</h2><p>" +
+            text(marked("Your RomM server, and the code RomM shows to pair a device (your profile, "
+                        "Client tokens, a new token, Pair). Its games then show on their systems' "
+                        "tabs.")) +
+            "</p><p>" + escaped(romm) + "</p><form method=\"post\" action=\"/romm\">" +
+            field(marked("Address with the port, like 192.168.1.20:8080 (empty keeps it)"),
+                  "romm_url", kAsTyped) +
+            field(marked("Pairing code"), "romm_code",
+                  "autocapitalize=\"characters\" spellcheck=\"false\"") +
+            "<button>" + text(marked("Save and pair")) + "</button></form></section>";
     std::string drives;
     for (const std::string &address : now.shares)
-        drives += (drives.empty() ? "" : ", ") + escaped(address);
+        drives += (drives.empty() ? "" : ", ") + address;
     html +=
-        "<section id=\"smb\"><h2>Network drive</h2><p>A shared folder on a Windows PC or a "
-        "NAS (SMB) with your games in folders named for their systems (gba, snes, psx...). "
-        "ORION lists them and copies one to the console the first time you play it, and "
-        "installs PS5 games from it (Settings, Network drives).</p><p>Now: " +
-        (drives.empty() ? std::string("none.") : drives + ".") +
-        "</p><form method=\"post\" action=\"/smb\"><input name=\"smb_address\" "
-        "autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" "
-        "placeholder=\"\\\\192.168.1.20\\games or smb://192.168.1.20/games\">"
-        "<input name=\"smb_user\" style=\"margin-top:.6rem\" autocomplete=\"off\" "
-        "autocapitalize=\"off\" spellcheck=\"false\" placeholder=\"User (empty: guest)\">"
-        "<input name=\"smb_password\" type=\"password\" style=\"margin-top:.6rem\" "
-        "autocomplete=\"off\" placeholder=\"Password\"><button>Check and add it</button></form>"
-        "<p>A Windows PC: its IP address works best (Settings, Network, your connection). "
-        "Its user must have a password: Windows lets no one in over the network without "
-        "one. A Microsoft account signs in with its email address and its password.</p>"
-        "</section>"
-        "<section id=\"logs\"><h2>Logs</h2><p>Something not working? Download ORION's logs and "
-        "attach the file to your report on GitHub. They hold no keys or tokens; they do show "
-        "your console's and your servers' local addresses.</p>"
-        "<p><a style=\"color:#9db4ff\" href=\"/logs\">Download ORION's logs</a></p></section>"
+        "<section id=\"smb\"><h2>" + text(marked("Network drive")) + "</h2><p>" +
+        text(marked("A shared folder on a Windows PC or a NAS (SMB) with your games in folders "
+                    "named for their systems (gba, snes, psx...). ORION lists them and copies "
+                    "one to the console the first time you play it, and installs PS5 games "
+                    "from it (Settings, Network drives).")) +
+        "</p><p>" +
+        escaped(drives.empty() ? say(marked("Now: none.")) : say(marked("Now: {0}."), {drives})) +
+        "</p><form method=\"post\" action=\"/smb\">" +
+        field(marked("The share's address, like \\\\192.168.1.20\\games or "
+                     "smb://192.168.1.20/games"),
+              "smb_address", kAsTyped) +
+        field(marked("User (empty: guest)"), "smb_user", kAsTyped) +
+        field(marked("Password"), "smb_password", "type=\"password\"") + "<button>" +
+        text(marked("Check and add it")) + "</button></form><p>" +
+        text(marked("A Windows PC: its IP address works best (Settings, Network, your "
+                    "connection). Its user must have a password: Windows lets no one in over "
+                    "the network without one. A Microsoft account signs in with its email "
+                    "address and its password.")) +
+        "</p></section><section id=\"logs\"><h2>" + text(marked("Logs")) + "</h2><p>" +
+        text(marked("Something not working? Download ORION's logs and attach the file to your "
+                    "report on GitHub. They hold no keys or tokens; they do show your "
+                    "console's and your servers' local addresses.")) +
+        "</p><p><a style=\"color:#9db4ff\" href=\"/logs\">" +
+        text(marked("Download ORION's logs")) +
+        "</a></p></section>"
         "<script>function show(){var t=location.hash.slice(1)||document.body.dataset.tab;"
         "if(!document.getElementById(t))t='art';"
         "document.querySelectorAll('section').forEach(function(s){s.className=s.id==t?'on':''});"
@@ -191,6 +234,14 @@ std::string page(const Shown &now, std::string_view note, bool good, std::string
         "addEventListener('hashchange',show);show()</script>"
         "</main></body></html>";
     return html;
+}
+
+// Said where there is no page to show.
+std::string line_alone(std::string_view text)
+{
+    return "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" "
+           "content=\"width=device-width,initial-scale=1\"><p>" +
+           escaped(text) + "</p>";
 }
 
 int hex_digit(char c)
@@ -255,22 +306,23 @@ bool form_from_this_page(std::string_view request)
     return numbers && from == header_value(request, "host");
 }
 
-std::string logs_zip(const std::string &state_dir)
+std::string logs_zip(const std::string &state_dir, const std::string &app_dir)
 {
     std::vector<std::pair<std::string, std::string>> files;
-    for (const char *name : kLogFiles)
+    const auto add = [&files](const std::string &path, const char *name)
     {
         std::string text;
-        if (!save::read_file(state_dir + "/" + name, &text, 64u << 20))
-            continue;
+        if (!save::read_file(path, &text, 64u << 20))
+            return;
         if (text.size() > kMaxLogBytes)
             text = "(the first " + std::to_string(text.size() - kMaxLogBytes) +
                    " bytes are left out)\n" + text.substr(text.size() - kMaxLogBytes);
         files.emplace_back(std::string("orion-logs/") + name, std::move(text));
-    }
-    std::string param;
-    if (save::read_file("/app0/sce_sys/param.json", &param, 64u << 10))
-        files.emplace_back("orion-logs/param.json", std::move(param));
+    };
+    for (const char *name : kLogFiles)
+        add(state_dir + "/" + name, name);
+    add(app_dir + "/launch-helper.txt", "launch-helper-own-folder.txt");
+    add(app_dir + "/sce_sys/param.json", "param.json");
     return zip_files(files);
 }
 
@@ -323,8 +375,13 @@ bool form_value(std::string_view body, std::string_view name, std::string *value
 }
 
 std::string answer_key_request(std::string_view request, const std::string &state_dir, bool *saved,
-                               bool *shares, const SmbLister *check)
+                               bool *shares, const SmbLister *check, const i18n::Language *language)
 {
+    const Words say{language};
+    // The page as things stand now, with a line on what became of a form.
+    const auto shows =
+        [&](std::string_view status, std::string_view tab, bool good, const std::string &note = {})
+    { return response(status, page(shown(state_dir), say, note, good, tab)); };
     *saved = false;
     if (shares != nullptr)
         *shares = false;
@@ -338,22 +395,25 @@ std::string answer_key_request(std::string_view request, const std::string &stat
     if (line.rfind("GET ", 0) == 0)
     {
         if (line.rfind("GET / ", 0) == 0 || line.rfind("GET /key ", 0) == 0)
-            return response("200 OK", page(shown(state_dir), "", true));
+            return shows("200 OK", "art", true);
         if (line.rfind("GET /romm ", 0) == 0)
-            return response("200 OK", page(shown(state_dir), "", true, "romm"));
+            return shows("200 OK", "romm", true);
         if (line.rfind("GET /smb ", 0) == 0)
-            return response("200 OK", page(shown(state_dir), "", true, "smb"));
-        return response("404 Not Found", "<p>Not here: try the address alone.</p>");
+            return shows("200 OK", "smb", true);
+        return response("404 Not Found",
+                        line_alone(say(marked("Not here: try the address alone."))));
     }
     const bool grid = line.rfind("POST /key ", 0) == 0;
     const bool romm = line.rfind("POST /romm ", 0) == 0;
     const bool smb = line.rfind("POST /smb ", 0) == 0;
     if (!grid && !romm && !smb)
-        return response("405 Method Not Allowed", "<p>Only the form is taken.</p>");
+        return response("405 Method Not Allowed",
+                        line_alone(say(marked("Only the form is taken."))));
     // A form another website sent here (a page open in the same browser can
     // post to any address on the home network) changes nothing.
     if (!form_from_this_page(request))
-        return response("403 Forbidden", "<p>Only this page's own forms are taken.</p>");
+        return response("403 Forbidden",
+                        line_alone(say(marked("Only this page's own forms are taken."))));
     const std::size_t head_end = request.find("\r\n\r\n");
     const std::string_view body =
         head_end == std::string_view::npos ? std::string_view() : request.substr(head_end + 4);
@@ -367,10 +427,9 @@ std::string answer_key_request(std::string_view request, const std::string &stat
         form_value(body, "smb_password", &password);
         Share share;
         if (!parse_share_address(address, &share))
-            return response("200 OK", page(shown(state_dir),
-                                           "That is not a share's address: \\\\server\\share, "
-                                           "or smb://server/share",
-                                           false, "smb"));
+            return shows("200 OK", "smb", false,
+                         say(marked("That is not a share's address: \\\\server\\share, or "
+                                    "smb://server/share")));
         set_share_user(&share, user);
         // Tried before it is kept: signed in and its folder opened.
         if (check != nullptr && *check)
@@ -384,24 +443,23 @@ std::string answer_key_request(std::string_view request, const std::string &stat
                                      (opened ? ": opened" : ": " + error));
             if (!opened)
             {
-                const std::string hint = share_hint(error);
-                return response("200 OK", page(shown(state_dir),
-                                               "Could not open " + share_address(share) + ": " +
-                                                   error + (hint.empty() ? "" : ". " + hint + "."),
-                                               false, "smb"));
+                const bool sentence = *share_hint(error) != '\0';
+                return shows("200 OK", "smb", false,
+                             say(marked("Could not open {0}: {1}"),
+                                 {share_address(share),
+                                  share_reason_in(language, error) + (sentence ? "." : "")}));
             }
         }
         std::vector<Share> all = load_shares(state_dir);
         const std::string id = add_share(all, share).id;
         if (!save_shares(state_dir, all))
-            return response("200 OK", page(shown(state_dir), "Could not save it.", false, "smb"));
+            return shows("200 OK", "smb", false, say(marked("Could not save the network drive")));
         write_service_key(state_dir, share_password_key(id), password);
         if (shares != nullptr)
             *shares = true;
-        return response("200 OK", page(shown(state_dir),
-                                       "It opened, and it is added. ORION is looking for its "
-                                       "games now: watch the console.",
-                                       true, "smb"));
+        return shows("200 OK", "smb", true,
+                     say(marked("It opened, and it is added. ORION is looking for its games now: "
+                                "watch the console.")));
     }
     if (romm)
     {
@@ -410,45 +468,41 @@ std::string answer_key_request(std::string_view request, const std::string &stat
         const bool has_address = form_value(body, "romm_url", &address) && !address.empty();
         const bool has_code = form_value(body, "romm_code", &code) && !code.empty();
         if (!has_address && !has_code)
-            return response("400 Bad Request", page(shown(state_dir), "Nothing was sent.", false));
+            return shows("400 Bad Request", "romm", false, say(marked("Nothing was sent.")));
         if (has_address)
         {
             const std::string base = romm_base(address);
             if (base.empty())
-                return response("200 OK",
-                                page(shown(state_dir),
-                                     "That is not an address RomM can be reached at.", false));
+                return shows("200 OK", "romm", false,
+                             say(marked("That is not an address RomM can be reached at.")));
             // Another server: the old one's token means nothing there.
             if (base != romm_base(read_service_key(state_dir, kRommUrl)))
                 write_service_key(state_dir, kRommToken, "");
             const std::string failed = write_service_key(state_dir, kRommUrl, base);
             if (!failed.empty())
-                return response("200 OK",
-                                page(shown(state_dir), "Could not save it: " + failed, false));
+                return shows("200 OK", "romm", false,
+                             say(marked("Could not save it: {0}"), {reason_in(language, failed)}));
         }
         // The code is exchanged by ORION itself (it has the network calls):
         // it waits here for it, once.
         if (has_code)
             write_service_key(state_dir, kRommPairCode, code);
         *saved = true;
-        return response(
-            "200 OK",
-            page(shown(state_dir),
-                 has_code ? "Saved. ORION is pairing now: watch the console." : "Saved.", true));
+        return shows("200 OK", "romm", true,
+                     say(has_code ? marked("Saved. ORION is pairing now: watch the console.")
+                                  : marked("Saved.")));
     }
     std::string key;
     if (!form_value(body, "steamgriddb", &key))
-        return response("400 Bad Request", page(shown(state_dir), "Nothing was sent.", false));
+        return shows("400 Bad Request", "art", false, say(marked("Nothing was sent.")));
     const std::string failed = write_service_key(state_dir, kSteamGridDb, key);
     if (!failed.empty())
-        return response("200 OK",
-                        page(shown(state_dir), "Could not save the key: " + failed, false));
+        return shows("200 OK", "art", false,
+                     say(marked("Could not save the key: {0}"), {reason_in(language, failed)}));
     *saved = true;
-    const Shown now = shown(state_dir);
-    return response("200 OK",
-                    page(now,
-                         now.grid_key ? "Saved. ORION uses it from now on." : "The key is removed.",
-                         true));
+    return shows("200 OK", "art", true,
+                 say(shown(state_dir).grid_key ? marked("Saved. ORION uses it from now on.")
+                                               : marked("The key is removed.")));
 }
 
 std::string local_address()
@@ -492,7 +546,7 @@ bool KeyPage::start(std::string state_dir, int port)
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<std::uint16_t>(port));
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_addr.s_addr = net::open_address();
     if (::bind(listener, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0 ||
         ::listen(listener, 4) != 0)
     {
@@ -539,7 +593,7 @@ void KeyPage::serve(int listener, std::string state_dir)
         bool saved = false;
         bool shares = false;
         const std::string answer = answer_key_request(client.request, state_dir, &saved, &shares,
-                                                      check_ ? &check_ : nullptr);
+                                                      check_ ? &check_ : nullptr, language_.load());
         std::size_t sent = 0;
         while (sent < answer.size())
         {

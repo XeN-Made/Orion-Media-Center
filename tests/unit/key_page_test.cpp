@@ -4,24 +4,31 @@
 
 #include "orion/key_page.hpp"
 
+#include "core/i18n.hpp"
 #include "core/save_file.hpp"
 #include "core/zip.hpp"
+#include "orion/languages.hpp"
 #include "orion/romm.hpp"
 #include "orion/shares.hpp"
 #include "orion/steamgriddb.hpp"
+
+#include "free_port.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cstdio>
+#include <filesystem>
+#include <map>
 #include <netinet/in.h>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
-#include <vector>
 #include <sys/time.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
 namespace hui
 {
@@ -115,9 +122,12 @@ TEST(KeyPage, TakesRommsAddressAndPairingCode)
     EXPECT_EQ(orion::read_service_key(dir, orion::kRommUrl), "https://games.example.com");
     EXPECT_EQ(orion::read_service_key(dir, orion::kRommToken), ""); // another server
 
+    // A form's answer opens the form's own tab, not the first.
+    EXPECT_NE(page.find("data-tab=\"romm\""), std::string::npos);
     page = orion::answer_key_request("POST /romm HTTP/1.1\r\n\r\nromm_url=not%20an%20address", dir,
                                      &saved);
     EXPECT_NE(page.find("not an address"), std::string::npos);
+    EXPECT_NE(page.find("data-tab=\"romm\""), std::string::npos);
     EXPECT_EQ(orion::answer_key_request("POST /romm HTTP/1.1\r\n\r\nromm_url=", dir, &saved)
                   .rfind("HTTP/1.1 400", 0),
               0u);
@@ -259,6 +269,7 @@ TEST(KeyPage, HandsOverTheLogsWithoutTheKeys)
     const std::string dir = ::testing::TempDir() + "orion-key-page-logs";
     ASSERT_TRUE(save::ensure_directory(dir));
     ASSERT_TRUE(save::write_atomic(dir + "/boot.txt", "booted\n").empty());
+    ASSERT_TRUE(save::write_atomic(dir + "/boot-before.txt", "crashed\n").empty());
     ASSERT_TRUE(
         save::write_atomic(dir + "/art.txt", std::string(600u << 10, 'a') + "end\n").empty());
     ASSERT_TRUE(orion::write_service_key(dir, orion::kSteamGridDb, "secret-key").empty());
@@ -286,6 +297,7 @@ TEST(KeyPage, HandsOverTheLogsWithoutTheKeys)
         &error))
         << error;
     EXPECT_NE(std::find(names.begin(), names.end(), "orion-logs/boot.txt"), names.end());
+    EXPECT_NE(std::find(names.begin(), names.end(), "orion-logs/boot-before.txt"), names.end());
     EXPECT_EQ(std::find(names.begin(), names.end(), "orion-logs/keys.txt"), names.end());
     EXPECT_LT(art.size(), 520u << 10);
     EXPECT_EQ(art.rfind("(the first ", 0), 0u);
@@ -293,6 +305,226 @@ TEST(KeyPage, HandsOverTheLogsWithoutTheKeys)
     // The page links to it.
     EXPECT_NE(orion::answer_key_request("GET / HTTP/1.1\r\n\r\n", dir, &saved).find("/logs"),
               std::string::npos);
+}
+
+// Where the launch helper may not write in ORION's data folder, its log is in
+// ORION's own: it goes along, beside one from before.
+TEST(KeyPage, HandsOverTheHelpersLogFromOrionsFolder)
+{
+    const std::string dir = ::testing::TempDir() + "orion-key-page-helper";
+    const std::string app = dir + "/app";
+    std::filesystem::remove_all(dir);
+    ASSERT_TRUE(save::ensure_directory(dir));
+    ASSERT_TRUE(save::ensure_directory(app));
+    ASSERT_TRUE(save::write_atomic(app + "/launch-helper.txt", "started\n").empty());
+    ASSERT_TRUE(save::write_atomic(app + "/play-log.txt", "1 2 PPSA90108\n").empty());
+    std::map<std::string, std::string> files;
+    const auto unpack = [&]()
+    {
+        files.clear();
+        std::string error;
+        EXPECT_TRUE(unzip(
+            orion::logs_zip(dir, app),
+            [&](const std::string &name, std::string_view data)
+            {
+                files[name] = std::string(data);
+                return true;
+            },
+            &error))
+            << error;
+    };
+    unpack();
+    EXPECT_EQ(files["orion-logs/launch-helper-own-folder.txt"], "started\n");
+    EXPECT_EQ(files.count("orion-logs/launch-helper.txt"), 0u);
+    EXPECT_EQ(files.count("orion-logs/play-log.txt"), 0u); // what was played is no log
+    ASSERT_TRUE(save::write_atomic(dir + "/launch-helper.txt", "earlier\n").empty());
+    unpack();
+    EXPECT_EQ(files["orion-logs/launch-helper-own-folder.txt"], "started\n");
+    EXPECT_EQ(files["orion-logs/launch-helper.txt"], "earlier\n");
+    std::filesystem::remove_all(dir);
+}
+
+// What a page shows: its texts between the tags. What says how it looks and
+// moves is no text of it.
+std::vector<std::string> texts_of(std::string html)
+{
+    for (const auto &[begin, end] :
+         {std::pair<std::string, std::string>{"<style>", "</style>"}, {"<script>", "</script>"}})
+    {
+        for (std::size_t at = html.find(begin); at != std::string::npos; at = html.find(begin))
+            html.erase(at, html.find(end, at) + end.size() - at);
+    }
+    // Nothing is said in a field, where a phone cuts it.
+    EXPECT_EQ(html.find("placeholder"), std::string::npos);
+    std::vector<std::string> texts;
+    for (std::size_t at = html.find('<'); at != std::string::npos; at = html.find('<', at))
+    {
+        const std::size_t close = html.find('>', at);
+        at = html.find('<', close);
+        const std::string text = html.substr(close + 1, at - close - 1);
+        if (text.find_first_not_of(" \r\n") != std::string::npos)
+            texts.push_back(text);
+    }
+    return texts;
+}
+
+// Everything the page can say, in an order in which each thing happens: what
+// it shows before anything is set, after each form, and where there is none.
+std::vector<std::vector<std::string>> all_it_says(const std::string &dir,
+                                                  const i18n::Language *language)
+{
+    std::remove((dir + "/shares.json").c_str());
+    std::remove((dir + "/keys.txt").c_str());
+    std::string trouble = "Session setup failed (STATUS_ACCOUNT_RESTRICTION)";
+    const orion::SmbLister check = [&trouble](const hui::sys::SmbLogin &, const std::string &, int,
+                                              std::size_t, std::vector<hui::sys::SmbEntry> *,
+                                              std::string *error)
+    {
+        *error = trouble;
+        return trouble.empty();
+    };
+    std::vector<std::vector<std::string>> said;
+    const auto ask = [&](const std::string &request, const std::string &where)
+    {
+        bool saved = false;
+        bool shares = false;
+        const std::string answer =
+            orion::answer_key_request(request, where, &saved, &shares, &check, language);
+        said.push_back(texts_of(answer.substr(answer.find("\r\n\r\n") + 4)));
+    };
+    const auto post =
+        [&](const std::string &path, const std::string &form, const std::string &headers = "")
+    { ask("POST " + path + " HTTP/1.1\r\n" + headers + "\r\n" + form, dir); };
+    ask("GET / HTTP/1.1\r\n\r\n", dir);
+    ask("GET /elsewhere HTTP/1.1\r\n\r\n", dir);
+    ask("DELETE /key HTTP/1.1\r\n\r\n", dir);
+    post("/key", "steamgriddb=a", "Origin: https://elsewhere.example\r\n");
+    post("/key", "steamgriddb=abc");
+    post("/key", "other=1");
+    post("/key", "steamgriddb=");
+    post("/key", "steamgriddb=a%0Ab");
+    post("/romm", "romm_url=http%3A%2F%2F192.168.1.20%3A8080");
+    post("/romm", "romm_code=AB12");
+    post("/romm", "romm_url=not%20an%20address");
+    post("/romm", "romm_url=");
+    orion::write_service_key(dir, orion::kRommToken, "token");
+    post("/smb", "smb_address=nas");
+    post("/smb", "smb_address=%5C%5Cnas%5Cgames");
+    trouble = "no answer";
+    post("/smb", "smb_address=%5C%5Cnas%5Cgames");
+    trouble.clear();
+    post("/smb", "smb_address=%5C%5Cnas%5Cgames");
+    // Nowhere to keep anything.
+    const std::string nowhere = dir + "/keys.txt/none";
+    ask("POST /key HTTP/1.1\r\n\r\nsteamgriddb=abc", nowhere);
+    ask("POST /romm HTTP/1.1\r\n\r\nromm_url=http%3A%2F%2F192.168.1.20%3A8080", nowhere);
+    ask("POST /smb HTTP/1.1\r\n\r\nsmb_address=%5C%5Cnas%5Cgames", nowhere);
+    return said;
+}
+
+// The page is ORION's too: opened from a QR code on a German screen, all of
+// it is German. It was in English in every language.
+TEST(KeyPage, IsInTheLanguageOrionIsIn)
+{
+    const std::string dir = ::testing::TempDir() + "orion-key-page-languages";
+    ASSERT_TRUE(save::ensure_directory(dir));
+    const std::vector<std::vector<std::string>> english = all_it_says(dir, nullptr);
+    // Each line on what became of a form is there: the third text after the
+    // tabs' names, where a page has one.
+    std::string all;
+    for (const std::vector<std::string> &page : english)
+    {
+        for (const std::string &text : page)
+            all += text + "\n";
+    }
+    for (const char *line :
+         {"Now: no key yet.",
+          "Now: a key is set.",
+          "Saved. ORION uses it from now on.",
+          "The key is removed.",
+          "Nothing was sent.",
+          "Now: no server.",
+          "Saved.\n",
+          "Saved. ORION is pairing now: watch the console.",
+          "Now: http://192.168.1.20:8080, not paired yet.",
+          "Now: http://192.168.1.20:8080, paired.",
+          "That is not an address RomM can be reached at.",
+          "That is not a share's address: \\\\server\\share, or smb://server/share",
+          "Could not open \\\\nas\\games: Windows lets no one in",
+          "Could not open \\\\nas\\games: no answer\n",
+          "Now: none.",
+          "Now: \\\\nas\\games.",
+          "It opened, and it is added.",
+          "Could not save the key: a key is one line",
+          "Could not save the key: ",
+          "Could not save it: ",
+          "Could not save the network drive",
+          "Not here: try the address alone.",
+          "Only the form is taken.",
+          "Only this page's own forms are taken."})
+        EXPECT_NE(all.find(line), std::string::npos) << line << "\n" << all;
+
+    orion::LanguageLibrary languages;
+    languages.load(HUI_SOURCE_DIR "/assets/lang", "");
+    for (const char *code : {"de", "es", "hu", "pt-BR", "sv"})
+    {
+        const i18n::Language *language = languages.pick(code, "");
+        ASSERT_NE(language, nullptr) << code;
+        const std::vector<std::vector<std::string>> said = all_it_says(dir, language);
+        ASSERT_EQ(said.size(), english.size());
+        const auto has = [&](const std::string &part)
+        {
+            for (const std::vector<std::string> &page : said)
+            {
+                if (std::any_of(page.begin(), page.end(), [&](const std::string &text)
+                                { return text.find(part) != std::string::npos; }))
+                    return true;
+            }
+            return false;
+        };
+        // To the end of the sentence: why a drive did not open, and what to do.
+        EXPECT_TRUE(has(": " + i18n::tr_in(language, "no answer"))) << code;
+        EXPECT_TRUE(
+            has(": " + i18n::tr_in(language, orion::share_hint("ACCOUNT_RESTRICTION")) + "."))
+            << code;
+        EXPECT_TRUE(has(": " + i18n::tr_in(language, "a key is one line"))) << code;
+        for (std::size_t page = 0; page < said.size(); ++page)
+        {
+            ASSERT_EQ(said[page].size(), english[page].size()) << code << ", page " << page;
+            for (std::size_t i = 0; i < said[page].size(); ++i)
+            {
+                const std::string &text = english[page][i];
+                if (text != "ORION" && text != "ORION Media Center" && text != "RomM")
+                    EXPECT_NE(said[page][i], text) << code << ", page " << page;
+                EXPECT_EQ(said[page][i].find('{'), std::string::npos) << said[page][i];
+            }
+        }
+        // It says so itself, for the phone's own reader and translator.
+        bool saved = false;
+        EXPECT_NE(orion::answer_key_request("GET / HTTP/1.1\r\n\r\n", dir, &saved, nullptr, nullptr,
+                                            language)
+                      .find(std::string("<html lang=\"") + code + "\">"),
+                  std::string::npos);
+    }
+}
+
+// A language of the player's own is text on the page, whatever is in it.
+TEST(KeyPage, ALanguagesSignsAreText)
+{
+    const std::string dir = ::testing::TempDir() + "orion-key-page-signs";
+    ASSERT_TRUE(save::ensure_directory(dir));
+    i18n::Language own;
+    own.code = "x\"y";
+    own.strings["Save"] = "<b>\"Save\" & go</b>";
+    own.strings["Password"] = "\"><script>";
+    bool saved = false;
+    const std::string page =
+        orion::answer_key_request("GET / HTTP/1.1\r\n\r\n", dir, &saved, nullptr, nullptr, &own);
+    EXPECT_NE(page.find("<button>&lt;b&gt;&quot;Save&quot; &amp; go&lt;/b&gt;</button>"),
+              std::string::npos);
+    EXPECT_NE(page.find("<label>&quot;&gt;&lt;script&gt;<input name=\"smb_password\""),
+              std::string::npos);
+    EXPECT_NE(page.find("<html lang=\"x&quot;y\">"), std::string::npos);
 }
 
 // As a browser does it: a spare connection that stays quiet, then the page
@@ -324,6 +556,34 @@ TEST(KeyPage, ServesThePagePastAQuietConnection)
     page.stop();
     EXPECT_TRUE(read_all(quiet).empty());
     ::close(quiet);
+}
+
+// Another language chosen while the page is open is the next answer's.
+TEST(KeyPage, SpeaksTheLanguageItWasGivenLast)
+{
+    const std::string dir = ::testing::TempDir() + "orion-key-page-speaks";
+    ASSERT_TRUE(save::ensure_directory(dir));
+    i18n::Language own;
+    own.code = "xx";
+    own.strings["Save"] = "Keep it";
+    orion::KeyPage page;
+    const int port = hui::testing::free_port();
+    ASSERT_TRUE(page.start(dir, port));
+    const auto ask = [port]()
+    {
+        const int asking = connect_to(port);
+        const std::string get = "GET / HTTP/1.1\r\nHost: console\r\n\r\n";
+        EXPECT_EQ(::send(asking, get.data(), get.size(), 0), static_cast<ssize_t>(get.size()));
+        const std::string answer = read_all(asking);
+        ::close(asking);
+        return answer;
+    };
+    EXPECT_NE(ask().find("<button>Save</button>"), std::string::npos);
+    page.speak(&own);
+    EXPECT_NE(ask().find("<button>Keep it</button>"), std::string::npos);
+    page.speak(nullptr);
+    EXPECT_NE(ask().find("<button>Save</button>"), std::string::npos);
+    page.stop();
 }
 
 } // namespace

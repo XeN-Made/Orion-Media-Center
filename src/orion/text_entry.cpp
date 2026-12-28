@@ -52,6 +52,19 @@ bool typing_secret(Typing typing)
     return typing == Typing::share_password || typing == Typing::console_password;
 }
 
+std::string typing_result(Typing typing, std::string_view text)
+{
+    if (typing_secret(typing))
+        return std::string(text);
+    while (!text.empty() && text.front() == ' ')
+        text.remove_prefix(1);
+    const bool folder = typing == Typing::art_folder || typing == Typing::rom_folder;
+    while (!text.empty() &&
+           (text.back() == ' ' || (folder && text.size() > 1 && text.back() == '/')))
+        text.remove_suffix(1);
+    return std::string(text);
+}
+
 std::string typing_hint(Typing typing)
 {
     using i18n::tr;
@@ -108,6 +121,19 @@ std::string typing_shown(Typing typing, std::string_view text)
     const auto characters =
         std::count_if(text.begin(), text.end(), [](char c) { return !continues(c); });
     return std::string(static_cast<std::size_t>(characters), '*');
+}
+
+std::string typing_end(std::string_view text, float room,
+                       const std::function<float(std::string_view)> &measure)
+{
+    while (!text.empty() && measure(text) > room)
+    {
+        // A whole character: its lead, then the bytes that continue it.
+        text.remove_prefix(1);
+        while (!text.empty() && continues(text.front()))
+            text.remove_prefix(1);
+    }
+    return std::string(text);
 }
 
 bool type_text(std::string *text, std::string_view utf8, std::size_t limit)

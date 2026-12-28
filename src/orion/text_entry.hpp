@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -48,12 +49,21 @@ std::size_t typing_limit(Typing typing);
 // A password: the field shows a star for each character of it.
 bool typing_secret(Typing typing);
 
+// What was typed, as it is kept: without the blanks at its ends, which nobody
+// sees, and a folder without a slash at its end. A password is kept as it is.
+std::string typing_result(Typing typing, std::string_view text);
+
 // What the field says while it is empty. With nothing being typed (the
 // keyboard is closing) it is the search's.
 std::string typing_hint(Typing typing);
 
 // What the field shows of the text typed.
 std::string typing_shown(Typing typing, std::string_view text);
+
+// The part of a long text its field has room for: its end, where the typing
+// goes on. measure() says how wide a text is drawn.
+std::string typing_end(std::string_view text, float room,
+                       const std::function<float(std::string_view)> &measure);
 
 // Adds what a key typed, whole or not at all: past `limit` bytes nothing is
 // added, so a character of several bytes is never cut. False when it did

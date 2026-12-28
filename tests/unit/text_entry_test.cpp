@@ -92,6 +92,43 @@ TEST(TextEntry, APasswordShowsAsAStarForEachCharacter)
     EXPECT_EQ(orion::typing_shown(Typing::search, "p\xc3\xa4"), "p\xc3\xa4");
 }
 
+// Blanks at the ends go: nobody sees them, and a key or an address with one
+// does not work. A folder may be typed with a slash at its end. A password is
+// what was typed.
+TEST(TextEntry, WhatWasTypedIsKeptWithoutTheBlanksAtItsEnds)
+{
+    for (const Typing typing : kEvery)
+    {
+        const bool secret = orion::typing_secret(typing);
+        EXPECT_EQ(orion::typing_result(typing, "  one two "), secret ? "  one two " : "one two")
+            << static_cast<int>(typing);
+        EXPECT_EQ(orion::typing_result(typing, "   "), secret ? "   " : "")
+            << static_cast<int>(typing);
+        const bool folder = typing == Typing::art_folder || typing == Typing::rom_folder;
+        EXPECT_EQ(orion::typing_result(typing, "/data/art// "), secret   ? "/data/art// "
+                                                                : folder ? "/data/art"
+                                                                         : "/data/art//")
+            << static_cast<int>(typing);
+    }
+    EXPECT_EQ(orion::typing_result(Typing::rom_folder, "/"), "/");
+    EXPECT_EQ(orion::typing_result(Typing::search, ""), "");
+}
+
+// A folder or an address may be longer than its field: the end shows, where
+// the typing goes on, from a whole character on.
+TEST(TextEntry, ALongTextShowsItsEnd)
+{
+    const auto width = [](std::string_view text)
+    { return static_cast<float>(text.size()) * 10.0f; };
+    EXPECT_EQ(orion::typing_end("/mnt/usb0/roms", 140.0f, width), "/mnt/usb0/roms");
+    EXPECT_EQ(orion::typing_end("/mnt/usb0/roms", 139.0f, width), "mnt/usb0/roms");
+    EXPECT_EQ(orion::typing_end("/mnt/usb0/roms", 45.0f, width), "roms");
+    // "€uro": the three bytes of its first character go together.
+    EXPECT_EQ(orion::typing_end("\xe2\x82\xacuro", 55.0f, width), "uro");
+    EXPECT_EQ(orion::typing_end("roms", 0.0f, width), "");
+    EXPECT_EQ(orion::typing_end("", 0.0f, width), "");
+}
+
 // What a key types goes in whole or not at all.
 TEST(TextEntry, TypesWholeCharactersUpToTheLimit)
 {
