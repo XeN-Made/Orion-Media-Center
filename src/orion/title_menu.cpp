@@ -5,7 +5,13 @@
 #include "orion/title_menu.hpp"
 
 #include "core/i18n.hpp"
+#include "library/emulators.hpp"
+#include "library/game_files.hpp"
+#include "orion/removal.hpp"
 
+#include <algorithm>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace hui::orion
@@ -85,8 +91,8 @@ std::vector<ui::MenuItem> title_menu(const TitleMenu &facts)
                                  : i18n::tr("Download HD picture"),
                              kItemHdArt));
     items.push_back(line());
-    // One item, whatever the number of tabs: the menu does not scroll, and
-    // an item per tab pushed the list off the screen. It opens them.
+    // One item, whatever the number of tabs: with an item for each the menu
+    // was longer than the screen is tall. It opens them.
     ui::MenuItem move = item(facts.tabs ? i18n::tr("Move to tab…") : i18n::tr("Move to a new tab…"),
                              facts.tabs ? kItemMoveMenu : kItemNewTab);
     move.shortcut = facts.placed.value_or("");
@@ -96,24 +102,44 @@ std::vector<ui::MenuItem> title_menu(const TitleMenu &facts)
     items.push_back(item(i18n::tr("Select several…"), kItemSelect));
     if (facts.arrange)
         items.push_back(item(i18n::tr("Move within this tab"), kItemArrange));
+    // Full screen has no bar along the bottom to say how it is left.
+    if (facts.full_screen)
+    {
+        ui::MenuItem leave = item(i18n::tr("Leave full screen"), kItemLeaveFullScreen);
+        leave.shortcut = i18n::tr("Touchpad");
+        items.push_back(leave);
+    }
     // On a tab it is shown on as a copy, Remove takes that copy away.
     if (facts.copy_here)
         items.push_back(danger(i18n::trf("Remove from {0}", {*facts.copy_here}), kItemUncopy));
     else if (facts.placed)
         items.push_back(danger(i18n::trf("Remove from {0}", {*facts.placed}), kItemUnplace));
     // Sorting is the picker over the covers and Settings is R3, both in view
-    // all the time: the menu keeps to the title.
-    items.push_back(line());
+    // all the time there: the menu keeps to the title.
     if (facts.removable)
+    {
+        items.push_back(line());
         items.push_back(danger(i18n::tr("Remove…"), kItemRemove));
+    }
     return items;
 }
 
-bool removable(const library::Title &title, const library::Library &library,
-               const std::string &own_id)
+namespace
 {
-    if (title.is_rom() || title.source == library::Source::payload)
-        return !title.path.empty();
+
+// A title that is one file, which ORION erases itself.
+bool is_one_file(const library::Title &title)
+{
+    return title.is_rom() || title.source == library::Source::payload;
+}
+
+} // namespace
+
+bool removable(const library::Title &title, const library::Library &library,
+               const std::string &own_id, const FileHere &here)
+{
+    if (is_one_file(title))
+        return !title.path.empty() && here(title.path);
     // An installed app goes through the system's own uninstall; never ORION
     // itself, which is open.
     if (title.source == library::Source::installed && title.id == own_id)
@@ -128,12 +154,53 @@ bool removable(const library::Title &title, const library::Library &library,
     return true;
 }
 
+TickedDelete deleted_together(const library::Library &library,
+                              const std::unordered_set<std::string> &ticked,
+                              const std::string &own_id, const FileHere &here)
+{
+    std::unordered_multimap<std::string_view, const library::Title *> staying; // games, by file
+    for (const library::Title &title : library.titles)
+    {
+        if (title.is_rom() && ticked.count(title.id) == 0)
+            staying.emplace(title.path, &title);
+    }
+    TickedDelete found;
+    for (const library::Title &title : library.titles)
+    {
+        if (ticked.count(title.id) == 0)
+            continue;
+        const bool file = is_one_file(title);
+        if (!removable(title, library, own_id, here))
+        {
+            found.away += file ? 1 : 0;
+            continue;
+        }
+        if (!in_own_folder(title, library))
+        {
+            ++found.shared;
+            continue;
+        }
+        const auto [first, last] = staying.equal_range(title.path);
+        if ((!file && title.source != library::Source::installed) ||
+            std::any_of(first, last, [&title](const auto &stays)
+                        { return library::is_archive_mate(*stays.second, title); }))
+        {
+            ++found.kept;
+            continue;
+        }
+        found.folders += title.is_rom() && !library::game_folder(title.path).empty() ? 1 : 0;
+        found.going.push_back(&title);
+    }
+    return found;
+}
+
 std::vector<ui::MenuItem> remove_menu(const library::Title &title)
 {
-    // A game and an ELF program are one file, which ORION erases itself.
-    if (title.is_rom() || title.source == library::Source::payload)
-        return {danger(title.is_rom() ? i18n::tr("Delete the game file…")
-                                      : i18n::tr("Delete the ELF file…"),
+    if (is_one_file(title))
+        return {danger(!title.is_rom() ? i18n::tr("Delete the ELF file…")
+                       : library::game_folder(title.path).empty()
+                           ? i18n::tr("Delete the game file…")
+                           : i18n::tr("Delete the game's folder…"),
                        kItemRemoveRom)};
     if (title.source == library::Source::installed)
         return {danger(i18n::tr("Delete from the console…"), kItemRemoveErase)};
@@ -148,7 +215,7 @@ std::vector<ui::MenuItem> selection_menu(const SelectionMenu &facts)
     std::vector<ui::MenuItem> items;
     ui::MenuItem heading =
         item(i18n::plural(facts.ticked, "{0} title ticked", "{0} titles ticked"), 0);
-    heading.disabled = true;
+    heading.header = true;
     items.push_back(heading);
     items.push_back(item(facts.tabs ? i18n::tr("Move to tab…") : i18n::tr("Move to a new tab…"),
                          facts.tabs ? kItemMoveMenu : kItemNewTab));

@@ -30,7 +30,7 @@ struct TitleFacts
     std::string drive;       // "USB drive 2"
     std::string path;        // the folder, image or game file
     std::string play_time;   // "12 h 4 m"; empty: not played yet
-    std::string last_played; // "yesterday"
+    std::string last_played; // "a day ago"
     std::string added;       // "3 weeks ago"
     bool favourite = false;
     bool folder = false;       // path is a folder: its size is added up when the details open
@@ -81,6 +81,11 @@ class TitleDetails
     bool visible() const
     {
         return sheet_.visible();
+    }
+    // For what stands beside it.
+    const ui::Sheet &sheet() const
+    {
+        return sheet_;
     }
     // The favourite row follows the title's star after a change.
     void set_favourite(bool favourite);

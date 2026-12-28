@@ -6,6 +6,7 @@
 
 #include "core/i18n.hpp"
 #include "core/save_file.hpp"
+#include "library/game_files.hpp"
 #include "orion/drives.hpp"
 
 #include <algorithm>
@@ -123,10 +124,11 @@ TitleDetails::TitleDetails()
     sheet_.style.title_size = 34.0f;
     sheet_.content = [this](ui::Canvas &canvas, const gfx::Rect &area, float opacity)
     { draw_content(canvas, area, opacity); };
-    rows_.style.panel = false;
+    rows_.style.panel = false; // the sheet is the panel
+    rows_.style.on_page = false;
     rows_.style.copy_mark = false; // Play and Favourite act; nothing is copied
     rows_.style.label_share = 0.36f;
-    rows_.style.max_lines = 2;
+    rows_.style.max_lines = 16; // a long path is read whole: the sheet scrolls
 }
 
 void TitleDetails::set_theme(const ui::Theme &theme, bool reduced_motion)
@@ -160,9 +162,10 @@ void TitleDetails::open(TitleFacts facts, ui::Feedback &feedback)
     }
     else if (!facts_.path.empty())
     {
+        // A disc's with the tracks its sheet names.
         struct stat info = {};
         if (::stat(facts_.path.c_str(), &info) == 0 && S_ISREG(info.st_mode))
-            size = format_bytes(static_cast<std::uint64_t>(info.st_size));
+            size = format_bytes(library::game_bytes(facts_.path));
     }
     rows_.set_items(title_detail_rows(facts_, size));
     rows_.set_focus(0);

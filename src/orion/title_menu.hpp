@@ -5,10 +5,13 @@
 #pragma once
 
 #include "library/library.hpp"
+#include "orion/removal.hpp"
 #include "ui/components/menu.hpp"
 
+#include <functional>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace hui::orion
@@ -66,6 +69,7 @@ enum : int
     kItemUncopy,              // Remove from this tab, where it is a copy
     kItemPageMore,            // a paged menu of tabs or labels: its next page
     kItemPageLess,            // its page before
+    kItemLeaveFullScreen,     // Leave full screen
     kItemMove = 100,          // + the tab's index
     kItemShelf = 250,         // + a built-in shelf's index in kShelves
     kItemPlayer = 300,        // 0: the default, then 1 + an index in library::players_for
@@ -108,6 +112,7 @@ struct TitleMenu
     std::optional<std::string> placed;    // the tab it was moved to
     std::optional<std::string> copy_here; // the tab in view, where it is shown as a copy
     bool arrange = false;                 // its place in this tab can be changed
+    bool full_screen = false;             // the library is: the way out of it is here
     bool removable = false;               // Remove… (orion::removable)
 };
 
@@ -117,12 +122,28 @@ struct TitleMenu
 //   menu.set_items(orion::title_menu(facts));
 std::vector<ui::MenuItem> title_menu(const TitleMenu &facts);
 
-// What Remove… is offered for: a game for an emulator or an ELF program (its
-// file), or a console title. Not ORION itself, which is open; not a title
-// without a place on the console; and not an emulator while games in the
-// library play with it.
+// Whether something of this path is on the console now. For the titles of a
+// whole tab orion/files_here.hpp answers it from one reading of each folder.
+using FileHere = std::function<bool(const std::string &path)>;
+
+// What Remove… is offered for: a game for an emulator or an ELF program whose
+// file is here, or a console title. A server's game has a path before it is
+// fetched (where its file will go), and a game on a drive that is not plugged
+// in keeps its own: neither has a file to delete. Not ORION itself, which is
+// open; not a title without a place on the console; and not an emulator while
+// games in the library play with it.
 bool removable(const library::Title &title, const library::Library &library,
-               const std::string &own_id);
+               const std::string &own_id, const FileHere &here);
+
+// What Delete… does with the ticked titles.
+struct TickedDelete : TickedCounts
+{
+    // The ones it takes together, in the library's order.
+    std::vector<const library::Title *> going;
+};
+TickedDelete deleted_together(const library::Library &library,
+                              const std::unordered_set<std::string> &ticked,
+                              const std::string &own_id, const FileHere &here);
 
 // What Remove… opens: the ways this title can go.
 std::vector<ui::MenuItem> remove_menu(const library::Title &title);
