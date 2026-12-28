@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cctype>
 #include <string>
 #include <string_view>
@@ -53,7 +54,13 @@ inline bool is_local_host(std::string_view host)
                (parts[0] == 169 && parts[1] == 254);
     }
     if (name.find('.') == std::string::npos)
-        return true; // "nas", "localhost": a name only the local network knows
+    {
+        // "nas", "localhost": a name only the local network knows. A number
+        // is no name: it is any address there is, "134744072" for 8.8.8.8.
+        const bool hex = name.starts_with("0x");
+        return name.find_first_not_of(hex ? "0123456789abcdef" : "0123456789", hex ? 2 : 0) !=
+               std::string::npos;
+    }
     for (const char *ending : {".local", ".lan", ".home", ".internal"})
     {
         const std::string_view tail(ending);
@@ -82,6 +89,35 @@ inline std::string url_host(std::string_view url)
     for (char &c : host)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return host;
+}
+
+// Where a redirect leads. A plain http address on the internet is asked over
+// https instead, which its server speaks as well as a rule (XboxUnity sends
+// every cover's address as "http:/host/...", a slash short at that); one at
+// home stays as it is, and so does one with a port of its own.
+inline std::string redirect_target(std::string_view url)
+{
+    std::string to(url);
+    for (const std::string_view scheme : {"https:", "http:"})
+    {
+        if (!to.starts_with(scheme))
+            continue;
+        const std::size_t host = to.find_first_not_of('/', scheme.size());
+        if (host == std::string::npos)
+            return to;
+        to = std::string(scheme) + "//" + to.substr(host);
+        break;
+    }
+    constexpr std::size_t kHost = 7; // past "http://"
+    if (!to.starts_with("http://") || is_local_host(url_host(to)))
+        return to;
+    const std::size_t end = std::min(to.find_first_of("/?#", kHost), to.size());
+    std::string host = to.substr(kHost, end - kHost);
+    if (host.ends_with(":80"))
+        host.resize(host.size() - 3);
+    if (host.empty() || host.find(':') != std::string::npos)
+        return to;
+    return "https://" + host + to.substr(end);
 }
 
 } // namespace hui::net

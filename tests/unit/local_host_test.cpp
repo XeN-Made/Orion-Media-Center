@@ -33,6 +33,37 @@ TEST(LocalHost, TakesAnEndlessNumberForNoAddress)
     EXPECT_FALSE(net::is_local_host("192.168.11111111111111111111111111111111111111111.1"));
 }
 
+// An address may be written as one number, and it is any address then, not a
+// name of the home network's: plain http, with a key in it, is not for it.
+TEST(LocalHost, TakesABareNumberForNoName)
+{
+    for (const char *host : {"134744072", "3232235777", "0", "0x8080808", "0X08080808", "0x"})
+        EXPECT_FALSE(net::is_local_host(host)) << host;
+    for (const char *host : {"nas2", "2nas", "0xnas", "192-168-1-20"})
+        EXPECT_TRUE(net::is_local_host(host)) << host;
+}
+
+// Where a server sends a question on to. XboxUnity's covers were lost to an
+// address with one slash too few, and to plain http, which ORION asks of
+// nobody on the internet though the same server answers over https.
+TEST(LocalHost, FollowsARedirectOverHttps)
+{
+    using net::redirect_target;
+    EXPECT_EQ(redirect_target("http:/assets.example/web/Covers/7.jpg"),
+              "https://assets.example/web/Covers/7.jpg");
+    EXPECT_EQ(redirect_target("http://assets.example/7.jpg"), "https://assets.example/7.jpg");
+    EXPECT_EQ(redirect_target("http://assets.example:80?cid=7"), "https://assets.example?cid=7");
+    EXPECT_EQ(redirect_target("http://assets.example"), "https://assets.example");
+    EXPECT_EQ(redirect_target("https:/assets.example/7.jpg"), "https://assets.example/7.jpg");
+    EXPECT_EQ(redirect_target("https:///assets.example/7.jpg"), "https://assets.example/7.jpg");
+    // At home plain http is what there is; another port speaks its own way.
+    for (const char *stays :
+         {"https://assets.example/a?to=http://b.example/", "http://192.168.1.20/7.jpg",
+          "http://192.168.1.20:80/7.jpg", "http://localhost:3000/", "http://assets.example:8080/7",
+          "ftp://assets.example/7.jpg", "https:", "http://", "/web/7.jpg", ""})
+        EXPECT_EQ(redirect_target(stays), stays);
+}
+
 TEST(LocalHost, ReadsAUrlsHost)
 {
     EXPECT_EQ(net::url_host("http://192.168.1.20:8080/api/roms"), "192.168.1.20");
