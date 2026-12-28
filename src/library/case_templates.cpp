@@ -6,6 +6,7 @@
 
 #include "library/emulators.hpp"
 
+#include <algorithm>
 #include <cctype>
 
 namespace hui::library
@@ -89,8 +90,20 @@ bool find_case_window(const Image &picture, CaseWindow *window)
         return false;
     const float width = static_cast<float>(picture.width);
     const float height = static_cast<float>(picture.height);
-    *window = {static_cast<float>(left) / width, static_cast<float>(top) / height,
-               static_cast<float>(w) / width, static_cast<float>(h) / height, solid};
+    window->x = static_cast<float>(left) / width;
+    window->y = static_cast<float>(top) / height;
+    window->w = static_cast<float>(w) / width;
+    window->h = static_cast<float>(h) / height;
+    window->solid = solid;
+    int highest = top;
+    for (int x = left; x <= right && !solid; ++x)
+    {
+        int y = top;
+        while (y > 0 && inside(x, y) && inside(x, y - 1))
+            --y;
+        highest = std::min(highest, y);
+    }
+    window->rise = static_cast<float>(top - highest) / height;
     return true;
 }
 

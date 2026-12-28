@@ -4,7 +4,15 @@
 
 #include "library/case_templates.hpp"
 
+#include "core/save_file.hpp"
+#include "font_loader.hpp"
+
 #include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <string>
 
 namespace hui
 {
@@ -62,6 +70,80 @@ TEST(CaseTemplates, FindTheCoverWindow)
     broken.width = 100;
     broken.height = 100;
     EXPECT_FALSE(library::find_case_window(broken, &window));
+}
+
+// The Wii U's band is curved at its foot: the clear part of its picture is
+// higher beside its middle, and the art goes up to it there.
+TEST(CaseTemplates, AWindowMayRiseBesideItsMiddle)
+{
+    library::Image curved = case_picture(100, 200, 4, 30, 96, 196);
+    for (int x = 4; x < 96; ++x)
+    {
+        for (int y = 30 - std::abs(x - 50) * 20 / 46; y < 30; ++y)
+            curved.rgba[(static_cast<std::size_t>(y) * 100 + x) * 4 + 3] = 0;
+    }
+    library::CaseWindow window;
+    ASSERT_TRUE(library::find_case_window(curved, &window));
+    EXPECT_FLOAT_EQ(window.y, 0.15f);
+    EXPECT_FLOAT_EQ(window.h, 0.83f);
+    EXPECT_NEAR(window.rise, 0.1f, 0.006f);
+    ASSERT_TRUE(library::find_case_window(case_picture(100, 200, 4, 30, 96, 196), &window));
+    EXPECT_FLOAT_EQ(window.rise, 0.0f);
+    // A sleeve left white has the art laid over it: a header would be hidden.
+    library::Image white = case_picture(100, 200, 0, 0, 0, 0);
+    for (int x = 0; x < 100; ++x)
+    {
+        for (int y = 0; y < 30 - std::abs(x - 50) * 20 / 50; ++y)
+            white.rgba[(static_cast<std::size_t>(y) * 100 + x) * 4] = 20;
+    }
+    ASSERT_TRUE(library::find_case_window(white, &window));
+    EXPECT_TRUE(window.solid);
+    EXPECT_FLOAT_EQ(window.rise, 0.0f);
+    // ORION's own picture of it.
+    std::string file;
+    library::Image picture;
+    ASSERT_TRUE(
+        save::read_file(std::string(HUI_SOURCE_DIR) + "/assets/cases/wiiu.png", &file, 8u << 20));
+    ASSERT_TRUE(library::decode_png(file, 2048, &picture));
+    ASSERT_TRUE(library::find_case_window(picture, &window));
+    EXPECT_FALSE(window.solid);
+    EXPECT_GT(window.rise, 0.04f);
+    EXPECT_LT(window.rise, window.y);
+}
+
+// ORION's own pictures: what a spine shows of a header has nothing of the
+// console's mark on it. (The Wii's and the Wii U's have a curve there.)
+TEST(CaseTemplates, ASpineShowsNothingOfTheMark)
+{
+    for (const char *name : {"ps2", "ps4", "ps5", "psvita", "xbox", "xbox360"})
+    {
+        SCOPED_TRACE(name);
+        std::string file;
+        library::Image picture;
+        library::CaseWindow window;
+        ASSERT_TRUE(save::read_file(std::string(HUI_SOURCE_DIR) + "/assets/cases/" + name + ".png",
+                                    &file, 8u << 20));
+        ASSERT_TRUE(library::decode_png(file, 2048, &picture));
+        ASSERT_TRUE(library::find_case_window(picture, &window));
+        ASSERT_GT(window.y, 0.05f);
+        const auto width = static_cast<std::size_t>(picture.width);
+        const int header = static_cast<int>(window.y * static_cast<float>(picture.height)) - 8;
+        const int shown =
+            static_cast<int>(std::ceil(library::kPlainEdge * static_cast<float>(picture.width)));
+        const auto off = [&](int x, int y)
+        {
+            const std::uint8_t *row = &picture.rgba[static_cast<std::size_t>(y) * width * 4];
+            int most = 0;
+            for (int c = 0; c < 3; ++c)
+                most = std::max(most, std::abs(row[x * 4 + c] - row[6 * 4 + c]));
+            return most;
+        };
+        for (int y = 4; y < header; ++y)
+        {
+            for (int x = 3; x <= shown; ++x)
+                ASSERT_LT(off(x, y), 24) << x << ", " << y;
+        }
+    }
 }
 
 // ps5 and ps4 for console titles, homebrew and media, and a game's system

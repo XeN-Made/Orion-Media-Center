@@ -20,10 +20,18 @@ struct CaseWindow
     float y = 0.0f;
     float w = 0.0f;
     float h = 0.0f;
+    // How much higher than y a clear window begins beside its middle: the
+    // Wii U's band is curved at its foot, and the art runs up to it.
+    float rise = 0.0f;
     // The window is a flat colour, not clear (a template saved without
     // transparency, its sleeve left white): the cover goes over the picture.
     bool solid = false;
 };
+
+// How much of a picture's header, from its left edge, a case's spine shows (a
+// printed sleeve runs round onto it): less than there is before the mark. More
+// of it put the tip of a console's mark on the edge of the spine.
+inline constexpr float kPlainEdge = 0.02f;
 
 // The cover window of a case picture: the clear rectangle around its middle
 // (alpha below a quarter), or, where the middle is opaque, the flat colour
