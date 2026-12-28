@@ -17,6 +17,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size
     library::Image image;
     if (library::decode_png(bytes, library::kIconSize, &image))
         library::edge_colour(image);
+    library::side_strip(image);
     library::AnimationInfo info;
     if (library::probe_animation(bytes, &info))
     {

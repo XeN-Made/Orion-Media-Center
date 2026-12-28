@@ -135,16 +135,19 @@ for name in "${programs[@]}"; do
     json)
         fixtures -name '*.json'
         seed json assets/themes/*.json "${fixtures[@]}"
+        python3 tests/fuzz/game_seeds.py json "$out/seeds/json"
         ;;
     text)
         fixtures -name '*.txt' -o -name '*.info' -o -name SHA256SUMS
         seed text assets/whats-new.txt themes/*.theme themes/index.tsv assets/lang/*.lang \
             docs/lang/template.lang "${fixtures[@]}"
+        python3 tests/fuzz/game_seeds.py text "$out/seeds/text"
         ;;
     headers)
         fixtures -name '*.sfo' -o -name '*.zip' -o -name '*.ffpkg' -o -name '*.ffpfsc'
         seed headers "${fixtures[@]}"
         ;;
+    games) python3 tests/fuzz/game_seeds.py games "$out/seeds/games" ;;
     zip)
         fixtures -name '*.zip'
         seed zip "${fixtures[@]}"
@@ -158,7 +161,12 @@ for name in "${programs[@]}"; do
             -o -name theme.json
         seed kept_files "${fixtures[@]}"
         ;;
-    audio) seed audio tests/fixtures/music/*.ogg sce_sys/snd0.at9 ;;
+    audio)
+        seed audio tests/fixtures/music/*.ogg
+        # A whole song is longer than an input may be, and one cut short is
+        # refused before it is decoded.
+        python3 tests/fuzz/at9_seeds.py sce_sys/snd0.at9 "$out/seeds/audio"
+        ;;
     smb) python3 tests/fuzz/smb_seeds.py "$out/seeds/smb" ;;
     esac
 done
