@@ -7,6 +7,7 @@
 #include "core/stack_thread.hpp"
 #include "orion/package_server.hpp"
 #include "orion/drives.hpp"
+#include "orion/last_question.hpp"
 #include "orion/packages.hpp"
 #include "orion/shares.hpp"
 #include "platform/ps5/game_copy.hpp"
@@ -47,8 +48,8 @@ bool game_root(const std::vector<std::string> &files, std::string *root);
 // without characters a drive refuses.
 std::string install_name(std::string_view source);
 
-// Where a game can go: the homebrew folder on the console and on each drive
-// ShadowMountPlus looks at, those there now, with the space free on each.
+// Where a game can go: a folder ShadowMountPlus looks in, on the console and on
+// each drive, those there now, with the space free on each.
 struct InstallPlace
 {
     std::string path;       // "/mnt/usb0/homebrew"
@@ -58,11 +59,14 @@ struct InstallPlace
 // The drives a game can go to, with what is free on each, as space_of
 // says (space_from_report on a console: inside ORION's sandbox the system
 // refuses statfs, and asking it there ended ORION). A drive slot with less
-// than a gigabyte is an empty one.
-std::vector<InstallPlace> install_places(const SpaceOf &space_of);
+// than a gigabyte is an empty one. On each the game goes into the first folder
+// of `looked_in` (library::Library::roots; empty: the usual ones, homebrew on
+// each drive): ShadowMountPlus can be told to look elsewhere, and a game in a
+// folder it does not look in is on no home screen. The drives are looked for
+// under `root` (nothing on a console), which a place's path then starts with.
+std::vector<InstallPlace> install_places(const SpaceOf &space_of, const std::string &root = {},
+                                         const std::vector<std::string> &looked_in = {});
 
-// One folder of a share listed on a thread of its own (SMB waits on the
-// network), for the install browser: its folders first, then its files.
 // Up to `most` bytes of a file on a share from `offset` (a package's head).
 using ShareHeadReader =
     std::function<bool(const sys::SmbLogin &login, const std::string &path, std::uint64_t offset,
@@ -73,20 +77,16 @@ bool read_share_head(const sys::SmbLogin &login, const std::string &path, std::u
 std::unique_ptr<PackageSource> open_share_package(const sys::SmbLogin &login,
                                                   const std::string &path, std::string *error);
 
+// One folder of a share listed on a thread of its own (SMB waits on the
+// network), for the install browser: its folders first, then its files.
+// Another folder asked for before the first is listed takes its place.
 class ShareListing
 {
   public:
     // With `heads`, each .pkg in the folder (60 at most) is read for what it is.
     explicit ShareListing(SmbLister list, ShareHeadReader heads = {});
-    ~ShareListing();
-    ShareListing(const ShareListing &) = delete;
-    ShareListing &operator=(const ShareListing &) = delete;
 
-    bool start(sys::SmbLogin login, std::string folder);
-    bool running() const
-    {
-        return running_.load();
-    }
+    void start(sys::SmbLogin login, std::string folder);
     // True once after a listing ended; *error is empty when it worked.
     bool take_finished(std::vector<sys::SmbEntry> *entries, std::string *error);
     // The packages of the last listing taken, by their path in the folder.
@@ -97,23 +97,27 @@ class ShareListing
     void wait();
 
   private:
+    struct Listed
+    {
+        std::vector<sys::SmbEntry> entries;
+        std::string error;
+        std::map<std::string, PackageId> packages;
+    };
+    Listed list(const sys::SmbLogin &login, const std::string &folder) const;
+
     SmbLister list_;
     ShareHeadReader heads_;
-    std::map<std::string, PackageId> packages_;
     std::map<std::string, PackageId> taken_packages_;
-    std::thread worker_;
-    std::atomic<bool> running_{false};
-    std::mutex mutex_;
-    bool finished_ = false;
-    std::vector<sys::SmbEntry> entries_;
-    std::string error_;
+    LastQuestion<Listed> question_; // last: it ends before what it asks with
 };
 
 // Copies (or unpacks) a game into a hidden folder beside its place, then
 // moves the game's folder, or its images, out of it into the place: a game
-// that stops half way leaves nothing behind but that folder, cleared next time.
+// that stops half way leaves nothing behind. Only one that ORION's own end
+// cut short does, that folder: gigabytes on no tab, cleared at the next start.
 //
 //   GameInstall install(sys::copy_game);
+//   install.clear_leftovers(places); // once, as ORION starts
 //   install.start(source, "Moon Garden", "/data/homebrew");
 //   ...every frame: install.done(), install.total();
 //   if (install.take_finished(&result)) ...
@@ -137,13 +141,27 @@ class GameInstall
         bool ok = false;
         Problem problem = Problem::none;
         std::string detail;
-        std::string installed; // where the game is now
+        // Where the game is now; an archive may hold several images, each a
+        // game of its own.
+        std::vector<std::string> installed;
     };
 
     explicit GameInstall(Copier copy);
     ~GameInstall();
     GameInstall(const GameInstall &) = delete;
     GameInstall &operator=(const GameInstall &) = delete;
+
+    // What installations cut short left at these places (library roots) is
+    // removed, on a thread of its own: a game half copied has thousands of
+    // files. Before the first start(), and once; an installation started
+    // meanwhile waits for it.
+    void clear_leftovers(std::vector<std::string> places);
+    // True once, when that is through and removed something: its room is free
+    // again.
+    bool take_cleared()
+    {
+        return cleared_.exchange(false);
+    }
 
     // False while one is going.
     bool start(sys::GameSource source, std::string name, std::string place);
@@ -192,10 +210,16 @@ class GameInstall
     sys::CopyProgress progress_;
     std::function<void(const std::string &line)> log_;
     StackThread worker_; // unpacking runs deep: a stack of its own size
+    std::thread sweeper_;
+    std::atomic<bool> cleared_{false};
     std::atomic<bool> running_{false};
     std::mutex mutex_;
     bool finished_ = false;
     Result result_;
 };
+
+// How an installation ended, in the language in use, for its note and for
+// Activity: "Installed Moon Garden", or what went wrong.
+std::string install_end_text(const std::string &name, const GameInstall::Result &done);
 
 } // namespace hui::orion

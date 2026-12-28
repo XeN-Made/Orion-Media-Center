@@ -4,6 +4,7 @@
 
 #include "orion/shadowmount_api.hpp"
 
+#include "core/own_address.hpp"
 #include "library/json.hpp"
 
 #include <arpa/inet.h>
@@ -45,10 +46,22 @@ bool parse_http_answer(std::string_view raw, int *status, std::string *body)
     body->clear();
     if (headers.find("transfer-encoding: chunked") == std::string::npos)
     {
+        // As long as it says it is: one that broke off half way is none.
+        constexpr std::string_view kLength = "\r\ncontent-length:";
+        const std::size_t length = headers.find(kLength);
+        if (length != std::string::npos)
+        {
+            const std::size_t size =
+                std::strtoull(headers.c_str() + length + kLength.size(), nullptr, 10);
+            if (rest.size() < size)
+                return false;
+            rest = rest.substr(0, size);
+        }
         body->assign(rest);
         return true;
     }
-    // Chunks: a hex size line, the bytes, CRLF; a size of 0 ends them.
+    // Chunks: a hex size line, the bytes, CRLF. The one of size 0 at their
+    // end says that these are all.
     while (!rest.empty())
     {
         const std::size_t line = rest.find("\r\n");
@@ -64,7 +77,7 @@ bool parse_http_answer(std::string_view raw, int *status, std::string *body)
         body->append(rest.substr(0, size));
         rest.remove_prefix(std::min(rest.size(), size + 2));
     }
-    return true;
+    return false;
 }
 
 bool shadowmount_request(int port, std::string_view path, std::string_view json, std::string *body,
@@ -82,7 +95,7 @@ bool shadowmount_request(int port, std::string_view path, std::string_view json,
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<std::uint16_t>(port));
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr.s_addr = net::own_address();
     if (::connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0)
     {
         ::close(fd);
@@ -90,7 +103,8 @@ bool shadowmount_request(int port, std::string_view path, std::string_view json,
         return false;
     }
     std::string request = std::string(json.empty() ? "GET " : "POST ") + std::string(path) +
-                          " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n";
+                          " HTTP/1.1\r\nHost: " + net::own_address_text() +
+                          "\r\nConnection: close\r\n";
     if (!json.empty())
         request +=
             "Content-Type: application/json\r\nContent-Length: " + std::to_string(json.size()) +

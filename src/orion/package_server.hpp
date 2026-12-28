@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,6 +26,11 @@ class PackageSource
     virtual ~PackageSource() = default;
     // Up to `count` bytes from `offset`; how many were read, or -1.
     virtual long long read(std::uint64_t offset, void *buffer, std::size_t count) = 0;
+    // Why the last read that failed did.
+    virtual std::string said() const
+    {
+        return {};
+    }
 };
 // Opens the file again: each connection reads through its own.
 using PackageOpener = std::function<std::unique_ptr<PackageSource>(std::string *error)>;
@@ -37,7 +43,8 @@ using PackageOpener = std::function<std::unique_ptr<PackageSource>(std::string *
 //   PackageServer server;
 //   server.start("t1", size, opener);
 //   ... server.url(), server.sent(), server.quiet_seconds()
-//   server.stop();
+//   server.close();
+//   ... server.closed(): the next one can start
 class PackageServer
 {
   public:
@@ -46,7 +53,22 @@ class PackageServer
     PackageServer(const PackageServer &) = delete;
     PackageServer &operator=(const PackageServer &) = delete;
 
+    // A download that is paused keeps its connection and reads nothing: a
+    // send gives up after this long, looks whether the server is to stop, and
+    // goes on. Set before start(); a test makes it short.
+    int send_wait_ms = 500;
+
+    // Waits for the last one where that is not closed() yet.
     bool start(std::string token, std::uint64_t size, PackageOpener open, int port = kPackagePort);
+    // Serves no longer, from now on, and waits for nothing: a connection may
+    // be asking the network drive, and a PC that is off keeps a console
+    // waiting for more than a minute. Its port is free once it is closed().
+    void close();
+    bool closed() const
+    {
+        return threads_.load() == 0;
+    }
+    // close(), and the wait for it.
     void stop();
     bool running() const
     {
@@ -65,9 +87,24 @@ class PackageServer
     }
     // Seconds since the last byte went out (or since it started).
     int quiet_seconds() const;
+    // What keeps the file from being read, as its drive says it, and for how
+    // long: empty while it is read. The installer only sees its connection
+    // end; it asks again, so a drive that comes back goes on by itself.
+    struct Trouble
+    {
+        std::string what;
+        int seconds = 0;
+    };
+    Trouble trouble() const;
     int connections() const
     {
         return connections_.load();
+    }
+    // The connections it holds a thread for: those open, and any that ended
+    // since the last one came.
+    int held() const
+    {
+        return held_.load();
     }
     // The first requests and what each was answered ("GET /t1/package.pkg
     // HTTP/1.1 -> 206 0-65535"), for the install log: when the installer
@@ -75,7 +112,13 @@ class PackageServer
     std::vector<std::string> requests() const;
 
   private:
+    struct Client
+    {
+        std::thread thread;
+        std::atomic<bool> done{false};
+    };
     void note_request(const std::string &line, const std::string &answer);
+    void note_trouble(std::string what); // empty: it was read
     void listen_loop(int listener);
     void serve(int client);
 
@@ -88,12 +131,15 @@ class PackageServer
     std::atomic<std::uint64_t> sent_{0};
     std::atomic<long long> last_ms_{0};
     std::atomic<int> connections_{0};
-    int listener_ = -1;
-    std::thread listener_thread_;
-    std::mutex clients_mutex_;
-    std::vector<std::thread> clients_;
+    std::atomic<int> threads_{0}; // that have not ended: the listener's and the clients'
+    std::atomic<int> held_{0};
+    std::thread listener_;
+    std::list<Client> clients_; // the listener's own, for as long as that runs
     mutable std::mutex requests_mutex_;
     std::vector<std::string> requests_;
+    mutable std::mutex trouble_mutex_;
+    std::string trouble_;
+    long long trouble_ms_ = 0; // when it began
 };
 
 // The path a request line asks for: "/t1/package.pkg" from "GET

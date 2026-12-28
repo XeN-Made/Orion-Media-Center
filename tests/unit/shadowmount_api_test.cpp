@@ -35,6 +35,31 @@ TEST(ShadowMountApi, ReadsAnHttpAnswer)
     EXPECT_FALSE(orion::parse_http_answer("HTTP/1.1 200 OK\r\nno end of headers", &status, &body));
 }
 
+// An answer that breaks off (ShadowMountPlus closed, or replaced, half way)
+// is none. Half an icon was taken for the whole one, and kept for good.
+TEST(ShadowMountApi, HalfAnAnswerIsNone)
+{
+    int status = 0;
+    std::string body;
+    const std::string head = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n";
+    EXPECT_TRUE(orion::parse_http_answer(head + "Content-Length: 5\r\n\r\nwhole", &status, &body));
+    EXPECT_EQ(body, "whole");
+    EXPECT_FALSE(orion::parse_http_answer(head + "Content-Length: 5\r\n\r\nhalf", &status, &body));
+    EXPECT_FALSE(orion::parse_http_answer(head + "content-length:900\r\n\r\n", &status, &body));
+    // What comes after it is no part of it.
+    EXPECT_TRUE(
+        orion::parse_http_answer(head + "content-length:5\r\n\r\nwhole and more", &status, &body));
+    EXPECT_EQ(body, "whole");
+    EXPECT_TRUE(orion::parse_http_answer(head + "Content-Length: 0\r\n\r\n", &status, &body));
+    EXPECT_EQ(body, "");
+    // In pieces: the empty one at the end says that these are all.
+    const std::string pieces = head + "Transfer-Encoding: chunked\r\n\r\n";
+    EXPECT_TRUE(orion::parse_http_answer(pieces + "5\r\nwhole\r\n0\r\n\r\n", &status, &body));
+    EXPECT_EQ(body, "whole");
+    for (const char *half : {"5\r\nwhole\r\n", "5\r\nwhole", "5\r\nwho", "5\r\n", "5", ""})
+        EXPECT_FALSE(orion::parse_http_answer(pieces + half, &status, &body)) << half;
+}
+
 TEST(ShadowMountApi, ReadsItsGames)
 {
     std::vector<library::Title> titles;

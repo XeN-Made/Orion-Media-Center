@@ -8,11 +8,15 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <arpa/inet.h>
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 
 namespace
@@ -44,8 +48,29 @@ class Pattern : public PackageSource
     std::uint64_t size_;
 };
 
-// One request on a fresh connection; the whole answer back.
-std::string ask(int port, const std::string &request)
+// A file on a network drive that gives its first bytes and then goes away.
+class GoesAway : public PackageSource
+{
+  public:
+    explicit GoesAway(const std::atomic<bool> &away) : away_(away)
+    {
+    }
+    long long read(std::uint64_t offset, void *buffer, std::size_t count) override
+    {
+        return away_ ? -1 : whole_.read(offset, buffer, count);
+    }
+    std::string said() const override
+    {
+        return "the PC is asleep";
+    }
+
+  private:
+    const std::atomic<bool> &away_;
+    Pattern whole_{100};
+};
+
+// A connection to it, as the installer opens one.
+int connected(int port)
 {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in to = {};
@@ -53,6 +78,13 @@ std::string ask(int port, const std::string &request)
     to.sin_port = htons(static_cast<std::uint16_t>(port));
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     EXPECT_EQ(::connect(fd, reinterpret_cast<const sockaddr *>(&to), sizeof(to)), 0);
+    return fd;
+}
+
+// One request on a fresh connection; the whole answer back.
+std::string ask(int port, const std::string &request)
+{
+    const int fd = connected(port);
     const std::string sent = request + "Connection: close\r\n\r\n";
     ::send(fd, sent.data(), sent.size(), 0);
     ::shutdown(fd, SHUT_WR);
@@ -170,6 +202,160 @@ TEST(PackageServer, TakesAnAbsoluteAddressAndSaysWhatItWasAsked)
     EXPECT_EQ(requests[1], "GET /t7/package.pkg.crc HTTP/1.1 -> 404");
     EXPECT_EQ(requests[2], "GET /t7/package.pkg HTTP/1.1 -> 206 10-19");
     server.stop();
+}
+
+// The installer sees a connection end and no more, whatever the network drive
+// is about: the server keeps what its file said, until it is read again. A
+// file that cannot be opened, one that stops, one that is shorter than it was.
+TEST(PackageServer, KnowsWhatKeepsItsFileFromBeingRead)
+{
+    PackageServer server;
+    std::atomic<bool> there{false};
+    std::atomic<bool> away{false};
+    std::atomic<bool> silent{false};
+    std::atomic<std::uint64_t> size{100};
+    const auto open = [&](std::string *error) -> std::unique_ptr<PackageSource>
+    {
+        if (!there)
+        {
+            *error = silent ? "" : "no such share";
+            return nullptr;
+        }
+        if (size < 100)
+            return std::make_unique<Pattern>(size);
+        return std::make_unique<GoesAway>(away);
+    };
+    const int port = hui::testing::free_port();
+    ASSERT_GT(port, 0);
+    ASSERT_TRUE(server.start("t11", 100, open, port));
+    const std::string request = "GET /t11/package.pkg HTTP/1.1\r\n";
+    EXPECT_EQ(server.trouble().what, "");
+    EXPECT_EQ(server.trouble().seconds, 0);
+    EXPECT_EQ(body_of(ask(port, request)), "");
+    EXPECT_EQ(server.trouble().what, "no such share");
+    silent = true; // nothing said at all is no answer
+    ask(port, request);
+    EXPECT_EQ(server.trouble().what, "no answer");
+    there = true;
+    EXPECT_EQ(body_of(ask(port, request)).size(), 100u);
+    EXPECT_EQ(server.trouble().what, "") << "it was read";
+    away = true;
+    EXPECT_EQ(body_of(ask(port, request)), "");
+    EXPECT_EQ(server.trouble().what, "the PC is asleep");
+    away = false;
+    size = 60;
+    EXPECT_EQ(body_of(ask(port, request)).size(), 60u);
+    EXPECT_EQ(server.trouble().what, "ends early");
+    // How long it has lasted counts from the first of them.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    there = false;
+    ask(port, request);
+    EXPECT_EQ(server.trouble().what, "no answer");
+    EXPECT_GE(server.trouble().seconds, 1);
+    // The next package starts with none.
+    server.stop();
+    ASSERT_TRUE(server.start("t12", 100, open, port));
+    EXPECT_EQ(server.trouble().what, "");
+    server.stop();
+}
+
+// The installer may open a connection for every piece of a package, which
+// is thousands for a game: the threads of those that are over are let go of
+// as the next one comes, not kept until it is whole.
+TEST(PackageServer, LetsGoOfConnectionsThatAreOver)
+{
+    PackageServer server;
+    const int port = hui::testing::free_port();
+    ASSERT_GT(port, 0);
+    ASSERT_TRUE(server.start(
+        "t9", 100, [](std::string *) { return std::make_unique<Pattern>(100); }, port));
+    EXPECT_FALSE(server.closed());
+    int most = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        EXPECT_EQ(body_of(ask(port, "GET /t9/package.pkg HTTP/1.1\r\n")).size(), 100u);
+        most = std::max(most, server.held());
+    }
+    EXPECT_LT(most, 20);
+    server.close();
+    EXPECT_FALSE(server.running());
+    server.stop();
+    EXPECT_TRUE(server.closed());
+}
+
+// One that is paused goes on where it was, however long nothing could be sent.
+TEST(PackageServer, APausedDownloadGoesOn)
+{
+    constexpr std::uint64_t kSize = 16u << 20; // more than a connection holds
+    PackageServer server;
+    server.send_wait_ms = 20; // it gives up often in the time below
+    const int port = hui::testing::free_port();
+    ASSERT_GT(port, 0);
+    ASSERT_TRUE(server.start(
+        "t10", kSize, [&](std::string *) { return std::make_unique<Pattern>(kSize); }, port));
+    const int installer = connected(port);
+    const std::string request = "GET /t10/package.pkg HTTP/1.1\r\n\r\n";
+    EXPECT_EQ(::send(installer, request.data(), request.size(), 0),
+              static_cast<ssize_t>(request.size()));
+    ::shutdown(installer, SHUT_WR);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    EXPECT_LT(server.sent(), kSize);
+    std::string answer;
+    std::vector<char> chunk(1u << 18);
+    for (;;)
+    {
+        const ssize_t got = ::recv(installer, chunk.data(), chunk.size(), 0);
+        if (got <= 0)
+            break;
+        answer.append(chunk.data(), static_cast<std::size_t>(got));
+    }
+    ::close(installer);
+    const std::string body = body_of(answer);
+    ASSERT_EQ(body.size(), kSize);
+    EXPECT_EQ(static_cast<unsigned char>(body.back()), (kSize - 1) % 251);
+    EXPECT_EQ(server.sent(), kSize);
+    server.stop();
+}
+
+// A download the player has paused keeps its connection and reads nothing.
+// ORION gives up on it after ten minutes: the server ends then, and does not
+// wait for an installer that may read on some other day.
+TEST(PackageServer, StopsWhileNobodyReads)
+{
+    constexpr std::uint64_t kSize = 64u << 20; // far more than a connection holds
+    PackageServer server;
+    std::atomic<bool> opened{false};
+    const int port = hui::testing::free_port();
+    ASSERT_GT(port, 0);
+    ASSERT_TRUE(server.start(
+        "t8", kSize,
+        [&](std::string *)
+        {
+            opened = true;
+            return std::make_unique<Pattern>(kSize);
+        },
+        port));
+    const int installer = connected(port);
+    const std::string request = "GET /t8/package.pkg HTTP/1.1\r\n\r\n";
+    EXPECT_EQ(::send(installer, request.data(), request.size(), 0),
+              static_cast<ssize_t>(request.size()));
+    for (int tries = 0; tries < 500 && !opened; ++tries)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // Until no more of it fits into the connection.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_LT(server.sent(), kSize);
+    std::atomic<bool> stopped{false};
+    std::thread stopping(
+        [&]()
+        {
+            server.stop();
+            stopped = true;
+        });
+    for (int tries = 0; tries < 500 && !stopped; ++tries)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_TRUE(stopped) << "it waits for the installer to read";
+    ::close(installer); // which lets go of a server that does wait
+    stopping.join();
 }
 
 } // namespace

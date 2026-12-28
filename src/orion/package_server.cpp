@@ -4,17 +4,20 @@
 
 #include "orion/package_server.hpp"
 
+#include "core/own_address.hpp"
+#include "platform/ps5/system.hpp"
+
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cctype>
 #include <cerrno>
-#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 namespace hui::orion
@@ -23,19 +26,23 @@ namespace hui::orion
 namespace
 {
 
+// The console's clock (the one a test can move on): how long nothing was
+// read decides when a package went whole.
 long long now_ms()
 {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
+    return sys::monotonic_us() / 1000;
 }
 
-bool send_all(int fd, const char *data, std::size_t size)
+// A send gives up now and then (send_wait_ms), to look whether the server is
+// to stop.
+bool send_all(int fd, const char *data, std::size_t size, const std::atomic<bool> &stopping)
 {
     while (size > 0)
     {
+        if (stopping.load())
+            return false;
         const ssize_t put = ::send(fd, data, size, MSG_NOSIGNAL);
-        if (put < 0 && errno == EINTR)
+        if (put < 0 && (errno == EINTR || errno == EAGAIN))
             continue;
         if (put <= 0)
             return false;
@@ -144,6 +151,22 @@ void PackageServer::note_request(const std::string &line, const std::string &ans
         requests_.push_back(line.substr(0, 200) + " -> " + answer);
 }
 
+void PackageServer::note_trouble(std::string what)
+{
+    const std::lock_guard<std::mutex> lock(trouble_mutex_);
+    if (trouble_.empty())
+        trouble_ms_ = now_ms();
+    trouble_ = std::move(what);
+}
+
+PackageServer::Trouble PackageServer::trouble() const
+{
+    const std::lock_guard<std::mutex> lock(trouble_mutex_);
+    if (trouble_.empty())
+        return {};
+    return {trouble_, static_cast<int>((now_ms() - trouble_ms_) / 1000)};
+}
+
 bool parse_range(const std::string &header, std::uint64_t size, std::uint64_t *first,
                  std::uint64_t *last)
 {
@@ -203,7 +226,7 @@ bool PackageServer::start(std::string token, std::uint64_t size, PackageOpener o
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<std::uint16_t>(port));
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr.s_addr = net::own_address();
     if (::bind(listener, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0 ||
         ::listen(listener, 8) != 0)
     {
@@ -215,6 +238,7 @@ bool PackageServer::start(std::string token, std::uint64_t size, PackageOpener o
         const std::lock_guard<std::mutex> lock(requests_mutex_);
         requests_.clear();
     }
+    note_trouble({});
     size_ = size;
     port_ = port;
     open_ = std::move(open);
@@ -222,37 +246,38 @@ bool PackageServer::start(std::string token, std::uint64_t size, PackageOpener o
     last_ms_ = now_ms();
     stopping_ = false;
     running_ = true;
-    listener_ = listener;
-    listener_thread_ = std::thread([this, listener]() { listen_loop(listener); });
+    threads_ = 1;
+    listener_ = std::thread(
+        [this, listener]()
+        {
+            listen_loop(listener);
+            ::close(listener);
+            --threads_;
+        });
     return true;
+}
+
+void PackageServer::close()
+{
+    running_ = false;
+    stopping_ = true;
 }
 
 void PackageServer::stop()
 {
-    if (!running_.load() && !listener_thread_.joinable())
-        return;
-    stopping_ = true;
-    if (listener_thread_.joinable())
-        listener_thread_.join();
-    std::vector<std::thread> clients;
-    {
-        const std::lock_guard<std::mutex> lock(clients_mutex_);
-        clients.swap(clients_);
-    }
-    for (std::thread &client : clients)
-    {
-        if (client.joinable())
-            client.join();
-    }
-    if (listener_ >= 0)
-        ::close(listener_);
-    listener_ = -1;
-    running_ = false;
+    close();
+    if (listener_.joinable())
+        listener_.join();
+    for (Client &client : clients_)
+        client.thread.join();
+    clients_.clear();
+    held_ = 0;
 }
 
 std::string PackageServer::url() const
 {
-    return "http://127.0.0.1:" + std::to_string(port_) + "/" + token_ + "/package.pkg";
+    return "http://" + net::own_address_text() + ":" + std::to_string(port_) + "/" + token_ +
+           "/package.pkg";
 }
 
 int PackageServer::quiet_seconds() const
@@ -267,17 +292,39 @@ void PackageServer::listen_loop(int listener)
         pollfd wait = {listener, POLLIN, 0};
         if (::poll(&wait, 1, 250) <= 0)
             continue;
-        const int client = ::accept(listener, nullptr, nullptr);
-        if (client < 0)
+        const int fd = ::accept(listener, nullptr, nullptr);
+        if (fd < 0)
             continue;
-        const std::lock_guard<std::mutex> lock(clients_mutex_);
-        clients_.emplace_back([this, client]() { serve(client); });
+        // The threads of connections that are over: an installer that opens
+        // one for every piece of a package would leave thousands.
+        clients_.remove_if(
+            [](Client &client)
+            {
+                if (!client.done.load())
+                    return false;
+                client.thread.join();
+                return true;
+            });
+        Client &client = clients_.emplace_back();
+        held_ = static_cast<int>(clients_.size());
+        ++threads_;
+        client.thread = std::thread(
+            [this, fd, &client]()
+            {
+                serve(fd);
+                client.done = true;
+                --threads_;
+            });
     }
 }
 
 void PackageServer::serve(int client)
 {
     ++connections_;
+    timeval wait = {};
+    wait.tv_sec = send_wait_ms / 1000;
+    wait.tv_usec = (send_wait_ms % 1000) * 1000;
+    ::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
     std::string error;
     std::unique_ptr<PackageSource> source;
     std::string buffer;
@@ -301,7 +348,7 @@ void PackageServer::serve(int client)
             const std::string answer = std::string("HTTP/1.1 404 Not Found\r\nContent-Length: "
                                                    "0\r\nConnection: ") +
                                        (keep ? "keep-alive" : "close") + "\r\n\r\n";
-            if (!send_all(client, answer.data(), answer.size()) || !keep)
+            if (!send_all(client, answer.data(), answer.size(), stopping_) || !keep)
                 break;
             continue;
         }
@@ -315,7 +362,7 @@ void PackageServer::serve(int client)
             const std::string answer =
                 "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" +
                 std::to_string(size_) + "\r\nAccept-Ranges: bytes\r\nContent-Length: 0\r\n\r\n";
-            if (!send_all(client, answer.data(), answer.size()))
+            if (!send_all(client, answer.data(), answer.size(), stopping_))
                 break;
             continue;
         }
@@ -333,7 +380,7 @@ void PackageServer::serve(int client)
             answer += "Content-Range: bytes " + std::to_string(first) + "-" + std::to_string(last) +
                       "/" + std::to_string(size_) + "\r\n";
         answer += std::string("Connection: ") + (keep ? "keep-alive" : "close") + "\r\n\r\n";
-        if (!send_all(client, answer.data(), answer.size()))
+        if (!send_all(client, answer.data(), answer.size(), stopping_))
             break;
         if (only_head || length == 0)
         {
@@ -343,9 +390,14 @@ void PackageServer::serve(int client)
         }
         if (!source)
         {
+            error.clear();
             source = open_(&error);
             if (!source)
-                break; // the length is promised: all that can be done is to close
+            {
+                // The length is promised: all that can be done is to close.
+                note_trouble(error.empty() ? "no answer" : error);
+                break;
+            }
         }
         std::uint64_t at = first;
         bool ok = true;
@@ -354,7 +406,15 @@ void PackageServer::serve(int client)
             const std::size_t want =
                 static_cast<std::size_t>(std::min<std::uint64_t>(chunk.size(), last - at + 1));
             const long long got = source->read(at, chunk.data(), want);
-            if (got <= 0 || !send_all(client, chunk.data(), static_cast<std::size_t>(got)))
+            if (got <= 0)
+            {
+                error = got < 0 ? source->said() : "ends early";
+                note_trouble(error.empty() ? "no answer" : error);
+                ok = false;
+                break;
+            }
+            note_trouble({});
+            if (!send_all(client, chunk.data(), static_cast<std::size_t>(got), stopping_))
             {
                 ok = false;
                 break;

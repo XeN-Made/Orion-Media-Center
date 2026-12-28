@@ -27,7 +27,7 @@ bool shadowmount_request(int port, std::string_view path, std::string_view json,
                          std::string *error, std::size_t limit = 8u << 20);
 
 // An HTTP/1.x answer as it came off the socket: its status and body
-// (a chunked one put back together). False when it is not one.
+// (a chunked one put back together). False when it is not one, or not whole.
 bool parse_http_answer(std::string_view raw, int *status, std::string *body);
 
 // The games of /api/v1/games, as titles: installed ones with a title ID,
