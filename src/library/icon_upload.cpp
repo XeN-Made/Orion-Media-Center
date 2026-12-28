@@ -17,8 +17,11 @@ namespace hui::library
 namespace
 {
 
-// A launcher icon is a few hundred kilobytes; refuse anything absurd.
-constexpr std::size_t kMaxFile = 8u << 20;
+constexpr std::size_t kMostCases = 48;
+
+// A case's picture (kSharpSize at the most) takes as long to send as this
+// many icons (kIconSize).
+constexpr int kIconsToACase = 12;
 
 bool load_icon(Title &title, gfx::Textures &textures)
 {
@@ -26,13 +29,10 @@ bool load_icon(Title &title, gfx::Textures &textures)
         return false;
     std::string bytes;
     Image image;
-    if (!save::read_file(title.icon, &bytes, kMaxFile) || !decode_png(bytes, kIconSize, &image))
+    if (!save::read_file(title.icon, &bytes, kPictureFile) || !decode_png(bytes, kIconSize, &image))
         return false;
     title.texture = textures.create_texture(image.width, image.height, image.rgba.data());
-    title.icon_width = image.width;
-    title.icon_height = image.height;
-    title.edge_colour = edge_colour(image);
-    title.edge_known = true;
+    describe_icon(image, &title);
     return title.texture != 0;
 }
 
@@ -54,7 +54,7 @@ bool decode_case_template(const std::string &folder, const save::DirectoryEntry 
     std::string bytes;
     Image &picture = out->picture;
     CaseWindow window;
-    if (!save::read_file(folder + "/" + name, &bytes, kMaxFile) ||
+    if (!save::read_file(folder + "/" + name, &bytes, kPictureFile) ||
         !decode_png(bytes, kSharpSize, &picture) || !find_case_window(picture, &window))
         return false;
     CaseTemplate &shell = out->shell;
@@ -67,6 +67,7 @@ bool decode_case_template(const std::string &folder, const save::DirectoryEntry 
     shell.window_y = window.y;
     shell.window_w = window.w;
     shell.window_h = window.h;
+    shell.window_rise = window.rise;
     shell.window_solid = window.solid;
     shell.sleeve = sleeve;
     return true;
@@ -76,21 +77,20 @@ bool decode_case_template(const std::string &folder, const save::DirectoryEntry 
 // own) gives way to it.
 void take_case_template(Library &library, DecodedPictures::Case &decoded, gfx::Textures &textures)
 {
-    if (library.cases.size() >= 48)
-        return;
     CaseTemplate shell = std::move(decoded.shell);
+    const auto same = std::find_if(library.cases.begin(), library.cases.end(),
+                                   [&](const CaseTemplate &at) { return at.key == shell.key; });
+    // One that takes another's place needs no room.
+    if (same == library.cases.end() && library.cases.size() >= kMostCases)
+        return;
     const Image &picture = decoded.picture;
     shell.texture = textures.create_texture(picture.width, picture.height, picture.rgba.data());
     if (shell.texture == 0)
         return;
-    for (auto at = library.cases.begin(); at != library.cases.end(); ++at)
+    if (same != library.cases.end())
     {
-        if (at->key == shell.key)
-        {
-            textures.delete_texture(at->texture);
-            library.cases.erase(at);
-            break;
-        }
+        textures.delete_texture(same->texture);
+        library.cases.erase(same);
     }
     library.cases.push_back(std::move(shell));
 }
@@ -142,7 +142,7 @@ void decode_pictures(const Library &library, const std::vector<std::string> &cas
         std::string bytes;
         DecodedPictures::Icon icon;
         icon.title = i;
-        if (save::read_file(title.icon, &bytes, kMaxFile) &&
+        if (save::read_file(title.icon, &bytes, kPictureFile) &&
             decode_png(bytes, kIconSize, &icon.picture))
             out->icons.push_back(std::move(icon));
     }
@@ -165,6 +165,7 @@ void decode_pictures(const Library &library, const std::vector<std::string> &cas
 std::size_t upload_decoded(Library &library, DecodedPictures *decoded, gfx::Textures &textures,
                            int budget)
 {
+    const int whole = budget;
     for (; budget > 0 && !decoded->icons.empty(); --budget)
     {
         const DecodedPictures::Icon &icon = decoded->icons.back();
@@ -173,14 +174,13 @@ std::size_t upload_decoded(Library &library, DecodedPictures *decoded, gfx::Text
             Title &title = library.titles[icon.title];
             title.texture = textures.create_texture(icon.picture.width, icon.picture.height,
                                                     icon.picture.rgba.data());
-            title.icon_width = icon.picture.width;
-            title.icon_height = icon.picture.height;
-            title.edge_colour = edge_colour(icon.picture);
-            title.edge_known = true;
+            describe_icon(icon.picture, &title);
         }
         decoded->icons.pop_back();
     }
-    for (; budget > 0 && !decoded->cases.empty(); --budget)
+    // Beside others where there is room for it, or else alone.
+    for (; budget >= std::min(whole, kIconsToACase) && budget > 0 && !decoded->cases.empty();
+         budget -= kIconsToACase)
     {
         take_case_template(library, decoded->cases.back(), textures);
         decoded->cases.pop_back();

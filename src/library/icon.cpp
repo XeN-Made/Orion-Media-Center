@@ -7,10 +7,13 @@
 #include "third_party/stb/image.h"
 
 #include <algorithm>
-#include <atomic>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 // WebP is decoded by libwebp where the build has it (the PS5's, from
 // PacBrew); elsewhere a WebP file is refused like any unreadable picture.
@@ -26,9 +29,9 @@ namespace
 {
 
 // The last decode's own refusal, which stb_image knows nothing of. Pictures
-// are decoded on more than one thread: like stb_image's reason, this is the
-// last one's, whichever thread asks.
-std::atomic<const char *> refusal{nullptr};
+// are decoded on more than one thread: like stb_image's reason, each thread
+// has its own.
+thread_local const char *refusal = nullptr;
 
 bool is_webp(std::string_view bytes)
 {
@@ -36,39 +39,8 @@ bool is_webp(std::string_view bytes)
            bytes.compare(8, 4, "WEBP") == 0;
 }
 
-bool is_gif(std::string_view bytes)
-{
-    return bytes.size() > 6 && bytes.compare(0, 4, "GIF8") == 0;
-}
-
-// Whether the header claims more pixels than any real picture has. Read
-// before the decoder is let at it: that one allocates for the claim.
-bool claims_too_much(std::string_view bytes)
-{
-    int width = 0;
-    int height = 0;
-    if (is_webp(bytes))
-    {
-#if defined(HUI_WEBP)
-        if (WebPGetInfo(reinterpret_cast<const std::uint8_t *>(bytes.data()), bytes.size(), &width,
-                        &height) == 0)
-            return false; // no WebP after all: its decoder says so
-#else
-        return false;
-#endif
-    }
-    else
-    {
-        // A header stb_image cannot read claims nothing: the decoder refuses
-        // such a file too, before it allocates for it.
-        int channels = 0;
-        if (stbi_info_from_memory(reinterpret_cast<const stbi_uc *>(bytes.data()),
-                                  static_cast<int>(bytes.size()), &width, &height, &channels) == 0)
-            return false;
-    }
-    const long long pixels = static_cast<long long>(width) * height;
-    return pixels > (is_gif(bytes) ? kMaxGifPixels : kMaxPixels);
-}
+// Held while a large picture is decoded (kLargePicture).
+std::mutex large_one;
 
 // The decoded pixels (RGBA8), freed the way their decoder wants.
 struct Pixels
@@ -95,10 +67,35 @@ struct Pixels
 
 } // namespace
 
+long long decode_cost(std::string_view bytes)
+{
+    if (bytes.empty() || bytes.size() > static_cast<std::size_t>(INT32_MAX))
+        return 0;
+    if (is_webp(bytes))
+    {
+#if defined(HUI_WEBP)
+        // The picture, and for a lossless one as much again inside libwebp.
+        int width = 0;
+        int height = 0;
+        if (WebPGetInfo(reinterpret_cast<const std::uint8_t *>(bytes.data()), bytes.size(), &width,
+                        &height) != 0)
+            return static_cast<long long>(width) * height * 8;
+#endif
+        return 0;
+    }
+    return hui_image_cost(reinterpret_cast<const stbi_uc *>(bytes.data()),
+                          static_cast<int>(bytes.size()));
+}
+
+std::size_t decode_peak()
+{
+    return hui_image_peak();
+}
+
 const char *png_failure()
 {
-    if (const char *refused = refusal.load())
-        return refused;
+    if (refusal != nullptr)
+        return refusal;
     const char *reason = stbi_failure_reason();
     return reason != nullptr ? reason : "unknown";
 }
@@ -109,11 +106,15 @@ bool decode_png(std::string_view bytes, int max_size, Image *out)
     refusal = nullptr;
     if (bytes.empty() || bytes.size() > static_cast<std::size_t>(INT32_MAX) || max_size < 1)
         return false;
-    if (claims_too_much(bytes))
+    const long long cost = decode_cost(bytes);
+    if (cost > kDecodeBytes)
     {
-        refusal = "claims too many pixels";
+        refusal = "needs too much memory";
         return false;
     }
+    std::unique_lock<std::mutex> turn(large_one, std::defer_lock);
+    if (cost > kLargePicture)
+        turn.lock();
     int width = 0;
     int height = 0;
     int channels = 0;
@@ -165,6 +166,184 @@ std::uint32_t edge_colour(const Image &image)
         return 0;
     return static_cast<std::uint32_t>(((sum[0] / weight) << 16) | ((sum[1] / weight) << 8) |
                                       (sum[2] / weight));
+}
+
+bool side_strip(const Image &image)
+{
+    // By shares of the width: America's strips end between 0.137 and 0.156 of
+    // it. The first pixels are left out, a scan's edge often being pale; the
+    // machine's name keeps to the strip's middle.
+    struct Columns
+    {
+        float from;
+        float to;
+    };
+    constexpr Columns kOuter{0.004f, 0.02f};
+    constexpr Columns kInner{0.12f, 0.136f};
+    constexpr Columns kBeside{0.156f, 0.172f};
+    constexpr int kSmallest = 64;
+    if (image.width < kSmallest || image.height < kSmallest ||
+        image.rgba.size() < static_cast<std::size_t>(image.width) * image.height * 4)
+        return false;
+    // Calls look(pixel) for every pixel in those columns; returns how many.
+    const auto each = [&image](const Columns &columns, const auto &look)
+    {
+        const auto wide = static_cast<float>(image.width);
+        const int first = static_cast<int>(std::ceil(columns.from * wide));
+        const int last = std::max(first, static_cast<int>(columns.to * wide));
+        for (int y = 0; y < image.height; ++y)
+        {
+            const std::uint8_t *row =
+                image.rgba.data() + static_cast<std::size_t>(y) * image.width * 4;
+            for (int x = first; x <= last; ++x)
+                look(row + x * 4);
+        }
+        return image.height * (last - first + 1);
+    };
+    // The strip's colour: the middle one of its outer columns.
+    std::array<std::array<int, 256>, 3> seen{};
+    const int outer = each(kOuter,
+                           [&seen](const std::uint8_t *pixel)
+                           {
+                               for (std::size_t c = 0; c < 3; ++c)
+                                   ++seen[c][pixel[c]];
+                           });
+    std::array<int, 3> colour{};
+    for (std::size_t c = 0; c < 3; ++c)
+    {
+        for (int below = seen[c][0]; below * 2 < outer;)
+            below += seen[c][static_cast<std::size_t>(++colour[c])];
+    }
+    const auto share = [&](const Columns &columns)
+    {
+        int like = 0;
+        const int all = each(columns,
+                             [&](const std::uint8_t *pixel)
+                             {
+                                 int off = 0;
+                                 for (std::size_t c = 0; c < 3; ++c)
+                                     off = std::max(off, std::abs(pixel[c] - colour[c]));
+                                 like += off < 40 ? 1 : 0;
+                             });
+        return static_cast<float>(like) / static_cast<float>(all);
+    };
+    const float edge = share(kOuter);
+    const float inner = share(kInner);
+    if (edge > 0.75f && inner > 0.75f && share(kBeside) < 0.65f)
+        return true;
+    const bool black = colour[0] * 77 + colour[1] * 150 + colour[2] * 29 < 40 * 256;
+    return black && edge > 0.88f && inner > 0.85f;
+}
+
+void describe_icon(const Image &image, Title *title)
+{
+    title->icon_width = image.width;
+    title->icon_height = image.height;
+    title->edge_colour = edge_colour(image);
+    title->edge_known = true;
+    title->side_strip = side_strip(image);
+}
+
+bool round_cut(const Image &image)
+{
+    if (image.width <= 0 || image.height <= 0 ||
+        image.rgba.size() < static_cast<std::size_t>(image.width) * image.height * 4)
+        return false;
+    // Along its square's diagonal a circle begins 0.146 of its width in from
+    // each corner: this is half way there.
+    constexpr float kIn = 0.07f;
+    constexpr std::uint8_t kSolid = 64; // a soft shadow round a disc is fainter
+    const auto clear = [&image](float across, float down)
+    {
+        const int x = static_cast<int>(across * static_cast<float>(image.width));
+        const int y = static_cast<int>(down * static_cast<float>(image.height));
+        return image.rgba[(static_cast<std::size_t>(y) * image.width + x) * 4 + 3] < kSolid;
+    };
+    return clear(kIn, kIn) && clear(1.0f - kIn, kIn) && clear(kIn, 1.0f - kIn) &&
+           clear(1.0f - kIn, 1.0f - kIn);
+}
+
+void trim_clear(Image *image)
+{
+    const int w = image->width;
+    const int h = image->height;
+    if (w <= 0 || h <= 0 || image->rgba.size() < static_cast<std::size_t>(w) * h * 4)
+        return;
+    // Fainter than this is the soft edge of a cut, or dust beside it.
+    constexpr std::uint8_t kSeen = 16;
+    const auto seen = [image, w](int x, int y)
+    { return image->rgba[(static_cast<std::size_t>(y) * w + x) * 4 + 3] >= kSeen; };
+    const auto row = [&seen, w](int y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            if (seen(x, y))
+                return true;
+        }
+        return false;
+    };
+    const auto column = [&seen, h](int x)
+    {
+        for (int y = 0; y < h; ++y)
+        {
+            if (seen(x, y))
+                return true;
+        }
+        return false;
+    };
+    int top = 0;
+    while (top < h && !row(top))
+        ++top;
+    if (top == h)
+        return;
+    int bottom = h - 1;
+    while (!row(bottom))
+        --bottom;
+    int left = 0;
+    while (!column(left))
+        ++left;
+    int right = w - 1;
+    while (!column(right))
+        --right;
+    const int width = right - left + 1;
+    const int height = bottom - top + 1;
+    if (width == w && height == h)
+        return;
+    // Within the same memory, from the top: no row lands on one still to come.
+    const std::size_t line = static_cast<std::size_t>(width) * 4;
+    for (int y = 0; y < height; ++y)
+        std::memmove(image->rgba.data() + static_cast<std::size_t>(y) * line,
+                     image->rgba.data() + (static_cast<std::size_t>(top + y) * w + left) * 4, line);
+    image->rgba.resize(static_cast<std::size_t>(height) * line);
+    image->width = width;
+    image->height = height;
+}
+
+void join_cover(Image *image)
+{
+    const int w = image->width;
+    const int h = image->height / 2;
+    if (w <= 0 || h <= 0 || image->height % 2 != 0 ||
+        image->rgba.size() < static_cast<std::size_t>(w) * image->height * 4)
+    {
+        *image = Image();
+        return;
+    }
+    // A JPEG is a little off its values: what is all but clear is clear, and
+    // what is all but solid is solid.
+    constexpr int kClear = 6;
+    constexpr int kSolid = 249;
+    std::array<std::uint8_t, 256> cover{};
+    for (int i = 0; i < 256; ++i)
+        cover[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(
+            (std::clamp(i, kClear, kSolid) - kClear) * 255 / (kSolid - kClear));
+    const std::size_t count = static_cast<std::size_t>(w) * h;
+    std::uint8_t *colours = image->rgba.data();
+    const std::uint8_t *solid = colours + count * 4;
+    for (std::size_t i = 0; i < count; ++i)
+        colours[i * 4 + 3] = cover[solid[i * 4]];
+    image->rgba.resize(count * 4);
+    image->height = h;
 }
 
 void shrink_rgba(const std::uint8_t *pixels, int width, int height, int factor, Image *out)
