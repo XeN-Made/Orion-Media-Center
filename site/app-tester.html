@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ORION App Tester</title>
+  <meta name="description" content="Test PS5 homebrew on a PC: write down what your app should do, run it with pass/fail tests, and look at what an app could do to a console before you copy it there. Free, for Windows and Linux.">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="./"><img src="icon.png" alt="">ORION</a>
+      <nav aria-label="Pages">
+        <a href="./#features">Features</a>
+        <a href="guide.html">Guide</a>
+        <a href="updates.html">Updates</a>
+        <a href="./#emulators">Emulators</a>
+        <a href="themes.html">Themes</a>
+        <a href="./#install">Install</a>
+        <a href="app-tester.html" aria-current="page">App Tester</a>
+        <a href="https://github.com/XeN-Made/Orion-Media-Center">GitHub</a>
+        <a href="https://discord.gg/SS7N7ukzQv">Discord</a>
+        <a href="https://ko-fi.com/xenorion">Support on Ko-fi</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap hero">
+      <span class="eyebrow">ORION App Tester · for your PC</span>
+      <h1>Test PS5 homebrew<br><span>on your PC.</span></h1>
+      <p class="lead">Write down what your app should do. The tester runs it, presses its buttons,
+        plays the rest of the console, and shows you what passed, what failed and why, with
+        pictures. It can also tell you what somebody else's app could do to your console, without
+        starting it.</p>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/XeN-Made/Orion-App-Tester/releases/latest">Download the latest release</a>
+        <a class="button" href="https://github.com/XeN-Made/Orion-App-Tester#readme">Read the full guide</a>
+      </div>
+      <figure>
+        <img class="shot" src="screenshots/app-tester.jpg" width="1360" height="827"
+             alt="ORION App Tester with an app chosen, the PS5 models to test it like, and buttons to run the tests or ask whether the app is safe">
+      </figure>
+    </div>
+
+    <section id="what">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="eyebrow">What it does</span>
+          <h2>Made to test ORION, free for everyone</h2>
+          <p>It takes the same folder you copy to a console, or the ZIP it came in. The app needs no
+            changes.</p>
+        </div>
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr))">
+          <div class="card">
+            <span class="tag">Tests</span>
+            <h3>The same checks after every change</h3>
+            <p>A test is a few plain lines: press this, expect that. The report has every step, the
+              pictures, the app's log, and where a helper program crashed.</p>
+          </div>
+          <div class="card">
+            <span class="tag">Console</span>
+            <h3>What is hard to arrange on a PS5</h3>
+            <p>A full drive, a drive pulled out during a copy, a server that answers with an error,
+              rest mode, another firmware.</p>
+          </div>
+          <div class="card">
+            <span class="tag">Try it out</span>
+            <h3>Use the app in a window</h3>
+            <p>The running app beside a controller to click on. What you do there can become a
+              test.</p>
+          </div>
+          <div class="card">
+            <span class="tag">Package</span>
+            <h3>Check it before you copy it</h3>
+            <p>Finds what a console would not accept: an unsigned <code>eboot.bin</code>, a wrong
+              <code>param.json</code> or icon, and functions a console answers differently.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="safe">
+      <div class="wrap split">
+        <div>
+          <span class="eyebrow">Is it safe?</span>
+          <h2>Look at an app before it goes on your PS5</h2>
+          <p style="color:var(--muted)">You do not have to be a developer for this one. The tester
+            reads an app's programs without starting them, and says in plain words whether they go
+            near the internal storage, the system's files or the kernel, which web addresses are in
+            them, and which firmwares they were made for.</p>
+          <p class="note"><strong>It is no proof.</strong> Somebody who means harm can hide it. And the
+            tester does not lock an app in: one that you <em>run</em> there runs on your PC with your
+            rights, so run only what you trust.</p>
+        </div>
+        <figure>
+          <img class="shot" src="screenshots/app-tester-safe.jpg" width="1360" height="958" loading="lazy"
+               alt="What the tester says about an example app that was made to look dangerous: it could damage a console">
+        </figure>
+      </div>
+    </section>
+
+    <section id="start">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="eyebrow">Getting started</span>
+          <h2>Running in four steps</h2>
+          <p>For Windows 10 or 11 (64-bit), with a processor that has AVX2 and a graphics card with a
+            current Vulkan driver.</p>
+        </div>
+        <ol class="steps">
+          <li><strong>Download</strong> the
+            <a href="https://github.com/XeN-Made/Orion-App-Tester/releases/latest">latest release</a>,
+            unpack it into a folder of its own and open <code>ps5test.exe</code>. The tester opens in
+            your browser. The program is not signed, so Windows may warn you first: <em>More
+            info</em>, then <em>Run anyway</em>.</li>
+          <li><strong>Download and install</strong> fetches
+            <a href="https://github.com/boykopovar/AnyPS5">AnyPS5</a>, the separate project that turns
+            PS5 apps into PC programs. You can skip this for <em>Is it safe?</em> and <em>Check the
+            package</em>.</li>
+          <li><strong>Add a folder</strong> or <strong>Add a ZIP</strong> takes the app.</li>
+          <li><strong>Quick test</strong> starts it and presses some buttons, or press <strong>Is it
+            safe?</strong> to only have it read.</li>
+        </ol>
+        <p class="note"><strong>Good to know:</strong> only ORION itself has been tested in it so far, so
+          other apps may bring surprises. There is a Linux version, but running apps on Linux has not
+          been tried yet. There is no macOS version. Before you release an app, always try it on a real
+          console too.</p>
+      </div>
+    </section>
+
+    <section id="questions">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="eyebrow">Help</span>
+          <h2>Questions and bugs</h2>
+          <p>Ask in <strong>tester-help</strong> or report a bug in <strong>tester-bugs</strong> on the
+            <a href="https://discord.gg/SS7N7ukzQv">ORION Discord</a>, or open an
+            <a href="https://github.com/XeN-Made/Orion-App-Tester/issues">issue on GitHub</a>.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>ORION App Tester · GPL-3.0-or-later</span>
+      <span>Not affiliated with Sony. AnyPS5 is a separate project.</span>
+      <span><a href="https://github.com/XeN-Made/Orion-App-Tester">Source on GitHub</a> ·
+        <a href="https://discord.gg/SS7N7ukzQv">Discord</a> ·
+        <a href="https://ko-fi.com/xenorion">Support ORION on Ko-fi</a></span>
+    </div>
+  </footer>
+</body>
+</html>
