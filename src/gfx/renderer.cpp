@@ -79,6 +79,9 @@ void Renderer::release()
 void Renderer::begin()
 {
     layers_.clear();
+    // Pictures are sent before a frame is composed: what follows is the
+    // next one's.
+    batch_.uploads().next_frame();
 }
 
 void Renderer::backdrop(const BackdropSpec &spec, float opacity)

@@ -7,6 +7,7 @@
 #include "gfx/draw_list.hpp"
 #include "gfx/font.hpp"
 #include "gfx/textures.hpp"
+#include "gfx/uploads.hpp"
 
 #include <GL/glcorearb.h>
 
@@ -37,6 +38,18 @@ class GlBatch final : public Textures
     std::uint32_t create_font_texture(const Font &font);
     // Uploads RGBA8 pixels as a single-level texture; returns its name.
     std::uint32_t create_texture(int width, int height, const std::uint8_t *rgba) override;
+    void send_rows(std::uint32_t texture, int width, int first, int rows,
+                   const std::uint8_t *rgba) override;
+    std::size_t room() const override
+    {
+        return uploads_.left();
+    }
+    // What goes up in a frame: the app sets the limit, Renderer::begin
+    // begins the next frame's.
+    UploadRoom &uploads()
+    {
+        return uploads_;
+    }
     // Frees a texture create_texture made. Lists recorded with it must not be
     // drawn afterwards.
     void delete_texture(std::uint32_t texture) override;
@@ -62,6 +75,7 @@ class GlBatch final : public Textures
     std::size_t draw_calls_ = 0;
     GLuint font_textures_[kFontSlots] = {};
     std::uint32_t font_count_ = 0;
+    UploadRoom uploads_;
 };
 
 } // namespace hui::gfx

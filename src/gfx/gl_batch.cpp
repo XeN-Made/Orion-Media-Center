@@ -22,8 +22,12 @@ layout(location = 2) in vec4 a_bottom;
 layout(location = 3) in vec4 a_border;
 layout(location = 4) in vec4 a_params;
 layout(location = 5) in vec4 a_extra;
-layout(location = 0) uniform vec4 u_viewport; // scale, offset x, offset y
+layout(location = 0) uniform vec4 u_viewport; // scale, offset x, offset y, 1 on a plane
 layout(location = 1) uniform vec2 u_surface;
+// The rows of the map from a plane to the screen (gfx::Plane; no plane: every
+// point is where it is), and beside the first how much of it one output pixel
+// covers at the most.
+layout(location = 9) uniform vec4 u_plane[3];
 out vec2 v_local;
 out vec2 v_virtual;
 out vec2 v_uv;
@@ -44,7 +48,7 @@ void main()
     vec2 size = a_rect.zw;
     // Grow shapes by their softness plus one output pixel for anti-aliasing;
     // glyph and image quads map texels exactly and are not grown.
-    float pad = (shape == 1 || shape == 3) ? 0.0 : a_params.z + 1.0 / u_viewport.x;
+    float pad = (shape == 1 || shape == 3) ? 0.0 : a_params.z + u_plane[0].w;
     vec2 local = mix(vec2(-pad), size + vec2(pad), corner);
     vec2 centred = local - 0.5 * size;
     vec2 virt = a_rect.xy + local;
@@ -113,9 +117,13 @@ void main()
     v_border = a_border;
     v_params = a_params;
     v_extra = a_extra;
-    vec2 surface = virt * u_viewport.x + u_viewport.yz;
-    vec2 ndc = surface / u_surface * 2.0 - 1.0;
-    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
+    // Left undivided: the GPU divides, and spreads what the corners carry as
+    // over the plane.
+    vec3 on = vec3(virt, 1.0);
+    vec3 seen = vec3(dot(u_plane[0].xyz, on), dot(u_plane[1].xyz, on), dot(u_plane[2].xyz, on));
+    vec2 surface = seen.xy * u_viewport.x + u_viewport.yz * seen.z;
+    vec2 ndc = surface / u_surface * 2.0 - seen.z;
+    gl_Position = vec4(ndc.x, -ndc.y, 0.0, seen.z);
 }
 )";
 
@@ -123,6 +131,7 @@ constexpr const char *kFragment = R"(
 layout(location = 0) uniform vec4 u_viewport;
 layout(location = 2) uniform sampler2D u_texture;
 layout(location = 3) uniform sampler2D u_fonts[6];
+layout(location = 12) uniform vec4 u_cut; // the clip on a plane: left, top, right, bottom
 in vec2 v_local;
 in vec2 v_virtual;
 in vec2 v_uv;
@@ -135,6 +144,34 @@ flat in vec4 v_border;
 flat in vec4 v_params;
 flat in vec4 v_extra;
 out vec4 frag_color;
+
+// How much of the distance d one output pixel covers. On a plane that depends
+// on where and which way: it is how d changes from one pixel to the next, and
+// never less or more than the plane itself changes there (on a ridge between
+// two sides d stands still).
+float pixel(float d)
+{
+    if (u_viewport.w < 0.5)
+        return 1.0 / u_viewport.x;
+    vec2 across = dFdx(v_virtual);
+    vec2 down = dFdy(v_virtual);
+    float area = abs(across.x * down.y - across.y * down.x);
+    float all = dot(across, across) + dot(down, down);
+    float most = sqrt(0.5 * (all + sqrt(max(all * all - 4.0 * area * area, 0.0))));
+    return clamp(length(vec2(dFdx(d), dFdy(d))), area / max(most, 1e-9), max(most, 1e-9));
+}
+
+// A picture on a plane is often drawn far smaller than it is, and has one
+// size only: the mean of four places in the pixel.
+vec4 picture(vec2 at)
+{
+    if (u_viewport.w < 0.5)
+        return texture(u_texture, at);
+    vec2 across = 0.25 * dFdx(at);
+    vec2 down = 0.25 * dFdy(at);
+    return 0.25 * (texture(u_texture, at - across - down) + texture(u_texture, at + across - down) +
+                   texture(u_texture, at - across + down) + texture(u_texture, at + across + down));
+}
 
 float round_box(vec2 p, vec2 b, float r)
 {
@@ -172,7 +209,6 @@ float star5(vec2 p, float r, float rf)
 
 void main()
 {
-    float px = 1.0 / u_viewport.x; // virtual units per output pixel
     int shape = int(v_params.w + 0.5);
     vec4 fill = mix(v_top, v_bottom, v_t);
     vec4 color;
@@ -180,6 +216,7 @@ void main()
     {
         float radius = min(v_params.x, min(v_half.x, v_half.y));
         float d = round_box(v_local, v_half, radius);
+        float px = pixel(d);
         color = fill;
         if (v_params.y > 0.0)
         {
@@ -208,7 +245,7 @@ void main()
         else
             sdf = texture(u_texture, v_uv).r;
         float distance = (sdf - 0.5) * 2.0 * v_params.x;
-        color = vec4(fill.rgb, fill.a * clamp(distance / px + 0.5, 0.0, 1.0));
+        color = vec4(fill.rgb, fill.a * clamp(distance / pixel(distance) + 0.5, 0.0, 1.0));
     }
     else if (shape == 2)
     {
@@ -218,11 +255,12 @@ void main()
     }
     else if (shape == 3)
     {
-        color = texture(u_texture, v_uv) * fill;
+        color = picture(v_uv) * fill;
         if (v_params.x > 0.0)
         {
             float radius = min(v_params.x, min(v_half.x, v_half.y));
-            color.a *= clamp(0.5 - round_box(v_local, v_half, radius) / px, 0.0, 1.0);
+            float d = round_box(v_local, v_half, radius);
+            color.a *= clamp(0.5 - d / pixel(d), 0.0, 1.0);
         }
     }
     else if (shape == 4)
@@ -231,7 +269,7 @@ void main()
         vec2 ba = v_extra.zw - v_extra.xy;
         float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
         float d = length(pa - ba * h) - 0.5 * v_params.y;
-        color = vec4(fill.rgb, fill.a * clamp(0.5 - d / px, 0.0, 1.0));
+        color = vec4(fill.rgb, fill.a * clamp(0.5 - d / pixel(d), 0.0, 1.0));
     }
     else if (shape == 9)
     {
@@ -262,6 +300,7 @@ void main()
         vec2 q = abs(v_local) - v_half;
         float box = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
         float d = max(box, (q.x + q.y + cut) * 0.70710678);
+        float px = pixel(d);
         color = fill;
         if (v_params.y > 0.0)
         {
@@ -289,12 +328,13 @@ void main()
             d = max(ring - rb, p.x * sc.y - p.y * sc.x);
         else
             d = ((sc.y * p.x > sc.x * p.y) ? length(p - sc * ra) : ring) - rb;
-        color = vec4(fill.rgb, fill.a * clamp(0.5 - d / px, 0.0, 1.0));
+        color = vec4(fill.rgb, fill.a * clamp(0.5 - d / pixel(d), 0.0, 1.0));
     }
     else if (shape == 6)
     {
         vec2 p = vec2(v_local.x, -v_local.y);
         float d = star5(p, min(v_half.x, v_half.y), 0.45);
+        float px = pixel(d);
         if (v_params.y > 0.0)
             d = abs(d + 0.5 * v_params.y) - 0.5 * v_params.y;
         color = vec4(fill.rgb, fill.a * clamp(0.5 - d / px, 0.0, 1.0));
@@ -303,9 +343,18 @@ void main()
     {
         float d = triangle(v_local, vec2(0.0, -v_half.y), vec2(-v_half.x, v_half.y),
                            vec2(v_half.x, v_half.y));
+        float px = pixel(d);
         if (v_params.y > 0.0)
             d = abs(d + 0.5 * v_params.y) - 0.5 * v_params.y;
         color = vec4(fill.rgb, fill.a * clamp(0.5 - d / px, 0.0, 1.0));
+    }
+    if (u_viewport.w > 0.5)
+    {
+        // The clip pushed on the plane, its sides faded over a pixel.
+        vec2 step = vec2(length(vec2(dFdx(v_virtual.x), dFdy(v_virtual.x))),
+                         length(vec2(dFdx(v_virtual.y), dFdy(v_virtual.y))));
+        vec2 inside = min(v_virtual - u_cut.xy, u_cut.zw - v_virtual) / max(step, vec2(1e-9));
+        color.a *= clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
     }
     if (color.a <= 0.0)
         discard;
@@ -336,6 +385,27 @@ void main()
     frag_color = v_color;
 }
 )";
+
+// The clip of a plane nothing is clipped on.
+constexpr float kFar = 1e6f;
+
+// Where the shapes drawn from now on lie: on a plane, or where they say.
+void set_plane(const Viewport &viewport, const Plane *plane, const Run &run)
+{
+    const Plane flat;
+    const auto &m = plane != nullptr ? plane->map : flat.map;
+    const float pixel = (plane != nullptr ? plane->spread : 1.0f) / viewport.scale;
+    const float rows[12] = {m[0][0], m[0][1], m[0][2], pixel,   m[1][0], m[1][1],
+                            m[1][2], 0.0f,    m[2][0], m[2][1], m[2][2], 0.0f};
+    glUniform4f(0, viewport.scale, viewport.offset_x, viewport.offset_y,
+                plane != nullptr ? 1.0f : 0.0f);
+    glUniform4fv(9, 3, rows);
+    if (run.cut)
+        glUniform4f(12, run.inside.x, run.inside.y, run.inside.x + run.inside.w,
+                    run.inside.y + run.inside.h);
+    else
+        glUniform4f(12, -kFar, -kFar, kFar, kFar);
+}
 
 } // namespace
 
@@ -435,7 +505,18 @@ std::uint32_t GlBatch::create_texture(int width, int height, const std::uint8_t 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (rgba != nullptr)
+        uploads_.sent(static_cast<std::size_t>(width) * 4 * static_cast<std::size_t>(height));
     return texture;
+}
+
+void GlBatch::send_rows(std::uint32_t texture, int width, int first, int rows,
+                        const std::uint8_t *rgba)
+{
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, width, rows, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    uploads_.sent(static_cast<std::size_t>(width) * 4 * static_cast<std::size_t>(rows));
 }
 
 void GlBatch::delete_texture(std::uint32_t texture)
@@ -487,6 +568,7 @@ void GlBatch::draw(const DrawList &list, const Viewport &viewport, int surface_w
         glUniform2f(1, static_cast<float>(surface_width), static_cast<float>(surface_height));
     }
     glUseProgram(program_);
+    set_plane(viewport, nullptr, Run{});
     glUniform1i(2, 0);
     // Font atlases on units 1..4 for the whole frame; unit 0 changes per run.
     const GLint font_units[kFontSlots] = {1, 2, 3, 4, 5, 6};
@@ -501,16 +583,23 @@ void GlBatch::draw(const DrawList &list, const Viewport &viewport, int surface_w
     GLuint bound_texture = 0;
     bool scissor = false;
     bool mesh_bound = false;
+    std::uint32_t plane = 0;
     glBindVertexArray(vao_);
     for (const Run &run : list.runs())
     {
-        if (run.count == 0)
+        if (run.count == 0 || (run.plane != 0 && !list.planes()[run.plane - 1].seen))
             continue;
         if (run.mesh != mesh_bound)
         {
             mesh_bound = run.mesh;
             glUseProgram(mesh_bound ? mesh_program_ : program_);
             glBindVertexArray(mesh_bound ? mesh_vao_ : vao_);
+        }
+        // A mesh is on the screen already (DrawList::polygon).
+        if (!run.mesh && (run.plane != 0 || plane != 0))
+        {
+            plane = run.plane;
+            set_plane(viewport, plane != 0 ? &list.planes()[plane - 1] : nullptr, run);
         }
         if (run.texture != 0 && run.texture != bound_texture)
         {
