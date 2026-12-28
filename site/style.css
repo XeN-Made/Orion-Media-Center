@@ -392,6 +392,9 @@ section {
   gap: 18px;
   grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
 }
+.grid + .views {
+  margin-top: 32px;
+}
 
 /* ---- tables ---- */
 

@@ -145,7 +145,7 @@ Other outputs of the same program:
 | `HUI_REEL=out/clips tools/host-snapshots.sh out/scratch aurora 640 360` | An animated WebP of the whole tour |
 | `tools/render-media.sh all` | Everything under `docs/media` (pictures and clips) |
 | `HUI_MANIFEST=build/manifest.json tools/host-snapshots.sh build/snapshots aurora` then `python3 tools/gen-docs.py build/manifest.json` | The galleries, the component catalogue, the component index and the counts |
-| `HUI_SHOWCASE=build/showcase tools/host-snapshots.sh out`, then `HUI_LIBRARY=build/showcase` (with `HUI_FAVOURITE_ALL=1` to star everything) | A console library of the catalogue's 24 invented games: PS5, PS4, homebrew, and DS, GBA and SNES games in a RetroArch folder (hide its tile, `PPSA92100`), for pictures with no real product in them (`docs/screenshots/`) |
+| `HUI_SHOWCASE=build/showcase tools/host-snapshots.sh out`, then `HUI_LIBRARY=build/showcase` (with `HUI_FAVOURITE_ALL=1` to star everything) | A console library of the catalogue's 24 invented games: PS5, PS4, homebrew, and DS, GBA and SNES games in a RetroArch folder (hide its tile, `PPSA92100`), for pictures with no real product in them |
 | `HUI_CLOCK=9:41 tools/host-snapshots.sh out library` | The library with that time on the full screen view's clock (without it 8:07 PM; `none`: a console that does not say) |
 | `HUI_UPLOADS=2097152 tools/host-snapshots.sh out library` | Large pictures go up in parts, 2 MB a frame, as on a console (without it whole and at once) |
 | `HUI_LAUNCH_SCENE=out/launch tools/host-snapshots.sh out` | Frames of the launch scene (`src/orion/launch_scene.hpp`): a disc into a console (plain, with a picture of its own, and from a jewel case), a cartridge into a console, through a front flap and into a handheld; and sheets of every system: what its games are on (`media.png`), its case open (`open-1.png` to `open-3.png`) and the machine it goes into (`machines-1.png` to `machines-5.png`). With `HUI_LAUNCH_SYSTEM=<libretro name>` only the launch of a game of that system, twelve frames a second; with `HUI_LAUNCH_SYSTEM=all` sixteen moments of every machine, a sheet each |
@@ -218,7 +218,9 @@ navigation with a controller in hand.
   the sides). Text is positioned by its baseline.
 - Every action has a cue; list ends refuse softly and stay silent on a held
   direction; `settings.reduced_motion` is honoured.
-- Content is invented. No real product names, brands, logos or artwork.
+- Content is invented. No real product names, brands, logos or artwork. The one
+  exception is the owner's: the README's and the site's pictures and clips
+  (`docs/screenshots`, `docs/clips`) show ORION with real games.
 
 **Assets**
 

@@ -8,7 +8,7 @@ everything can be changed in Settings.
 Title ID: `PPSA99062` (`PPSA99061` before 01.103.000). Questions, ideas and
 bug reports: the [ORION Discord](https://discord.gg/SS7N7ukzQv).
 
-![ORION's library in Grid view](docs/screenshots/grid.jpg)
+![ORION's library in the full screen view](docs/screenshots/full-screen.jpg)
 
 ## Features
 
@@ -32,10 +32,11 @@ bug reports: the [ORION Discord](https://discord.gg/SS7N7ukzQv).
 - Box art downloaded as the covers scroll into view, or taken from what
   the emulators already downloaded.
 
-![PS5 games, homebrew, and DS and GBA games side by side in Favourites](docs/screenshots/mixed.jpg)
+![Games of sixteen systems side by side in Favourites](docs/screenshots/mixed.jpg)
 
-*One tab, every kind of title: PS5 games, homebrew, and DS and GBA games, each
-started with Cross, the emulated ones straight in their emulator.*
+*One tab, every kind of title: PS5 and PS4 games beside PS1, PS2, PS3, Switch,
+Wii U, Wii, GameCube, N64, SNES, Game Boy Advance, DS, Genesis, Dreamcast and
+Xbox 360 games, each started with Cross, the emulated ones in their emulator.*
 
 **Three ways to look at it**
 
@@ -54,6 +55,29 @@ the grid and the list fill it. An emulator's games stand in one row, like on the
 console's own home screen, with the picture of the one in focus over the whole
 screen; a game that has none stands there in its case, and the right stick turns
 it. Settings can give every tab that row, or none.
+
+![The cases of one tab after the other, then an emulator's games in their row](docs/clips/full-screen.webp)
+
+**Cases like the real ones**
+
+![Cases of different systems sliding by](docs/clips/cases-row.webp)
+
+| Turn them round | Open them |
+| --- | --- |
+| ![A case turning](docs/clips/case-turning.webp) | ![Cases opening](docs/clips/case-opening.webp) |
+| With the right stick, past the spine to the back | Options, **Open case**: the game's own disc or cartridge is inside |
+
+Over 40 systems have their own case, box, disc and cartridge, at their real
+sizes. The covers, the spines and backs, and the pictures of the discs and
+cartridges are fetched for you, where there are any.
+
+**Start a game, and in it goes**
+
+![A disc, a cartridge and a handheld's game going into their consoles](docs/clips/game-start.webp)
+
+Its disc or cartridge goes into the console it was made for, the way the real
+one takes it: onto a tray, under a lid, into a slot. ORION has a picture of some
+70 consoles, handhelds and computers.
 
 **Yours to arrange**
 - Tabs: All, Games, Homebrew, Media, Favourites, one Emulators tab with a
@@ -92,12 +116,14 @@ it. Settings can give every tab that row, or none.
   it on), returns to ORION when a game closes, and updates itself when a newer
   ORION is out.
 
+![Six themes, each on its own tab](docs/clips/themes-live.webp)
+
 | Settings | First-run setup |
 | --- | --- |
 | ![Settings](docs/screenshots/settings.jpg) | ![Setup](docs/screenshots/setup.jpg) |
 
-The pictures show invented titles: ORION's renderer drew them on a PC
-(`HUI_SHOWCASE`, see [AGENTS.md](AGENTS.md)).
+The pictures and clips show ORION running on a PC. Game names, covers and logos
+belong to their owners.
 
 ## What you need
 

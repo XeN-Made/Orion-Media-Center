@@ -210,16 +210,19 @@ of their makers; ORION is not affiliated with or endorsed by any of them.
 ## Presentation assets
 
 `sce_sys/icon0.png`, `sce_sys/pic0.dds` (shown while the title is selected) and
-`sce_sys/pic1.dds` (shown while it starts) are the project's own artwork,
-supplied by its owner; `background-source.png` and
-`launch-background-source.png` are the pictures the two backgrounds were made
-from. `sce_sys/snd0.at9`, the music the console plays while the title is
+`sce_sys/pic1.dds` (shown while it starts) are the project's own artwork, drawn
+by ORION's own renderer (`HUI_HOME_ART=<dir> tools/host-snapshots.sh`, see
+AGENTS.md); `background-source.png` and `launch-background-source.png` are the
+pictures the two backgrounds were made from. `sce_sys/snd0.at9`, the music the console plays while the title is
 selected, is the owner's own track, encoded with
 [ps5-at9-converter](https://github.com/blackbearreloaded/ps5-at9-converter)
-(57.6 s, 192 kb/s, -28 LUFS, whole-track loop).
-They are drawn by ORION's own renderer
-(`HUI_HOME_ART=<dir> tools/host-snapshots.sh`, see AGENTS.md). The
+(57.6 s, 192 kb/s, -28 LUFS, whole-track loop). The
 cover art inside the app is rendered at start-up from invented titles; no real
 product's name, artwork or trademark is used.
+
+The pictures and clips of the README and the project site (`docs/screenshots`,
+`docs/clips`) show ORION with games as a player has them. The games' names,
+covers, discs, cartridges and logos in them belong to their owners; they are no
+part of ORION, which ships none of them.
 
 No proprietary runtime module, encryption key, or game file is included.
