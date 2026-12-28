@@ -71,6 +71,20 @@ TEST(ThemeBrowser, ReadsTheIndexAndLeavesOutWhatIsNotATheme)
     EXPECT_TRUE(orion::parse_theme_index("").empty());
 }
 
+// The list's tool counts letters, 120 to a text: so does ORION, or one of
+// them ended in half a letter.
+TEST(ThemeBrowser, ALongTextEndsAtALetter)
+{
+    std::string said;
+    for (int i = 0; i < 120; ++i)
+        said += "\u00e9";
+    const auto themes = orion::parse_theme_index("a.theme\tA\tsomeone\t" + said +
+                                                 "\nb.theme\tB\tsomeone\tx" + said + "\n");
+    ASSERT_EQ(themes.size(), 2u);
+    EXPECT_EQ(themes[0].description, said);
+    EXPECT_EQ(themes[1].description, "x" + said.substr(0, said.size() - 2));
+}
+
 TEST(ThemeBrowser, ListsThenFetchesOnlyWhatTheListNames)
 {
     std::vector<std::string> asked;
@@ -222,8 +236,82 @@ TEST_F(ThemeInstall, RefusesWhatIsNotAThemeOrTakesAnothersPlace)
     mine.name = "Mine";
     ASSERT_TRUE(themes_.save_user_theme(mine, &error)) << error;
     EXPECT_FALSE(themes_.install_user_theme("deep-tide.theme", kTheme, &id, &error));
+    EXPECT_EQ(error, "a theme of yours is already called “deep-tide”");
     EXPECT_EQ(themes_.find("deep-tide")->name, "Mine");
     EXPECT_FALSE(fs::exists(root_ / "themes" / "deep-tide.theme"));
+}
+
+// A look is saved as a theme under a name of the player's: no theme that is
+// there is lost to it, but for the one of that very name.
+TEST_F(ThemeInstall, ANewThemeTakesNoOthersPlace)
+{
+    const std::string folder = (root_ / "themes").string();
+    const auto save = [&](std::string_view typed)
+    {
+        const orion::ThemeLibrary::Naming naming = themes_.naming_for(typed, "My theme");
+        orion::ThemeFile file = *themes_.find("orion");
+        file.id = naming.id;
+        file.name = naming.name;
+        std::string error;
+        EXPECT_TRUE(themes_.save_user_theme(std::move(file), &error)) << typed << ": " << error;
+        return naming.id + " | " + naming.name;
+    };
+    EXPECT_EQ(save("Sea Blue"), "sea-blue | Sea Blue");
+    EXPECT_EQ(save("Sea blue!"), "sea-blue-2 | Sea blue!");
+    EXPECT_EQ(save("sea blue"), "sea-blue-3 | sea blue");
+    // A name typed again saves over its own.
+    EXPECT_EQ(save("Sea blue!"), "sea-blue-2 | Sea blue!");
+    EXPECT_EQ(save("Sea Blue"), "sea-blue | Sea Blue");
+    // Unnamed ones never do: each is told from the last by its number.
+    EXPECT_EQ(save(""), "my-theme | My theme");
+    EXPECT_EQ(save(""), "my-theme-2 | My theme 2");
+    EXPECT_EQ(save(""), "my-theme-3 | My theme 3");
+    // Letters no file is named with: the names stay apart all the same.
+    EXPECT_EQ(save("Ő"), "my-theme-4 | Ő");
+    EXPECT_EQ(save("É"), "my-theme-5 | É");
+    EXPECT_EQ(save("Ő"), "my-theme-4 | Ő");
+    // A theme of ORION's, and one that was fetched, stay what they are.
+    EXPECT_EQ(save("ORION"), "orion-2 | ORION");
+    std::string id;
+    std::string error;
+    ASSERT_TRUE(themes_.install_user_theme("deep-tide.theme", kTheme, &id, &error)) << error;
+    const std::string fetched = themes_.find(id)->name;
+    EXPECT_EQ(save(fetched), "deep-tide-2 | " + fetched);
+    EXPECT_EQ(themes_.find("deep-tide")->path, folder + "/deep-tide.theme");
+    // They are all there when ORION opens again, and none is skipped.
+    orion::ThemeLibrary again;
+    again.load("", folder);
+    EXPECT_TRUE(again.problems().empty());
+    EXPECT_EQ(again.size(), themes_.size());
+    for (const char *one :
+         {"sea-blue", "sea-blue-2", "sea-blue-3", "my-theme", "my-theme-2", "my-theme-3",
+          "my-theme-4", "my-theme-5", "orion-2", "deep-tide", "deep-tide-2"})
+        EXPECT_TRUE(again.kept(one)) << one;
+}
+
+// Past the number of themes ORION reads, another would be gone the next time.
+TEST_F(ThemeInstall, NoMoreAreSavedThanAreRead)
+{
+    std::string error;
+    orion::ThemeFile file = *themes_.find("orion");
+    int saved = 0;
+    for (int i = 0; i < 200; ++i)
+    {
+        file.id = "mine-" + std::to_string(i);
+        file.name = "Mine " + std::to_string(i);
+        if (!themes_.save_user_theme(file, &error))
+            break;
+        ++saved;
+    }
+    EXPECT_EQ(error, "ORION keeps at most 128 themes");
+    EXPECT_EQ(themes_.size(), 128u);
+    // One of them can still be saved over.
+    file.id = "mine-3";
+    EXPECT_TRUE(themes_.save_user_theme(file, &error)) << error;
+    orion::ThemeLibrary again;
+    again.load("", (root_ / "themes").string());
+    EXPECT_TRUE(again.problems().empty());
+    EXPECT_TRUE(again.kept("mine-" + std::to_string(saved - 1)));
 }
 
 // Every theme in the repository's themes/ folder is one ORION can wear, is

@@ -144,6 +144,17 @@ class ThemeLibrary
         return problems_;
     }
 
+    // What a look saved as a theme is called, and the id its file is named
+    // for. Two names may come to one id ("Sea blue", "Sea Blue!"), and a
+    // theme left unnamed is called as the last one was: the theme that is
+    // there stays, and the new one gets a number. Only a name typed again,
+    // letter for letter, saves over what was saved under it.
+    struct Naming
+    {
+        std::string id;
+        std::string name;
+    };
+    Naming naming_for(std::string_view typed, std::string_view unnamed) const;
     // Writes the theme to user_dir/<id>.json and adds it (or replaces the
     // player's theme of that id). False, with *error, when it cannot.
     bool save_user_theme(ThemeFile file, std::string *error);

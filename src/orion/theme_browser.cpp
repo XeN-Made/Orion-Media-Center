@@ -19,7 +19,7 @@ namespace
 constexpr std::size_t kMaxIndex = 256u << 10;
 constexpr std::size_t kMaxTheme = 64u << 10;
 constexpr std::size_t kMaxThemes = 200;
-constexpr std::size_t kMaxField = 120;
+constexpr std::size_t kMaxField = 120; // letters, as tools/gen-theme-index.py counts them
 
 std::string field(std::string_view text)
 {
@@ -27,7 +27,15 @@ std::string field(std::string_view text)
         text.remove_prefix(1);
     while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r'))
         text.remove_suffix(1);
-    return std::string(text.substr(0, kMaxField));
+    std::size_t letters = 0;
+    std::size_t end = 0;
+    for (; end < text.size(); ++end)
+    {
+        const bool goes_on = (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80;
+        if (!goes_on && ++letters > kMaxField)
+            break;
+    }
+    return std::string(text.substr(0, end));
 }
 
 } // namespace

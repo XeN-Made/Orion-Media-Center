@@ -6,6 +6,7 @@
 
 #include "core/i18n.hpp"
 #include "library/emulators.hpp"
+#include "ui/components/progress.hpp"
 #include "ui/glyphs.hpp"
 #include "ui/widgets.hpp"
 
@@ -127,6 +128,7 @@ SetupPanel::SetupPanel()
     steps_.style.kind = ui::WizardKind::horizontal;
     steps_.style.marker_size = 38.0f;
     steps_.style.label_size = 19.0f;
+    steps_.style.label_lines = 2; // "Automatikus indítás" in a wide face
     steps_.style.number_size = 17.0f;
     steps_.style.on_page = false;
     std::vector<ui::WizardStep> steps;
@@ -140,6 +142,7 @@ SetupPanel::SetupPanel()
     form_.style.label_size = 25.0f;
     form_.style.value_size = 24.0f;
     form_.style.description_size = 20.0f;
+    form_.style.description_lines = 5; // whole in every language and face
     form_.style.control_width = 420.0f;
 }
 
@@ -158,6 +161,10 @@ void SetupPanel::set_theme(const ui::Theme &theme, bool reduced_motion)
 void SetupPanel::open(const Look &look, const LibraryPrefs &prefs, ui::Feedback &feedback)
 {
     sheet_.open(feedback);
+    left_looks_.forget();
+    labels_off_.clear();
+    own_art_dir_ =
+        art_place(prefs.art_dir, drives_root_) == kArtPlaceCount ? prefs.art_dir : std::string();
     go(Step::welcome, look, prefs);
     steps_.set_step(0, true);
 }
@@ -169,10 +176,10 @@ void SetupPanel::close(ui::Feedback &feedback)
 
 void SetupPanel::refresh(const Look &look, const LibraryPrefs &prefs)
 {
-    const int focus = form_.focus();
+    const ui::Form::Place place = form_.place();
     build(look, prefs);
     layout();
-    form_.set_focus(std::clamp(focus, 0, std::max(form_.row_count() - 1, 0)));
+    form_.restore(place);
 }
 
 void SetupPanel::go(Step step, const Look &look, const LibraryPrefs &prefs)
@@ -217,7 +224,7 @@ void SetupPanel::layout()
     constexpr float kHints = 70.0f;
     const float width = std::min(area.w, 1180.0f);
     const float left = area.x + (area.w - width) * 0.5f;
-    // Ten steps: the bar is wider than the rows, so each name has room.
+    // Nine steps: the bar is wider than the rows, so each name has room.
     const float bar = std::min(area.w, 1640.0f);
     steps_.set_bounds({area.x + (area.w - bar) * 0.5f, area.y + 4.0f, bar, 96.0f});
     form_.set_bounds({left, area.y + 128.0f, width, area.h - 128.0f - kHints});
@@ -351,10 +358,8 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
                 trf("{0}: install it, then scan", {tr(known.plays)});
         }
         form_.add_action(kScan, tr("Scan for emulators")).description =
-            scan_status_.empty()
-                ? trf("Finds {0}, and their games",
-                      {"RetroArch, Porpoise, PS5SX2, PSwanStation, ProsperoEden, PS5-ECAM"})
-                : scan_status_;
+            scan_status_.empty() ? tr("Finds the emulators on this console, and their games")
+                                 : scan_status_;
         form_.add_toggle(kGroup, tr("Group emulator tabs"), prefs.group_systems).description =
             tr("One Emulators tab with a row of systems under it (L2 and R2), or a tab each");
         next(tr("Continue"), tr("Game folders of your own: Settings, Emulators"));
@@ -371,7 +376,8 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
         {
             const std::string text = tr(kPresets[i]);
             const Label *own = label_named(prefs, text);
-            ui::FormRow &row = form_.add_toggle(kPresetRow + i, text, own != nullptr);
+            ui::FormRow &row =
+                form_.add_toggle(kPresetRow + i, text, own != nullptr && !label_off(own->id));
             row.description = tr("On: give it to games in Your games with Square");
             pills_.push_back({kPresetRow + i, text,
                               own != nullptr ? own->fill
@@ -384,8 +390,8 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
             const Label &label = prefs.labels[i];
             if (!label.custom || is_preset(label.text))
                 continue;
-            ui::FormRow &row =
-                form_.add_toggle(kOwnLabelRow + static_cast<int>(i), label.text, true);
+            ui::FormRow &row = form_.add_toggle(kOwnLabelRow + static_cast<int>(i), label.text,
+                                                !label_off(label.id));
             row.description = tr("Yours; off takes it off every game");
             pills_.push_back({row.id, label.text, label.fill, label.ink});
         }
@@ -405,8 +411,9 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
             const library::System *system = system_of(tab.key);
             const bool shown =
                 system != nullptr ? prefs.system_enabled(system->name) : !prefs.tab_hidden(tab.key);
-            form_.add_toggle(kTabRow + static_cast<int>(i), tab.name, shown).description =
-                description;
+            ui::FormRow &row = form_.add_toggle(kTabRow + static_cast<int>(i), tab.name, shown);
+            row.key = "tab:" + tab.key;
+            row.description = description;
         };
         // The Hidden tab is for titles put out of the way: Settings shows it.
         bool emulated = false;
@@ -479,9 +486,10 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
                 }
             }
             const int id = kGameRow + static_cast<int>(i);
-            form_.add_choice(id, game.name, places, at).description =
-                labels ? tr("Left and right: its tab · Square: its label")
-                       : tr("Left and right: its tab");
+            ui::FormRow &row = form_.add_choice(id, game.name, places, at);
+            row.key = "game:" + game.id;
+            row.description = labels ? tr("Left and right: its tab · Square: its label")
+                                     : tr("Left and right: its tab");
             if (const Label *worn = prefs.label(prefs.title_label(game.id)))
                 pills_.push_back({id, worn->text, worn->fill, worn->ink});
         }
@@ -504,13 +512,15 @@ void SetupPanel::build(const Look &look, const LibraryPrefs &prefs)
         form_.add_header(tr("Box art"));
         form_.add_toggle(kArtAuto, tr("Find box art by itself"), prefs.auto_art).description =
             tr("Games without a cover get one from the internet while ORION runs");
-        const int place = art_place(prefs.art_dir);
         std::vector<std::string> places =
             i18n::tr_range(kArtPlaceNames, kArtPlaceNames + kArtPlaceCount);
-        if (place >= kArtPlaceCount)
+        if (!own_art_dir_.empty())
             places.push_back(tr("Your own folder"));
-        form_.add_choice(kArtFolder, tr("Box art folder"), std::move(places), place).description =
-            trf("Where covers go: {0}", {art_folder(prefs, state_dir_)});
+        form_
+            .add_choice(kArtFolder, tr("Box art folder"), std::move(places),
+                        art_place(prefs.art_dir, drives_root_))
+            .description =
+            trf("Where covers go: {0}", {chosen_art_folder(prefs, state_dir_, drives_root_)});
         next(tr("Continue"), tr("Find box art now and more: Settings, Box art"));
         break;
     }
@@ -553,7 +563,10 @@ SetupPanel::Change SetupPanel::handle(const InputFrame &input, ui::Feedback &fee
         return Change::none;
     if (input.is_pressed(Action::page_next))
         return step_by(1, feedback, look, prefs);
-    const bool left_out = input.nav == Direction::left && !form_.uses_horizontal();
+    // Left goes back a step where a row has no use for it: one step for each
+    // press, however long it is held.
+    const bool left_out =
+        input.nav == Direction::left && !input.nav_repeat && !form_.uses_horizontal();
     if (input.is_pressed(Action::back) || input.is_pressed(Action::page_prev) || left_out)
         return step_by(-1, feedback, look, prefs);
     if (input.is_pressed(Action::west) && step_ == Step::games)
@@ -580,7 +593,10 @@ SetupPanel::Change SetupPanel::handle(const InputFrame &input, ui::Feedback &fee
         if (id == kBackground)
             return Change::choose_background;
         if (id == kClearBackground)
+        {
+            form_.focus_row(kBackground); // this row goes with the picture
             return Change::clear_background;
+        }
         return Change::none;
     }
     if (event != ui::Event::changed)
@@ -610,28 +626,27 @@ SetupPanel::Change SetupPanel::handle(const InputFrame &input, ui::Feedback &fee
     {
         const int index = id - kPresetRow;
         const std::string text = tr(kPresets[index]);
-        if (form_.toggle_value(id))
+        if (const Label *own = label_named(*prefs, text))
+        {
+            switch_label(own->id, form_.toggle_value(id));
+        }
+        else if (form_.toggle_value(id))
         {
             const std::span<const Swatch> colours = label_colours();
             const std::size_t light = std::min<std::size_t>(10, colours.size());
-            if (label_named(*prefs, text) == nullptr)
-                prefs->add_label(text,
-                                 light > 0 ? colours[static_cast<std::size_t>(index) % light].first
-                                           : 0xffffffu,
-                                 kLabelInk);
+            prefs->add_label(text,
+                             light > 0 ? colours[static_cast<std::size_t>(index) % light].first
+                                       : 0xffffffu,
+                             kLabelInk);
         }
-        else if (const Label *own = label_named(*prefs, text))
-            prefs->remove_label(own->id);
         refresh(*look, *prefs);
         return Change::prefs;
     }
     if (id >= kOwnLabelRow && id - kOwnLabelRow < static_cast<int>(prefs->labels.size()))
     {
-        // Off is the end of it: a label of the player's own is not kept off.
-        if (!form_.toggle_value(id))
-            prefs->remove_label(prefs->labels[static_cast<std::size_t>(id - kOwnLabelRow)].id);
-        refresh(*look, *prefs);
-        return Change::prefs;
+        switch_label(prefs->labels[static_cast<std::size_t>(id - kOwnLabelRow)].id,
+                     form_.toggle_value(id));
+        return Change::none;
     }
     switch (id)
     {
@@ -640,7 +655,7 @@ SetupPanel::Change SetupPanel::handle(const InputFrame &input, ui::Feedback &fee
         {
             const int index =
                 std::clamp(form_.choice_index(kBase), 0, static_cast<int>(themes_->size()) - 1);
-            *look = look_of(themes_->at(static_cast<std::size_t>(index)));
+            *look = left_looks_.turn_to(*look, themes_->at(static_cast<std::size_t>(index)));
             return Change::look;
         }
         return Change::none;
@@ -671,9 +686,7 @@ SetupPanel::Change SetupPanel::handle(const InputFrame &input, ui::Feedback &fee
     case kArtFolder:
     {
         const int place = form_.choice_index(id);
-        if (place < 0 || place >= kArtPlaceCount)
-            return Change::none;
-        prefs->art_dir = kArtPlacePaths[place];
+        prefs->art_dir = place < kArtPlaceCount ? art_place_dir(place, drives_root_) : own_art_dir_;
         refresh(*look, *prefs); // the row says where, now
         return Change::art_folder;
     }
@@ -711,8 +724,24 @@ SetupPanel::Change SetupPanel::step_by(int direction, ui::Feedback &feedback, Lo
         return Change::finished;
     }
     feedback.play(direction > 0 ? audio::Cue::select : audio::Cue::back);
+    // The labels switched off go now, before a step lists the ones there are.
+    const bool fewer = !labels_off_.empty();
+    for (const std::string &id : std::exchange(labels_off_, {}))
+        prefs->remove_label(id);
     go(static_cast<Step>(to), *look, *prefs);
-    return Change::none;
+    return fewer ? Change::prefs : Change::none;
+}
+
+bool SetupPanel::label_off(const std::string &id) const
+{
+    return std::find(labels_off_.begin(), labels_off_.end(), id) != labels_off_.end();
+}
+
+void SetupPanel::switch_label(const std::string &id, bool on)
+{
+    std::erase(labels_off_, id);
+    if (!on)
+        labels_off_.push_back(id);
 }
 
 // Square on a game in Your games: the next of the player's labels, then
@@ -756,10 +785,7 @@ void SetupPanel::draw_content(ui::Canvas &canvas, float opacity) const
     form_.draw(canvas);
     draw_pills(canvas);
     const ui::Theme &theme = form_.style.theme;
-    ui::GlyphStyle glyphs = ui::GlyphStyle::dark();
-    glyphs.body = theme.text.with_alpha(0.14f);
-    glyphs.edge = theme.text.with_alpha(0.0f);
-    glyphs.ink = theme.text;
+    ui::GlyphStyle glyphs = ui::GlyphStyle::frosted(theme.text, ui::solid_surface(theme));
     glyphs.label = theme.text_muted;
     // Hints hold pointers: their words live until the hints are drawn.
     const std::string label = tr("Label");
@@ -806,8 +832,7 @@ void SetupPanel::draw_pills(ui::Canvas &canvas) const
         const float x = rect.x + form_.style.padding +
                         (i == form_.focus() ? form_.style.focus_shift : 0.0f) +
                         paint.label_width(row.label, form_.style.label_size) + 22.0f;
-        const float width = font.font->measure(pill->text, kSize) +
-                            kTracking * static_cast<float>(pill->text.size()) + 24.0f;
+        const float width = font.font->measure(pill->text, kSize, kTracking) + kTracking + 24.0f;
         // On the name's line: a focused row unfolds its description below it.
         const float top = rect.y + form_.style.row_height * 0.5f - 15.0f;
         canvas.list.rounded_rect({x, top, width, 30.0f}, 15.0f, gfx::Color::rgb(pill->fill));

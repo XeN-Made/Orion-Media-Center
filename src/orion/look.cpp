@@ -211,10 +211,8 @@ Look load_look(const std::string &state_dir, const ThemeLibrary &themes)
     return look;
 }
 
-bool save_look(const std::string &state_dir, const Look &look)
+std::string look_text(const Look &look)
 {
-    if (state_dir.empty() || !save::ensure_directory(state_dir))
-        return false;
     char numbers[160];
     std::snprintf(numbers, sizeof(numbers),
                   "  \"clouds\": %d,\n  \"motion\": %s,\n  \"glass_opacity\": %d,\n"
@@ -248,7 +246,35 @@ bool save_look(const std::string &state_dir, const Look &look)
     text += std::string("  \"badges\": ") + (look.chrome.badges ? "true" : "false") + ",\n";
     text += std::string("  \"cover_rim\": ") + (look.chrome.cover_rim ? "true" : "false") + "\n";
     text += "}\n";
-    return save::write_atomic(file_of(state_dir), text).empty();
+    return text;
+}
+
+bool save_look(const std::string &state_dir, const Look &look)
+{
+    return !state_dir.empty() && save::ensure_directory(state_dir) &&
+           save::write_atomic(file_of(state_dir), look_text(look)).empty();
+}
+
+bool same_look(const Look &a, const Look &b)
+{
+    return look_text(a) == look_text(b);
+}
+
+Look LeftLooks::turn_to(const Look &now, const ThemeFile &theme)
+{
+    leave(now);
+    for (const Look &look : looks_)
+    {
+        if (look.base == theme.id)
+            return look;
+    }
+    return look_of(theme);
+}
+
+void LeftLooks::leave(const Look &now)
+{
+    std::erase_if(looks_, [&](const Look &look) { return look.base == now.base; });
+    looks_.push_back(now);
 }
 
 std::span<const Background> backgrounds()

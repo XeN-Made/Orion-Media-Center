@@ -24,6 +24,7 @@ using gfx::Color;
 
 constexpr std::size_t kMaxThemeFile = 256u << 10;
 constexpr std::size_t kMaxThemes = 128;
+constexpr const char *kTooMany = "ORION keeps at most 128 themes";
 
 constexpr const char *kStyles[] = {"flat",  "soft",    "hard", "neumorphic", "bevel", "gloss",
                                    "glass", "outline", "glow", "pixel",      "sketch"};
@@ -228,7 +229,7 @@ bool parse_theme(std::string_view text, const ThemeResolver &resolve, ThemeFile 
         return fail("format is \"" + format + "\", not \"orion-theme\"");
     if (root["version"].number_or(1.0) > 1.0)
         return fail("made for a newer ORION (version " +
-                    std::to_string(static_cast<int>(root["version"].number_or(0.0))) + ")");
+                    std::to_string(root["version"].count_or(0)) + ")");
     const std::string id = root["id"].string_or("");
     if (!valid_id(id))
         return fail("\"id\" must be 1-40 lowercase letters, digits, '-' or '_'");
@@ -668,7 +669,7 @@ void ThemeLibrary::read_dir(const std::string &dir, bool user)
         const std::string path = dir + "/" + name;
         if (themes_.size() >= kMaxThemes)
         {
-            problems_.push_back(path + ": skipped, ORION keeps at most 128 themes");
+            problems_.push_back(path + ": skipped, " + kTooMany);
             continue;
         }
         std::string text;
@@ -712,6 +713,25 @@ void ThemeLibrary::load(const std::string &builtin_dir, const std::string &user_
     read_dir(user_dir, true);
 }
 
+ThemeLibrary::Naming ThemeLibrary::naming_for(std::string_view typed,
+                                              std::string_view unnamed) const
+{
+    const std::string name(typed.empty() ? unnamed : typed);
+    std::string stem = theme_id_from_name(name);
+    if (stem.empty())
+        stem = "my-theme"; // a name in letters no file here is named with
+    for (int n = 1;; ++n)
+    {
+        const std::string number = n == 1 ? std::string() : std::to_string(n);
+        const std::string id = n == 1 ? stem : stem + "-" + number;
+        const ThemeFile *there = find(id);
+        const bool again = there != nullptr && !typed.empty() && there->name == name &&
+                           there->path == user_dir_ + "/" + id + ".json";
+        if (there == nullptr || again)
+            return {id, typed.empty() && n > 1 ? name + " " + number : name};
+    }
+}
+
 bool ThemeLibrary::save_user_theme(ThemeFile file, std::string *error)
 {
     const auto fail = [&](std::string why)
@@ -725,8 +745,11 @@ bool ThemeLibrary::save_user_theme(ThemeFile file, std::string *error)
     const ThemeFile *existing = find(file.id);
     if (existing != nullptr && !existing->user)
         return fail("\"" + file.id + "\" is a built-in theme's id");
+    // One more would be skipped the next time ORION opens.
+    if (existing == nullptr && themes_.size() >= kMaxThemes)
+        return fail(kTooMany);
     if (user_dir_.empty() || !save::ensure_directory(user_dir_))
-        return fail("cannot create " + user_dir_);
+        return fail("cannot make " + user_dir_);
     const std::string path = user_dir_ + "/" + file.id + ".json";
     const std::string written = save::write_atomic(path, write_theme(file));
     if (!written.empty())
@@ -834,11 +857,11 @@ bool ThemeLibrary::install_user_theme(std::string_view file_name, std::string_vi
     const std::string path = user_dir_ + "/" + std::string(file_name);
     const ThemeFile *existing = find(file.id);
     if (existing != nullptr && existing->path != path)
-        return fail("a theme of yours is already called \"" + file.id + "\"");
+        return fail("a theme of yours is already called “" + file.id + "”");
     if (existing == nullptr && themes_.size() >= kMaxThemes)
-        return fail("ORION keeps at most 128 themes");
+        return fail(kTooMany);
     if (user_dir_.empty() || !save::ensure_directory(user_dir_))
-        return fail("cannot create " + user_dir_);
+        return fail("cannot make " + user_dir_);
     const std::string written = save::write_atomic(path, std::string(text));
     if (!written.empty())
         return fail(written);

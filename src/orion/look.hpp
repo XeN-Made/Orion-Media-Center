@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace hui::orion
 {
@@ -60,6 +61,36 @@ ThemeFile theme_of(const Look &look, const ThemeLibrary &themes);
 
 Look load_look(const std::string &state_dir, const ThemeLibrary &themes);
 bool save_look(const std::string &state_dir, const Look &look);
+// What theme.json says of a look.
+std::string look_text(const Look &look);
+// Whether theme.json says the same of both.
+bool same_look(const Look &a, const Look &b);
+
+// The looks a player left for another theme while they look round. A theme
+// starts with its own look; going back to one the player had made their own
+// brings that back, so that a step through the themes to see them does not
+// cost them their colours.
+//
+//   orion::LeftLooks left;
+//   ...
+//   look = left.turn_to(look, themes.at(next)); // and back: as it was
+//   ...
+//   left.forget(); // from here on each theme starts with its own look again
+class LeftLooks
+{
+  public:
+    // `now` is left for this theme: the look it is worn with.
+    Look turn_to(const Look &now, const ThemeFile &theme);
+    // `now` is left for a look that comes from elsewhere.
+    void leave(const Look &now);
+    void forget()
+    {
+        looks_.clear();
+    }
+
+  private:
+    std::vector<Look> looks_; // one for each theme
+};
 
 // ---- the choices Settings offers ----
 
