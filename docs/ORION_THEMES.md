@@ -25,6 +25,7 @@ A theme can be written two ways, with the same keys:
 
 A file ORION cannot use is skipped, never fatal; the reason is written to
 `/data/orion/themes.txt` (for a `.theme`, with the line it could not read).
+Once every file can be used, ORION takes `themes.txt` away.
 
 ## Themes players shared
 
@@ -85,7 +86,8 @@ cover_corners = 28
 You can also make one on the console: adjust the look in Settings, then
 choose **Save as new theme** and give it a name. ORION writes the file to
 `/data/orion/themes/<name>.json`, where you can copy it off, edit it and
-share it.
+share it. The same name again saves over that theme; any other name makes a
+new one, with a number behind its file name where two names come to the same.
 
 ## The smallest theme
 
@@ -227,10 +229,15 @@ another: `flat`, `soft`, `hard`, `neumorphic`, `bevel`, `gloss`, `glass`
 The **Appearance** rows in Settings (background, sky, nebula, clouds, glass,
 highlight, accent, corners) adjust whichever theme you picked, and are kept
 in `/data/orion/theme.json`. Picking another theme starts those rows over
-from it. While you are in those rows (or on a tab's own page), Settings
-narrows to a panel at the side and the library behind shows every change
-as you make it; a tab's page shows that tab. *Save as new theme* turns the theme and your adjustments into one
-new theme file.
+from it; until you leave Settings, going back to a theme you had adjusted
+brings it back the way you left it. **Custom** in a row of colours stands for
+a colour that is none of the named ones, the theme's own or one from your
+file, and stepping back to it brings that colour back. While you are in those
+rows (or on a tab's own page), Settings narrows to a panel at the side and the
+library behind shows every change as you make it; a tab's page shows that tab.
+*Save as new theme* turns the theme and your adjustments into one new theme
+file. *Restore the ORION look* asks first when a look or a background
+picture of yours would go.
 
 ## The built-in themes
 

@@ -202,7 +202,8 @@ anything modal.
 
 The shell keeps **L1**, **R1** (switch design) and the **touchpad** (info
 panel). Everything else arrives in `InputFrame`. Use L2 and R2 where another
-app would use the bumpers for tabs.
+app would use the bumpers for tabs. (A design that is alone in its app, as
+ORION's library is, gets these three too: there is nothing to switch to.)
 
 Use the logical actions (`Action::confirm`, `Action::back`), not the physical
 buttons, so the player's swap setting works.
@@ -284,7 +285,7 @@ Go through the checklist at the end of [CRAFT.md](CRAFT.md), then:
   and shadow sit on top of its neighbours.
 - **`push_opacity` fades a group, including what it overlaps.** Two
   overlapping half-transparent shapes show the overlap; when that matters,
-  fade the colours instead.
+  fade the colours instead, or dim the group with `push_light`.
 - **Springs need a `snap` at start-up**, or the first frame animates in from
   zero (a focus ring flying in from the top-left corner).
 - **A `static` local in `draw()` is shared by every instance** and by both

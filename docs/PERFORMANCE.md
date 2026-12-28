@@ -30,6 +30,10 @@ rectangle and a texture; each run is one draw call.
   covers is 24 runs, which is fine.
 - A clip rectangle starts a run. Clip a region (a scrolling list), not each
   row.
+- A sheet in perspective (`push_plane`) starts a run, and so does a clip on it:
+  one for a whole disc or label, not for each of its lines. It is a few
+  uniforms, not a second program: on a console every program costs about half
+  a second at start-up.
 - `polygon` uses a second program and always starts a run. Prefer the SDF
   shapes (`triangle` with an angle, `arc`, `line`); they are also the only
   ones with anti-aliased edges.
@@ -63,14 +67,44 @@ fonts are baked offline; sounds are decoded at launch.
 (`src/library/pictures.hpp`) keeps the titles' icons and covers, the sharp
 and wide copies, the full covers of 3D cases and the disc of a game being
 started, for the console and the PC preview alike. The files are read and
-decoded on the decoder's thread; a frame makes at most three textures of
-what is ready and looks at no more than 24 decoded pictures. A texture let
-go is freed two frames later, because a card may draw it once more. Of
-games' covers at most 512 stay (130 MB at the worst): the ones longest out
-of view go first, and a design asks for them again when they are back in
-view. Only a start's first pictures are loaded apart: decoded while the
-start screen shows, uploaded a few a frame. The cap and the frames with many
-pictures arriving have not been timed on a console yet.
+decoded on the decoder's thread; a frame makes at most three icons or covers
+textures, sends what is larger in parts (below) and looks at no more than 24
+decoded pictures. A texture let go is freed two frames later, because a card
+may draw it once more. Of games' covers at most 512 stay (130 MB at the
+worst): the ones longest out of view go first, and a design asks for them
+again when they are back in view. Only a start's first pictures are loaded
+apart: decoded while the start screen shows, and sent a dozen icons or one
+case's picture a frame. The player's own background goes up there as well,
+and the start screen stays until it is whole (two seconds at the most, once
+all else is ready), so that the library does not open on the drawn sky and
+jump. The cap and the frames with many pictures arriving have not been timed
+on a console yet.
+
+**A large picture goes up in parts.** ps5-opengl keeps its textures in the
+graphics chip's own order and puts each pixel in its place itself, on the
+thread that calls `glTexImage2D`. The driver's own code takes 7 ms for a
+million pixels on a PC; the console's start log (frames of 36 to 38 ms where
+2.6 million went up in one) makes it about 8 there. A background of 1920 x
+1080 in one call is then a late frame by itself, and so is a full cover. The
+batch therefore counts what a frame sends (`gfx::UploadRoom`), ORION allows
+2 MB of pixels a frame, about 4 ms, and whatever is larger than an icon goes
+up over as many frames as it takes (`gfx::RisingTexture` in
+`src/gfx/uploads.hpp`): covers, discs, machines and backgrounds. None is
+drawn before it is whole; what stood in its place stays until then. What the
+player looks at goes first: the pictures of a game being started, then the
+case in front, then its neighbours. The decoder is given that list anew on
+every frame (`PictureDecoder::wish`), so what a run along the shelf passed by
+is not decoded for nobody, and it rests while more than 16 MB wait to go up,
+since the app's heap is fixed. The console's figure is worked
+out from that log; frames with pictures going up in parts have not been
+timed there yet.
+
+**A picture is weighed before it is decoded.** A header may claim any size,
+and a decoder allocates for the claim before it reads a pixel.
+`library::decode_cost` (`src/library/icon.hpp`) says from the header what
+decoding would hold at its peak: a picture over 288 MB is refused unread (an
+8K PNG and a photograph of 50 megapixels fit), and those over 32 MB are
+decoded one at a time, whichever threads ask. The self test logs the peak.
 
 **The system's pictures are compared, not fetched again.** At launch ORION
 goes over its copies of the home screen's backgrounds and HD pictures through
@@ -81,7 +115,15 @@ listing; a server without `SIZE`, or one whose answer differs from the
 listing, is asked by listings for the rest of the run. Each run writes how it
 asked to `/data/orion/art-trace.txt` ("copies compared by size S, by listing
 L"). Whether the console's server answers `SIZE` has not been seen on a
-console yet.
+console yet. What that server does not give, or all of it where none runs, is
+taken from the copies ORION's own helper made (`payload/playtime`), again
+only where the size is another one.
+
+**A list by size waits for no disc.** The size of one file is asked of the
+drive there and then; a disc in several files takes reading its sheet first,
+which a hard disk needs a moment for each time. `orion::GameSizes` reads those
+on a thread of its own: they have no size until all are known, and the list is
+put in order again then.
 
 **A scan for emulators' games is searched for on a thread of its own.** Scan
 for emulators (and every scan a design asks for after start-up) once ran
@@ -94,6 +136,27 @@ one core and the search to the others, as while the library is first read.
 How long a scan takes, and how the frames hold meanwhile, has not been timed
 on a console yet.
 
+**Box art moves beside the frames.** Another box art folder takes along what
+the one before holds, thousands of pictures. `orion::ArtMove`
+(`src/orion/art_move.hpp`) copies them on a thread of its own; the folder
+before stays the one in use until the last of them has come, so no cover is
+missing meanwhile. How long a USB drive takes on a console has not been timed.
+
+**What every cover asks is looked up, too.** Each cover in view asks in every
+frame which tab its game was moved to, which label it wears and whether it is
+starred. Lists walked from their start answered that: with ten thousand games
+moved to a tab, two of these questions for 35 covers took 2.2 ms on a PC.
+`library::TitleNotes` and `library::TitleSet` (`src/library/title_notes.hpp`)
+keep the order of the IDs, answer all three in 0.005 ms, and take ten thousand
+ticked games in one pass.
+
+**A letter is looked up, not searched for.** Most of what a screen of text
+costs is measuring it: each letter's width and its kerning with the one
+before. `gfx::Font` keeps the Latin languages' letters in a table and looks
+for a pair among those of its first letter only; searching all 36,000 pairs
+of the display face for each letter was half of a library frame's processor
+time on a PC.
+
 **Allocate at start-up.** `DrawList` keeps its vectors between frames, so
 recording allocates nothing once the lists have grown. Avoid building many
 `std::string`s per frame; format numbers with `snprintf` into a stack buffer.
@@ -102,12 +165,20 @@ recording allocates nothing once the lists have grown. Avoid building many
 (`library/animation.hpp`) is decoded once, on a worker thread, one frame at
 a time; each frame is shrunk to fit (at most 1280 on a side, 64 MB of frames
 in all, refused when that would leave them under 320), queued (at most 8 MB
-waiting, since the app's heap is fixed), uploaded about 4 MB a frame and its
-pixels let go. Playing it then only changes which texture one image uses:
+waiting, since the app's heap is fixed), sent in parts like any large picture
+and its pixels let go. Playing it then only changes which texture one image uses:
 no decoding and no uploads on the frame. The weather over the player's
 picture (`orion/weather.hpp`) is at most 700 SDF shapes in the scene's one
 run, laid out in the virtual canvas, so 4K costs no more than 1080p. Neither
 has been timed on a console yet.
+
+**A large picture for a short while.** The machine a game goes into
+(`assets/machines`, up to 19 MB as a texture, and its lid beside it) is read
+and decoded on a worker thread as the game's case opens, and let go when the
+scene ends. It goes up in parts, the largest in ten frames, before every cover
+that waits. The scene does not wait for one: a picture that is not there by the
+time the game leaves its case is left out. How long that takes on a console has
+not been measured yet; `boot.txt` says it after a start (`orion::StartTimes`).
 
 **Frame time, not frame count.** Animation advances by measured time, clamped
 to 50 ms, so a hitch (a system notification, a screenshot) costs one late
@@ -159,7 +230,7 @@ As a guide for a 4K UI on this renderer:
 | Draw calls per frame | under 60 | over 150 |
 | Instances per frame | under 6,000 | over 20,000 |
 | Glass captures per frame | 0 or 1 | 2 (the info panel over a design that uses glass) |
-| Texture uploads per frame | 0 | any |
+| Pixels sent to textures per frame | none, or up to 2 MB as pictures come in | over 4 MB |
 
 ## Measured
 

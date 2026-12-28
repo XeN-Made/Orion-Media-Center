@@ -12,7 +12,7 @@ Install the compiler, linker, Make, Python, and download/archive tools:
 ```bash
 sudo apt update
 sudo apt install clang-18 clang-format-18 clang-tidy-18 curl git lld-18 make ninja-build ccache \
-  pkg-config python3 python3-pip python3-venv tar unzip wget
+  patch pkg-config python3 python3-pip python3-venv tar unzip wget
 ```
 
 Confirm the expected compiler exists:
@@ -33,6 +33,14 @@ The first build downloads the pinned public
 [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) and the upstream zlib
 1.3.2 source archive into `.deps/native/`. It verifies both archive digests and
 compiles a private static zlib without administrator privileges.
+
+The helper programs in `payload/` start through a piece of the SDK that has a
+table of the firmwares it knows, and end at once on any other. The release above
+is older than the newest consoles, so that one file (`crt1.o`) is built from the
+SDK's source at a later pinned commit, with `payload/start/firmware.patch`. When
+a new firmware comes out, name a commit that knows it in
+`tools/setup-native-dependencies.sh` (`start_commit`, and `start_hash`, the
+SHA-256 of its archive); `tests/test_payload_start.py` tries the result on a PC.
 
 `make test-unit` downloads and verifies GoogleTest 1.17.0 into `.deps/test/`.
 It is used only for Linux/WSL host tests and is never linked into PS5 output.

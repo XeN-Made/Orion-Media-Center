@@ -63,7 +63,7 @@ src/platform/ps5/         display, controller, audio output, system services
 host/                     PC renderer (Mesa): pictures, clips, manifest
 tests/unit/               GoogleTest suite, no OpenGL needed
 tools/                    build, snapshots, media, docs, console validation
-assets/                   baked fonts, two sound-effect sets, music
+assets/                   baked fonts, two sound-effect sets, music, cases, consoles
 sce_sys/                  what the PS5 home screen shows: icon, backgrounds, music, param.json
 docs/                     the guides; docs/media is generated
 ```
@@ -146,9 +146,12 @@ Other outputs of the same program:
 | `tools/render-media.sh all` | Everything under `docs/media` (pictures and clips) |
 | `HUI_MANIFEST=build/manifest.json tools/host-snapshots.sh build/snapshots aurora` then `python3 tools/gen-docs.py build/manifest.json` | The galleries, the component catalogue, the component index and the counts |
 | `HUI_SHOWCASE=build/showcase tools/host-snapshots.sh out`, then `HUI_LIBRARY=build/showcase` (with `HUI_FAVOURITE_ALL=1` to star everything) | A console library of the catalogue's 24 invented games: PS5, PS4, homebrew, and DS, GBA and SNES games in a RetroArch folder (hide its tile, `PPSA92100`), for pictures with no real product in them (`docs/screenshots/`) |
-| `HUI_LAUNCH_SCENE=out/launch tools/host-snapshots.sh out` | Frames of the launch scene (`src/orion/launch_scene.hpp`): a disc into a console (plain, and with a picture of its own), a cartridge into a console and into a handheld |
+| `HUI_CLOCK=9:41 tools/host-snapshots.sh out library` | The library with that time on the full screen view's clock (without it 8:07 PM; `none`: a console that does not say) |
+| `HUI_UPLOADS=2097152 tools/host-snapshots.sh out library` | Large pictures go up in parts, 2 MB a frame, as on a console (without it whole and at once) |
+| `HUI_LAUNCH_SCENE=out/launch tools/host-snapshots.sh out` | Frames of the launch scene (`src/orion/launch_scene.hpp`): a disc into a console (plain, with a picture of its own, and from a jewel case), a cartridge into a console, through a front flap and into a handheld; and sheets of every system: what its games are on (`media.png`), its case open (`open-1.png` to `open-3.png`) and the machine it goes into (`machines-1.png` to `machines-5.png`). With `HUI_LAUNCH_SYSTEM=<libretro name>` only the launch of a game of that system, twelve frames a second; with `HUI_LAUNCH_SYSTEM=all` sixteen moments of every machine, a sheet each |
+| `blender -b --factory-startup --python tools/machines/shoot.py -- <dir> <machine>`, then `python3 tools/machines/pack.py <dir> <machine>` | The picture of a console in the launch scene (`assets/machines`), made anew from its model; [tools/machines/README.md](tools/machines/README.md) |
 | `HUI_HOME_ART=out/art tools/host-snapshots.sh out` | ORION's home-screen art: `icon0.png`, `pic0.png`, `pic1.png` (3840 x 2160; `tools/prepare-assets.sh` makes the DDS files) |
-| `tools/release-check.sh` | Before a release: the version is new and matches `whats-new.txt`, nothing is uncommitted, and the tests (also under the race checker), the inputs that once found a fault, the PS5 build, lint and the music checks pass. Changes nothing |
+| `tools/release-check.sh` | Before a release: the version is new and matches `whats-new.txt`, nothing is uncommitted, and the tests (also under the race checker), the inputs that once found a fault, the PS5 build, lint and the music checks pass, and nothing in the build names the PC it was made on (`tools/package-check.py`). Changes nothing |
 | `tools/build-site.sh` | The project site (GitHub Pages) in `build/site`: the pages in `site/` with the screenshots, `docs/themes/template.theme` and the fonts copied in; `.github/workflows/pages.yml` publishes it with each release |
 
 What the preview cannot tell you, and must be reported as not verified until
@@ -208,7 +211,8 @@ navigation with a controller in hand.
   lacks something general, add it to the kit as its own change.
 - `update()` owns all state and animation, driven by `dt`. `draw()` is `const`
   and pure: it can run more than once per frame.
-- L1, R1 and the touchpad belong to the shell. Use `Action::confirm` and
+- L1, R1 and the touchpad belong to the shell (a design that is alone in its
+  app, as ORION's library is, gets them). Use `Action::confirm` and
   `Action::back`, never the physical buttons.
 - Lay out in the 1920 x 1080 virtual canvas, inside the safe area (96 px at
   the sides). Text is positioned by its baseline.
@@ -243,10 +247,25 @@ navigation with a controller in hand.
   "draws in every theme and variant".
 - Tests need no OpenGL. Keep GL out of anything `tests/unit/sources.txt`
   lists.
+- The tests' system services (`hui::sys`) are
+  `tests/unit/stand_in_console.cpp`: a PC's, with no console and no network,
+  until a test makes a `testing::StandInConsole`. That one answers what ORION
+  asks of a console (the ELF loader, the web, network drives, the clock)
+  from what the test put in it. `tests/unit/console_scenes.hpp` is the
+  library design on such a console and `library_console_*_test.cpp` are the
+  pattern: the test plays the helper programs through the files ORION
+  reads, and nothing leaves the loopback. Where the design has to be pointed
+  at a test's own folders, ports or address, or a wait has to be cut short,
+  `library::Library` has a field for it (`app_dir`, `drives_root`,
+  `key_page_port`, `network_address`, `loader_wait`, `start_pace`); add one
+  there rather than reach past `hui::sys`.
 - The tests run in a new order every time and must not lean on one another:
   each makes what it needs and removes it, and a server in a test takes a
-  free port (`tests/unit/free_port.hpp`). Every run prints its order's seed;
-  `make test-unit TEST_SEED=<seed>` runs that order again.
+  free port (`tests/unit/free_port.hpp`): `free_port()` where the test
+  starts the server at once, a `HeldPort` where the code under test starts
+  it later, so that nothing else is given the port in between. Every run
+  prints its order's seed; `make test-unit TEST_SEED=<seed>` runs that order
+  again.
 - Code that works on a thread of its own (the picture decoder, the copies,
   the downloads, the rescan, the SMB share) must pass `make test-race`, the
   same tests under ThreadSanitizer.
@@ -374,6 +393,19 @@ Facts about a title's sandbox that the tooling depends on:
 - Float loop counters fail static analysis. Count steps with an `int`.
 - Item structs with `std::string` members cannot be brace-initialised
   partially under `-Wextra -Werror`; fill them field by field.
+- A port from `free_port()` is nobody's until its server binds it. Named in
+  a fixture's set-up for a server the code under test started later, it was
+  given to another socket of the same test once in a thousand runs: keep
+  such a port with a `HeldPort`. A fault of this kind shows in most runs
+  where the system has few ports to hand out, which a network namespace of
+  the tests' own arranges (nothing outside it changes; more tests want more
+  ports, about 6,000 for `Console*`):
+
+  ```bash
+  unshare -Urn bash -c 'ip link set lo up &&
+      sysctl -qw net.ipv4.ip_local_port_range="40000 40799" &&
+      build/tests/unit_tests --gtest_filter="ConsoleInstalls*" --gtest_repeat=30'
+  ```
 - A title uploaded for the first time is launchable only after the console
   has registered it. Launching earlier shows "title not found".
 - The console's FTP server lists only the current directory, has no `MDTM`

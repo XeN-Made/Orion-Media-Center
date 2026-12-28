@@ -11,6 +11,7 @@ and commented; read them when you need exact signatures.
 | Frame composition and frosted glass | `gfx/renderer.hpp` |
 | Fonts and text helpers | `ui/fonts.hpp`, `gfx/font.hpp` |
 | Controller glyphs and hint rows | `ui/glyphs.hpp` |
+| Symbols on buttons and in fields: search, settings, play, more | `ui/symbols.hpp` |
 | Standard widgets in thirty themes | `ui/theme.hpp`, `ui/widgets.hpp` ([THEMES.md](THEMES.md)) |
 | Whole components: lists, grids, dialogs, forms, indicators | `ui/components.hpp` ([COMPONENTS.md](COMPONENTS.md)) |
 | Sounds and rumble a screen asks for | `ui/feedback.hpp` |
@@ -53,11 +54,13 @@ A `DrawList` records one frame of 2D drawing. Later calls draw on top.
 | `image(texture, r, uv, tint, radius)` | Texture, tinted, optional rounded corners |
 | `image_gradient(texture, r, uv, top, bottom, radius)` | The same with a tint that blends top to bottom: fades and reflections |
 | `glass(texture, r, radius, tint)` | The blurred copy of what is behind `r` (frosted panels) |
-| `quad(texture, corners, uv, top, bottom, round)` | A flat rectangle seen in perspective: four convex corners clockwise from the top left, the picture (or, with texture 0, the tint alone) mapped as on that plane; `round` rounds its corners (parts of its width and height). Faces of a turned box, a cover on a 3D case |
+| `quad(texture, corners, uv, top, bottom, round)` | A flat rectangle seen in perspective: four convex corners clockwise from the top left, the picture (or, with texture 0, the tint alone) mapped as on that plane; `round` rounds its corners (parts of its width and height). Faces of a turned box, a cover on a 3D case. For more than one picture on such a plane, see `push_plane` below |
 | `polygon(xy, count, fill)` | Filled polygon; edges are not anti-aliased, keep it small |
 | `text(...)` | One line of text; prefer `ui::text` below |
 
-All shapes are anti-aliased in the shader and stay sharp at any scale.
+All shapes are anti-aliased in the shader and stay sharp at any scale. A shape
+with no width or no height is not drawn, so a bar at 0 % needs no test of its
+own (shadows and glows, which are soft, are the exception).
 
 ### State: clip, transform, opacity
 
@@ -65,23 +68,38 @@ All shapes are anti-aliased in the shader and stay sharp at any scale.
 list.push_clip(rect);               // scissor; nests by intersection
 list.push_transform(scale, origin_x, origin_y, dx, dy);  // zooms and slides
 list.push_opacity(alpha);           // multiplies every alpha drawn inside
+list.push_light(light);             // dims every colour drawn inside, to black at 0
+list.push_plane(flat, corners);     // lays what is drawn inside on a sheet seen in perspective
 ...
-list.pop_opacity(); list.pop_transform(); list.pop_clip();
+list.pop_plane(); list.pop_light(); list.pop_opacity(); list.pop_transform(); list.pop_clip();
 ```
 
-Transforms and opacity are applied when a shape is recorded, so they cost
-nothing at draw time and nest freely. They are how whole groups fade, slide
-and zoom: wrap the group, animate the three numbers.
+Transforms, opacity and light are applied when a shape is recorded, so they
+cost nothing at draw time and nest freely. They are how whole groups fade,
+slide and zoom: wrap the group, animate the numbers. A group of several layers
+that is to step back, not go, is better dimmed: a fade shows each layer
+through the one above, and what is behind them all.
 
 Clipping is rectangular (a scissor). Each distinct clip rectangle starts a new
 draw call, so clip regions, not individual items.
+
+`push_plane` is for a whole drawing that leans back or turns: lay it out in
+`flat` as on a page, text, rings and pictures alike, and its corners go to the
+four points (clockwise from the top left). Its edges are smoothed as they are
+seen, so it stays sharp at any angle, which a picture of it would not. A clip
+pushed inside is a rectangle of the sheet and cuts along it: that is how a disc
+is hidden by the slot it goes into. Not for `glass`, whose picture is the
+screen's. The launch scene (`src/orion/launch_scene.cpp`) lays discs, cartridges
+and what a handheld's screen shows on such sheets.
 
 ### Images
 
 `image(texture, rect, uv, tint, radius)`:
 
 - textures you upload with `GlBatch::create_texture(width, height, rgba)` use
-  `gfx::kFullUv`;
+  `gfx::kFullUv`; one larger than an icon goes up over several frames with
+  `gfx::RisingTexture` (`gfx/uploads.hpp`), as the console takes about 8 ms
+  for a million pixels;
 - textures you rendered into (the sample covers, a `gfx::Canvas`) are stored
   bottom row first: use `gfx::kCanvasUv`.
 
@@ -123,12 +141,21 @@ The glyph set is printable ASCII plus `· × © ° – — • … ← ↑ → �
 DejaVu Sans Mono, `█ ● ▲ ▶ ▼ ◀`), and on top of it the `european` set of
 `tools/font-baker`: accented Latin, Greek, Cyrillic, typographic quotes and
 the trademark sign, as far as a face has the letters (Patrick Hand has no
-Greek and no Cyrillic). All six faces carry it, so a translation reads the
-same in the Pixel theme as in any other; `tests/unit/i18n_test.cpp` checks
-every letter of every shipped language against every face. A face that lacks
-a glyph simply skips it at baking and draws `?` in its place. Check
-`font->has_glyph(codepoint)` before relying on a symbol; draw icons from
-shapes instead of hunting for glyphs.
+Greek and no Cyrillic, Montserrat no Greek: `ui::lend_letters` gives them
+Inter's, called once when the faces are loaded). All six faces carry it, so a
+translation reads the same in the Pixel theme as in any other;
+`tests/unit/i18n_test.cpp` checks every letter of every shipped language
+against every face.
+
+A face that lacks a glyph skips it at baking. What reads the same is drawn in
+its place where there is such a thing (`look_alike` in `core/letters.hpp`:
+`II` for `Ⅱ`, a plain hyphen for one that keeps two words together, nothing
+for a mark that takes no room), an accent written after its letter as a
+character of its own is drawn on that letter, and what is left is a `?`.
+`font->draws(codepoint)` says whether a character is drawn as more than that,
+`font->has_glyph(codepoint)` whether the glyph itself is there: check this one
+before relying on a symbol, and draw icons from shapes instead of hunting for
+glyphs.
 
 Text you did not write (names, messages, answers) may need more than that:
 a font can be given **fallback faces** for everything else:
@@ -143,11 +170,12 @@ regular_face.add_fallback(&cjk, cjk_texture);   // and the same for the other we
 A code point the font lacks is then measured and drawn from the first fallback
 that has it, with that face's own metrics, in the same call to `ui::text`: a
 sentence may mix faces freely, and every component draws it. Faces are asked in
-the order they were added; what none has is still a `?`. A fallback can be added
-at any time (when a text first needs it, for a large face), and text measured
-before must then be measured again. `wrap` breaks at spaces; a word wider than
-the line (a long address, text in a script that writes no spaces) is cut between
-code points instead of running past the edge.
+the order they were added; for what none has, the rule above holds. A fallback
+can be added at any time (when a text first needs it, for a large face), and
+text measured before must then be measured again. `wrap` breaks at spaces; a
+word wider than the line (a long address, text in a script that writes no
+spaces) is cut between code points instead of running past the edge, and a
+short group in brackets ("(Disc 2)") goes to the next line whole.
 
 ## Backdrops
 
@@ -223,7 +251,8 @@ frames that ask for it.
 Actions: `confirm` (Cross), `back` (Circle), `north` (Triangle), `west`
 (Square), `jump_prev` / `jump_next` (L2 / R2), `menu` (Options), `l3`, `r3`.
 Confirm and back follow the player's button-swap setting. **L1, R1 and the
-touchpad belong to the shell**: a design never sees them.
+touchpad belong to the shell**: a design never sees them, unless it is the only
+one in its app (as ORION's library is), which gets every button.
 
 ## Controller glyphs and hints
 
@@ -235,8 +264,22 @@ ui::draw_button(list, fonts, style, ui::Button::triangle, x, cy, 40);       // o
 ```
 
 `GlyphStyle::dark()` suits dark pages, `light()` light ones, and
-`mono(ink, body)` draws every glyph in one colour. `HintLayout` sets the
-glyph size, text size, the row's centre line and the label face.
+`mono(ink, body)` draws every glyph in one colour. `frosted(ink, ground)` has
+see-through caps lettered in the ink, for a page or a panel of the colour
+`ground`; the symbols keep their colours, darker where the ground is light.
+`HintLayout` sets the glyph size, text size, the row's centre line and the
+label face.
+
+## Symbols
+
+```cpp
+search.icon = [](ui::Canvas &canvas, const gfx::Rect &box, Color ink, float, float)
+{ ui::draw_symbol(canvas.list, ui::Symbol::search, box, ink); };   // an IconButton's
+```
+
+`Symbol` has `search`, `settings`, `play` and `more`. They are shapes, as the
+controller glyphs are: sharp at any size, in one colour of yours, in the middle
+of the box and as large as its shorter side allows.
 
 ## Feedback: sound and rumble
 
@@ -262,8 +305,10 @@ Stated plainly, so you do not look for it:
 - **No retained widget tree or layout engine.** Screens are immediate mode:
   you compute rectangles and draw. For a controller-driven UI of fixed
   resolution this is less code, not more.
-- **No rotation of text or images**, only of rounded rectangles and
-  triangles. No non-uniform scale: `push_transform` scales both axes alike.
+- **No rotation of a single text or image**, only of rounded rectangles and
+  triangles, and no non-uniform scale: `push_transform` scales both axes
+  alike. `push_plane` turns, stretches and tilts whatever is drawn on it, for
+  a draw call of its own.
 - **`glow` and `shadow` are filled.** They light the area under a shape as
   well as around it: draw them first, then the shape on top.
 - **No rounded clipping.** Clips are rectangles; rounded images use the

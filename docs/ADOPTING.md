@@ -17,8 +17,8 @@ Copy these directories into your project and add them to your build:
 
 | Directory | You get | Needs |
 | --- | --- | --- |
-| `src/gfx/` | Draw list, GL batch, SDF fonts, backdrops, renderer, canvas | OpenGL headers, `platform/ps5/system.hpp` for logging |
-| `src/ui/` | Fonts, controller glyphs, motion helpers, themes, widgets, pixel font, confetti | `gfx/`, `core/tween.hpp`, `audio/cues.hpp` (for the sound set enum) |
+| `src/gfx/` | Draw list, GL batch, SDF fonts, backdrops, renderer, canvas | OpenGL headers, `core/letters.hpp` (reading UTF-8, and what stands in for a missing letter), `platform/ps5/system.hpp` for logging |
+| `src/ui/` | Fonts, controller glyphs, symbols, motion helpers, themes, widgets, pixel font, confetti | `gfx/`, `core/tween.hpp`, `audio/cues.hpp` (for the sound set enum) |
 | `src/ui/components/` | The component library: lists, grids, carousels, tabs, menus, dialogs, sheets, toasts, forms, indicators ([COMPONENTS.md](COMPONENTS.md)) | the rest of `src/ui/`, `core/input.hpp` |
 | `src/core/` | Input model, tweens and springs, settings, save files | nothing |
 | `src/audio/` | Mixer, cue vocabulary and sound bank, music player | `core/save_file` (file reading), `third_party/stb` |

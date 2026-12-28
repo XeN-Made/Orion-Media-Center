@@ -69,6 +69,14 @@ archives. Repository-owned replacement allocation operators forward to the
 clean-room runtime and are localized before PS5 conversion, so they do not
 become loader-visible application exports.
 
+A compiler writes the names of source files into the program wherever
+`assert()` is used, with the folders they are in: the home folder, and so the
+user name, of whoever builds it. `tooling/prospero-clang18` and the payloads'
+`build.sh` pass `-ffile-prefix-map`, which starts those names at the
+repository. `tools/package-check.py dist/<TITLE_ID> dist/<TITLE_ID>.zip` looks
+through what was built for this PC's user name and folders;
+`tools/release-check.sh` runs it.
+
 Throwing `new` deliberately traps on allocation failure. Nothrow allocation
 returns `nullptr`. Prefer value semantics and allocation-free RAII in steady
 state, and do not introduce `std::shared_ptr`, streams, locale, filesystem,

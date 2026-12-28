@@ -263,7 +263,7 @@ navigation with a controller in hand (the tour injects its input).
 
 ```
 src/concepts/     the designs, one file each
-src/ui/           fonts, glyphs, motion helpers, themes, widgets
+src/ui/           fonts, glyphs, symbols, motion helpers, themes, widgets
 src/ui/components the component library
 src/gfx/          draw list, GL batch, backdrops, renderer
 src/audio/        mixer, cues, sound bank, music

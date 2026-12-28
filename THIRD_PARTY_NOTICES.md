@@ -72,9 +72,11 @@ application.
 A title's own music (its `snd0.at9`, ATRAC9) is decoded by
 [LibAtrac9](https://github.com/Thealexbarney/LibAtrac9), Copyright (c) 2018
 Alex Barney, MIT licence (`src/third_party/libatrac9/LICENSE`), vendored from
-its `C/src` folder. ORION changes two lines of `utility.c`, marked "ORION:",
-so a shift by 32 bits and a negative signed left shift (both undefined in C)
-no longer happen. It is linked into the PS5 application.
+its `C/src` folder. ORION changes a few lines, each marked "ORION:": shifts
+that are undefined in C (`utility.c`, `bit_reader.c`), and places where a
+damaged song led past the end of a table (`structures.h`, `decinit.c`,
+`unpack.c`, `quantization.c`). A sound song is decoded as before, sample for
+sample. It is linked into the PS5 application.
 
 ## Icon decoding
 
@@ -107,6 +109,13 @@ The application build uses LLVM/Clang/lld, zlib 1.3.2, and the public
 [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk). The bootstrapper
 downloads SDK v0.42 after verifying SHA-256
 `8cfbc7cd5811e719eb4f0c47eea668d3dc7b40bc8ab11c4a5031d40c23ec02da`.
+The helper programs in `payload/` are linked with that SDK and start through its
+start-up code (`crt1.o`), which is part of them: Copyright (C) John Törnblom and
+others, GPL-3.0-or-later, as ORION is. A newer one than v0.42 has is needed for
+newer consoles, so the bootstrapper builds that file from the SDK's source at commit
+`dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0`, after verifying the archive's SHA-256
+`f7c0c8f221c4634355576b4e12d83bda072df0f0614e77147828bc43c6cb1955`, with ORION's
+own change to it (`payload/start/firmware.patch`).
 It downloads zlib 1.3.2 from the upstream source archive after verifying
 SHA-256 `bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16`
 and compiles its static archive locally. Both dependencies remain under ignored
@@ -184,11 +193,19 @@ carry matching SPDX identifiers.
 ## Case pictures
 
 `assets/cases/*.png` are the empty cases Cases view draws covers in (PS1, PS2,
-PS3, PS4, PS5, PS Vita, Wii U, Xbox and Xbox 360), supplied by the project's
-owner. The console names and logos printed on them (PlayStation, PS Vita, Wii
-U, Xbox) are trademarks of Sony Interactive Entertainment, Nintendo and
+PS3, PS4, PS5, PS Vita, Wii, Wii U, Xbox and Xbox 360), supplied by the
+project's owner. The console names and logos printed on them (PlayStation, PS
+Vita, Wii, Wii U, Xbox) are trademarks of Sony Interactive Entertainment, Nintendo and
 Microsoft respectively; ORION is not affiliated with or endorsed by them.
 Players' own pictures in `/data/orion/cases` replace these by name.
+
+## Console pictures
+
+`assets/machines/*.jpg`, the consoles, handhelds and computers a game goes into
+as it starts, are pictures of models made for this project (`tools/machines`,
+rendered with Blender); no photograph or model of anybody else's is in them.
+The models carry the names and marks the real machines do, which are trademarks
+of their makers; ORION is not affiliated with or endorsed by any of them.
 
 ## Presentation assets
 
