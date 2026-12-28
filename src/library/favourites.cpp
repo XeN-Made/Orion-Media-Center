@@ -8,7 +8,7 @@
 #include "library/json.hpp"
 #include "library/library.hpp"
 
-#include <algorithm>
+#include <unordered_set>
 
 namespace hui::library
 {
@@ -28,13 +28,14 @@ std::vector<std::string> load_favourites(const std::string &state_dir)
     std::vector<std::string> ids;
     std::string text;
     json::Value root;
-    if (state_dir.empty() || !save::read_file(file_of(state_dir), &text, 1u << 20) ||
+    if (state_dir.empty() || !save::read_file(file_of(state_dir), &text, 4u << 20) ||
         !json::parse(text, &root))
         return ids;
+    std::unordered_set<std::string> seen;
     for (const json::Value &value : root["favourites"].elements())
     {
         const std::string id = value.string_or("");
-        if (is_item_id(id) && std::find(ids.begin(), ids.end(), id) == ids.end())
+        if (is_item_id(id) && seen.insert(id).second)
             ids.push_back(id);
     }
     return ids;
