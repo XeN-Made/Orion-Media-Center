@@ -1,0 +1,81 @@
+ORION's change to the start-up code of the PS5 payload SDK (crt/kernel.c), which
+every helper program in payload/ starts through. tools/setup-native-dependencies.sh
+applies it to the SDK's source at the commit named there and builds crt1.o from it.
+
+The SDK is Copyright (C) John Tornblom and others, GPL-3.0-or-later, and so is this
+change: Copyright (C) 2026 BlackBearReloaded, SPDX-License-Identifier: GPL-3.0-or-later
+
+--- a/crt/kernel.c
++++ b/crt/kernel.c
+@@ -275,6 +275,45 @@
+ }
+ 
+ 
++/**
++ * ORION: says which firmware the table below does not have, and ends the
++ * program. It ended in a trap further on, as nothing was resolved yet that it
++ * could leave by: the ELF loader had taken the program, ORION had closed for
++ * it, nothing started and nobody was told. The line goes to the log of ORION's
++ * launch helper, where ORION looks for it (src/orion/helper_watch.hpp). A
++ * system call is all there is at this point: no library function.
++ **/
++#define SYS_exit          1
++#define SYS_clock_gettime 232
++#define ORION_LOG         "/data/orion/launch-helper.txt"
++#define ORION_LOG_FLAGS   0x209 // O_WRONLY | O_APPEND | O_CREAT
++#define ORION_FIRMWARE_AT 29    // where the line has the firmware's number
++
++static void
++orion_unknown_firmware(unsigned int version) {
++  // Not on the stack: filling it there could call a memcpy that is not there.
++  static char line[] = "0000000000  start   firmware 00.00 is not known to this "
++                       "program: it did not run\n";
++  static long now[2];
++  long fd;
++
++  __crt_syscall(SYS_clock_gettime, 0, now);
++  for(int i=9; i>=0; i--, now[0]/=10) {
++    line[i] = '0' + now[0] % 10;
++  }
++  line[ORION_FIRMWARE_AT + 0] = '0' + ((version >> 28) & 15);
++  line[ORION_FIRMWARE_AT + 1] = '0' + ((version >> 24) & 15);
++  line[ORION_FIRMWARE_AT + 3] = '0' + ((version >> 20) & 15);
++  line[ORION_FIRMWARE_AT + 4] = '0' + ((version >> 16) & 15);
++
++  if((fd=__crt_syscall(SYS_open, ORION_LOG, ORION_LOG_FLAGS, 0666)) >= 0) {
++    __crt_syscall(SYS_write, fd, line, sizeof(line) - 1);
++    __crt_syscall(SYS_close, fd);
++  }
++  __crt_syscall(SYS_exit, ENOSYS);
++}
++
++
+ int
+ __kernel_init(payload_args_t* args) {
+   if((rw_pair[0]=args->rwpair[0]) < 0) {
+@@ -581,6 +620,7 @@
+     break;
+ 	  
+   default:
++    orion_unknown_firmware(kernel_get_fw_version());
+     return -ENOSYS;
+   }
+ 
+@@ -589,12 +629,11 @@
+   KERNEL_ADDRESS_UTOKEN_FLAGS = KERNEL_ADDRESS_SECURITY_FLAGS + 0x8C;
+   KERNEL_ADDRESS_PRISON0      = kernel_get_ucred_prison(0);
+ 
+-  if(!(KERNEL_ADDRESS_DMAP_BASE=kernel_find_dmap_base())) {
+-    return -ENOSYS;
+-  }
+-  if(!(KERNEL_ADDRESS_IOMMU_SOFTC=kernel_find_iommu_softc())) {
+-    return -ENOSYS;
+-  }
++  // ORION: these two are for programs that write the kernel's flags. None of
++  // ORION's does, and on a console where one is not found none would start; the
++  // second is looked for through all of the kernel's data, at every start.
++  (void)kernel_find_dmap_base;
++  (void)kernel_find_iommu_softc;
+ 
+   if(!KERNEL_DLSYM(0x1, __error)) {
+     if(!KERNEL_DLSYM(0x2001, __error)) {

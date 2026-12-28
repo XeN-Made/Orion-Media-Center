@@ -69,6 +69,7 @@ required_one_of llvm-ranlib 'static archive indexing' llvm-ranlib-18 llvm-ranlib
 required wget 'pinned dependency downloads'
 required unzip 'public SDK extraction'
 required tar 'zlib source extraction'
+required patch 'start-up code of the helper programs'
 required sha256sum 'download and runtime verification'
 required git 'source and optional dependency checkout'
 optional curl 'FTP deployment'

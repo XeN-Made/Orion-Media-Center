@@ -3,7 +3,8 @@
 # Copyright (C) 2026 BlackBearReloaded
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Fetches the public PS5 payload SDK and static zlib into the ignored cache.
+# Fetches the public PS5 payload SDK and static zlib into the ignored cache, and
+# builds the start-up code of the helper programs (payload/) for newer firmwares.
 
 set -euo pipefail
 
@@ -18,6 +19,19 @@ zlib_archive="$zlib_directory/zlib-$zlib_version.tar.gz"
 zlib_stamp="$zlib_root/.source-version"
 sdk_url="https://github.com/ps5-payload-dev/sdk/releases/download/v0.42/ps5-payload-sdk.zip"
 sdk_hash="8cfbc7cd5811e719eb4f0c47eea668d3dc7b40bc8ab11c4a5031d40c23ec02da"
+# The programs in payload/ start through the SDK's crt1.o, which knows every
+# firmware by its number and ends the program on one it does not know. The
+# pinned release stops at 13.60 (on 14.x no game started from ORION), and none
+# knows 14.23 and later yet: crt1.o is built from the SDK's source at a commit
+# that does, with ORION's own change to it (payload/start/firmware.patch), and
+# takes the release's place. The app itself does not use it.
+start_commit="dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0"
+start_url="https://github.com/ps5-payload-dev/sdk/archive/$start_commit.tar.gz"
+start_hash="f7c0c8f221c4634355576b4e12d83bda072df0f0614e77147828bc43c6cb1955"
+start_patch="$root/payload/start/firmware.patch"
+start_source="$cache/ps5-payload-sdk-start"
+start_object="$sdk/target/lib/crt1.o"
+start_stamp="$start_object.made-from"
 zlib_urls=(
     "https://github.com/madler/zlib/releases/download/v$zlib_version/zlib-$zlib_version.tar.gz"
     "https://zlib.net/fossils/zlib-$zlib_version.tar.gz"
@@ -32,7 +46,7 @@ elif [[ $# -ne 0 ]]; then
     exit 2
 fi
 
-for command in wget unzip sha256sum tar make; do
+for command in wget unzip sha256sum tar make patch; do
     command -v "$command" >/dev/null || {
         echo "missing required command: $command" >&2
         exit 2
@@ -58,6 +72,41 @@ fi
 if ! $skip_sdk && [[ ! -x "$sdk/bin/prospero-lld" || ! -d "$sdk/target/include" ]]; then
     echo "the pinned PS5 payload SDK is incomplete" >&2
     exit 2
+fi
+
+# What crt1.o was made from, and itself: a release unpacked over it, another
+# commit or another patch makes it anew.
+start_made() {
+    printf '%s %s %s\n' "$start_commit" "$(sha256sum <"$start_patch")" \
+        "$(sha256sum <"$start_object")"
+}
+if ! $skip_sdk && [[ ! -f $start_stamp || $(<"$start_stamp") != "$(start_made)" ]]; then
+    echo "==> [deps] Building the start-up code of the helper programs" >&2
+    linker=$(command -v ld.lld-18 || command -v ld.lld || true)
+    [[ -n $linker ]] || {
+        echo "lld is required to build the helper programs' start-up code" >&2
+        exit 2
+    }
+    mkdir -p "$start_source"
+    start_archive="$start_source/$start_commit.tar.gz"
+    if ! printf '%s  %s\n' "$start_hash" "$start_archive" |
+        sha256sum --check --strict >/dev/null 2>&1; then
+        wget -q "$start_url" -O "$start_archive.download"
+        printf '%s  %s\n' "$start_hash" "$start_archive.download" |
+            sha256sum --check --strict >/dev/null
+        mv "$start_archive.download" "$start_archive"
+    fi
+    tar -xzf "$start_archive" -C "$start_source" --strip-components=1 \
+        "sdk-$start_commit/Makefile.inc" "sdk-$start_commit/crt"
+    patch --silent --directory="$start_source" --strip=1 <"$start_patch"
+    # -B: the unpacked files carry the commit's time, older than the last
+    # build's. The SDK's own makefile with its flags; the tools are named here,
+    # as it looks for them through llvm-config, which a builder need not have.
+    make --silent -B -C "$start_source/crt" LLVM_CONFIG=true CC="$compiler" LD="$linker" \
+        crt1.o >"$start_source/build.log"
+    cp "$start_source/crt/crt1.o" "$start_object.new"
+    mv "$start_object.new" "$start_object"
+    start_made >"$start_stamp"
 fi
 
 zlib_library=$(find "$zlib_root" -type f -name libz.a -print -quit 2>/dev/null || true)

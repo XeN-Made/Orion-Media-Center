@@ -276,6 +276,14 @@ bash "$root/payload/playtime/build.sh" "$sdk_root" "$pacbrew_root" \
 bash "$root/payload/pkginstall/build.sh" "$sdk_root" "$app/assets/payloads/orion-pkginstall.elf"
 # And the server that shares the console's drives with PCs (payload/smbshare/main.c).
 bash "$root/payload/smbshare/build.sh" "$sdk_root" "$app/assets/payloads/orion-smbshare.elf"
+# Each starts through the start-up code of tools/setup-native-dependencies.sh. The SDK release's
+# own knows no firmware after 13.60, and nothing would tell the player why no game starts.
+for helper in "$app"/assets/payloads/*.elf; do
+    grep -q 'is not known to this program' "$helper" || {
+        echo "$helper is linked with another crt1.o than ORION's (make deps)" >&2
+        exit 1
+    }
+done
 # Directory listing returns nothing under /app0 on the console, so each
 # audio folder carries an index of its files (read by save::list_files).
 for dir in "$app/assets/audio/music" "$app"/assets/audio/sfx/*/; do
