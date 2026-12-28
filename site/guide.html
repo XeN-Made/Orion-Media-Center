@@ -58,7 +58,8 @@
         <div class="section-head">
           <span class="eyebrow">Controls</span>
           <h2>The buttons, in the library</h2>
-          <p>The bar at the bottom of the screen always shows what the buttons do where you are.</p>
+          <p>The bar at the bottom of the screen shows what the buttons do where you are. The full
+            screen view leaves it out; its buttons are the same.</p>
         </div>
         <div class="table">
           <table>
@@ -66,13 +67,14 @@
             <tbody>
               <tr><td><strong>Cross</strong></td><td>Starts the focused title: a game, an app, or an emulated game straight in its emulator.</td></tr>
               <tr><td><strong>Square</strong></td><td>Stars the title as a favourite, or takes the star away.</td></tr>
-              <tr><td><strong>Triangle</strong></td><td>Search: type part of a name or a title ID. Circle clears the search.</td></tr>
+              <tr><td><strong>Triangle</strong></td><td>Search: type part of a name or a title ID. Plain letters find the ones with accents too. Circle clears the search.</td></tr>
               <tr><td><strong>Options</strong></td><td>The focused title's menu (<a href="#title-menu">below</a>).</td></tr>
               <tr><td><strong>R3</strong></td><td>Settings. Circle closes it.</td></tr>
               <tr><td><strong>L1 / R1</strong></td><td>The previous or next tab.</td></tr>
               <tr><td><strong>L2 / R2</strong></td><td>Under a tab with a row below the tab bar (the Emulators tab's systems, or a tab's sub-tabs): the previous or next one in that row.</td></tr>
               <tr><td><strong>L3</strong></td><td>Activity: what ORION is doing in the background, from anywhere.</td></tr>
               <tr><td><strong>Up</strong> from the covers</td><td>The view and sort pickers at the top right.</td></tr>
+              <tr><td><strong>Touchpad</strong></td><td>The full screen view, and back to the usual library.</td></tr>
               <tr><td><strong>Circle</strong> held</td><td>Closes ORION (a short press only goes back).</td></tr>
             </tbody>
           </table>
@@ -96,6 +98,16 @@
               List shows a row per title. Pick it with Up from the covers, for every tab or for one.</p>
           </div>
           <div class="card">
+            <span class="tag">Touchpad</span>
+            <h3>Full screen</h3>
+            <p>Only your games, with your tabs, search, Settings and the clock over them: each tab
+              in its own view, the cases from one edge of the screen to the other. An emulator's
+              games stand in one row, like on the console's own home screen, with the picture of
+              the one in focus over the whole screen (or its case; the right stick turns it) and
+              <em>Play</em> and the title's menu below. <em>Leave full screen</em> is in that menu
+              too. <a href="#settings">Settings</a> can give every tab the row, or none.</p>
+          </div>
+          <div class="card">
             <span class="tag">Order</span>
             <h3>Sort the way you like</h3>
             <p>Name A–Z or Z–A, recently added, platform, tag (Games, Homebrew, Media under
@@ -111,8 +123,8 @@
           <div class="card">
             <span class="tag">Continue</span>
             <h3>Continue playing</h3>
-            <p>Over the All tab, a row of what you played last. Up from the covers reaches it.
-              Turn it off in Settings, Library.</p>
+            <p>Over the All tab, a row of what you played last, games for your emulators too. Up
+              from the covers reaches it. Turn it off in Settings, Library.</p>
           </div>
           <div class="card">
             <span class="tag">Favourites</span>
@@ -151,6 +163,7 @@
               <tr><td><strong>Launch</strong></td><td>The same as Cross.</td></tr>
               <tr><td><strong>Continue from the last save state</strong></td><td>A RetroArch game with a save state: starts from the newest one, RomM's included.</td></tr>
               <tr><td><strong>Details…</strong></td><td>A page of what the title is: kind, what plays it, where it lives, its size, play time, when it was added. Play and Favourite are on it too.</td></tr>
+              <tr><td><strong>Open case</strong></td><td>A game's case opens and stays open, its disc or cartridge in it; nothing starts. Circle or Cross shuts it.</td></tr>
               <tr><td><strong>Add to / Remove from Favourites</strong></td><td>The same as Square.</td></tr>
               <tr><td><strong>Play with…</strong></td><td>A game more than one emulator plays: which one, for this game.</td></tr>
               <tr><td><strong>Hide this title</strong></td><td>To the Hidden tab, off every other tab.</td></tr>
@@ -160,14 +173,14 @@
               <tr><td><strong>Find other art…</strong></td><td>Covers from SteamGridDB to choose from (needs your free key, Settings, Box art).</td></tr>
               <tr><td><strong>Find art by name…</strong></td><td>The same, searching a name you type.</td></tr>
               <tr><td><strong>Use its own picture</strong></td><td>Back to the cover it came with.</td></tr>
-              <tr><td><strong>Choose music… / Use its own music</strong></td><td>The music it plays while focused: an <code>.ogg</code> or <code>.at9</code> of yours, or its own.</td></tr>
-              <tr><td><strong>Download HD picture / box art again</strong></td><td>A sharper home-screen picture, or the box art fetched again.</td></tr>
+              <tr><td><strong>Choose music… / Use its own music</strong></td><td>The music it plays while focused: an <code>.ogg</code> or <code>.at9</code> of yours (48 kHz), or its own.</td></tr>
+              <tr><td><strong>Download HD picture / box art again</strong></td><td>A sharper home-screen picture, or the box art fetched again, and with it the case's back and the picture of the disc or cartridge.</td></tr>
               <tr><td><strong>Move to tab…</strong></td><td>To Games, Homebrew, Media or one of your tabs, or a new tab.</td></tr>
               <tr><td><strong>Also show in…</strong></td><td>On more of your tabs as well: the same title, its files kept once, launched from any of them. Choose a tab it shows on again to take it off.</td></tr>
               <tr><td><strong>Select several…</strong></td><td>Tick several titles and act on them together (<a href="#several">below</a>).</td></tr>
               <tr><td><strong>Move within this tab</strong></td><td>Put it where you want it in the tab (<a href="#several">below</a>).</td></tr>
               <tr><td><strong>Remove from &lt;tab&gt;</strong></td><td>Out of your tab, back to its own shelf. On a tab it is only shown on (Also show in…), off that tab alone.</td></tr>
-              <tr><td><strong>Remove…</strong></td><td>For a game ShadowMountPlus mounts: off the home screen (its files stay), or deleted from the console. For an installed app: the console's own uninstall (saved data stays). For an emulated game or an ELF program: its file deleted, and with a disc's sheet (<code>.cue</code>, <code>.gdi</code>, <code>.ccd</code>, <code>.mds</code>) the tracks it names in its folder; the sheet and its first tracks are named before you confirm. A delete always asks you to hold Cross.</td></tr>
+              <tr><td><strong>Remove…</strong></td><td>For a game ShadowMountPlus mounts: off the home screen (its files stay), or deleted from the console. For an installed app: the console's own uninstall (saved data stays). For an emulated game or an ELF program: its file deleted, and with a disc's sheet (<code>.cue</code>, <code>.gdi</code>, <code>.ccd</code>, <code>.mds</code>) the tracks it names in its folder; the sheet and its first tracks are named before you confirm. A game that is a folder (PS3, Xbox 360, Wii U) goes with the whole folder; not where another game is in it. A delete always asks you to hold Cross.</td></tr>
             </tbody>
           </table>
         </div>
@@ -236,9 +249,10 @@
         <div class="section-head">
           <span class="eyebrow">Activity</span>
           <h2>What ORION is doing, from anywhere: L3</h2>
-          <p>Installs (with speed and time left), the package queue, box art (the game it is on and
-            the next ones), RomM downloads waiting, and what has finished. Square clears the
-            finished ones. While something runs, a small card shows over Settings too.</p>
+          <p>Installs (with speed and time left), the packages and the apps to uninstall that wait
+            their turn, box art (the game it is on and the next ones), RomM downloads waiting, and
+            what has finished. Square clears the finished ones. While something runs, a small card
+            shows over Settings too.</p>
         </div>
       </div>
     </section>
@@ -259,7 +273,9 @@
             <li><strong>Find drives on this network</strong>: the PCs and NAS drives sharing
               folders, then the folders they share.</li>
             <li><strong>Look for games again</strong>: games sit in folders named for their systems
-              (<code>gba</code>, <code>snes</code>, <code>psx</code>…), as ES-DE keeps them.</li>
+              (<code>gba</code>, <code>snes</code>, <code>psx</code>…), as ES-DE keeps them. A
+              disc in several files (<code>.cue</code> and its tracks) is one game and is copied
+              whole; games in folders further down are not listed.</li>
             <li>A drive's page: <strong>Install from this drive…</strong> and <strong>Remove this
               drive</strong> (its games leave the library; ones already copied stay).</li>
           </ul>
@@ -289,7 +305,8 @@
           <table>
             <thead><tr><th>What it is</th><th>What ORION does</th></tr></thead>
             <tbody>
-              <tr><td>A game's folder (<code>sce_sys</code> inside)</td><td>Copied whole.</td></tr>
+              <tr><td>A game's folder (<code>sce_sys</code> inside)</td><td>Copied whole. If a folder in it
+                cannot be read, the installation ends and ORION says which.</td></tr>
               <tr><td>An image: <code>.ffpkg</code>, <code>.ffpfs</code>, <code>.exfat</code></td><td>Copied, for ShadowMountPlus to mount.</td></tr>
               <tr><td>An archive: ZIP, 7z, RAR (RAR5 stored or compressed)</td><td>Unpacked as it comes off the network, nothing in between. A game folder inside is found wherever it sits.</td></tr>
               <tr><td>An archive in parts: <code>.part1.rar</code>, <code>.7z.001</code></td><td>Every part read in order.</td></tr>
@@ -298,7 +315,11 @@
         </div>
         <p class="note">Activity (L3) shows the speed and the time left. <strong>Stop
           installing</strong> (Settings, Network drives) stops and deletes what was copied. A game
-          that is already there is refused, not overwritten.</p>
+          that is already there is refused, not overwritten. Once it is whole it is in the library;
+          the console takes a few seconds more to add it, and ORION says so if you start it
+          before that. Installing and downloading need ORION open: closing it, or starting a game,
+          asks first while something is on its way. However ORION was closed, the next time it opens
+          it says what did not finish, and deletes what had been copied of it.</p>
       </div>
     </section>
 
@@ -310,7 +331,9 @@
           <p>In <strong>Install from this drive…</strong>, <code>.pkg</code> games, add-ons and
             updates show what they are and whether they are installed. Pick one and it goes to the
             console's own installer straight from the drive; it finishes in the console's
-            Downloads. Pick more while one is going and they queue; <strong>Install all not
+            Downloads, and a game joins the library then. A PC that goes to sleep on the way is
+            waited for: ten minutes, or two when others wait. Pick more while one is going and they
+            queue; <strong>Install all not
             installed</strong> queues every one a folder has. Add-ons for a game the console does
             not have say so. Needs kstuff, as any fake package does.</p>
         </div>
@@ -345,8 +368,10 @@
         <div class="table"><table><tbody>
           <tr><td><strong>Sort by</strong></td><td>The order of the covers, on every tab without an order of its own.</td></tr>
           <tr><td><strong>View</strong></td><td>Grid of covers, big cases three to a screen, or a list.</td></tr>
+          <tr><td><strong>Full screen</strong></td><td>Only your tabs and your games, without the bars. The touchpad turns it on and off.</td></tr>
+          <tr><td><strong>Full screen layout</strong></td><td>Automatic: an emulator's games in one row, like on the console's home screen; every other tab in its own view. Or every tab in its own view, or every tab as one row (All then begins with what you played last, games for your emulators too).</td></tr>
           <tr><td><strong>Case pictures</strong></td><td>Cases view puts each cover in a picture of its console's case; off draws a plain one.</td></tr>
-          <tr><td><strong>3D cases</strong></td><td>Cases view shows each game in its system's own case at its real size (Blu-ray, Switch, DS, DVD, jewel case or cardboard box), with its depth and spine, the ones beside the focus turned toward the middle; the right stick turns the one in focus, and Down turns it round to its back. Off shows them flat.</td></tr>
+          <tr><td><strong>3D cases</strong></td><td>Cases view shows each game in its system's own case at its real size (Blu-ray, Switch, DS, DVD or jewel case in the shape its region's had, or a cardboard box in the shape of its cover), with its depth and spine, the ones beside the focus turned toward the middle; the right stick turns the one in focus, and Down turns it round to its back. Off shows them flat, in the same shapes.</td></tr>
           <tr><td><strong>Reopen on last tab</strong></td><td>ORION starts on the tab you left it on.</td></tr>
           <tr><td><strong>Continue playing</strong></td><td>A row of what you played last over the All tab's covers.</td></tr>
           <tr><td><strong>Moved titles leave shelf</strong></td><td>A title moved to your own tab leaves Games, Homebrew or Media.</td></tr>
@@ -367,21 +392,21 @@
           <tr><td style="padding-left:32px">Inside</td><td>Inside another tab, it is one of that tab's sub-tabs (L2 and R2 under it).</td></tr>
           <tr><td style="padding-left:32px">New tab inside this one</td><td>One of this tab's sub-tabs, made straight away.</td></tr>
           <tr><td style="padding-left:32px">Move left, Move right</td><td>Earlier or later on the tab bar, past hidden tabs.</td></tr>
-          <tr><td style="padding-left:32px">Delete tab</td><td>One of yours: its games go back to their shelves.</td></tr>
+          <tr><td style="padding-left:32px">Delete tab</td><td>One of yours: its games go back to their shelves. Asks first.</td></tr>
         </tbody></table></div>
 
         <h3>Labels</h3>
         <div class="table"><table><tbody>
           <tr><td><strong>New label</strong></td><td>A label of your own: give it to any game from its menu (Label…).</td></tr>
-          <tr><td><strong>Every label</strong></td><td>ORION's and yours: its <em>Text</em>, <em>Label colour</em> and <em>Text colour</em>, with a preview. Yours can be deleted (games wearing it go back to ORION's); ORION's can go <em>Back to ORION's</em>.</td></tr>
+          <tr><td><strong>Every label</strong></td><td>ORION's and yours: its <em>Text</em>, <em>Label colour</em> and <em>Text colour</em>, with a preview. Yours can be deleted (it asks first; games wearing it go back to ORION's); ORION's can go <em>Back to ORION's</em>.</td></tr>
         </tbody></table></div>
 
         <h3>Emulators</h3>
         <div class="table"><table><tbody>
           <tr><td><strong>Scan for emulators</strong></td><td>Finds the emulators installed and the games they can see. Ones not installed are listed with what they play.</td></tr>
-          <tr><td><strong>Every emulator</strong></td><td>Its page: the app, how many games, its built-in folders, and <em>Add a game folder</em> (a system's folder like <code>roms/gba</code>, or a folder of them, under <code>/data</code> or <code>/mnt</code>; pick it with the folder browser or type a path). A folder's page sets its <em>System</em> or removes it.</td></tr>
+          <tr><td><strong>Every emulator</strong></td><td>Its page: the app, how many games, its built-in folders, and <em>Add a game folder</em> (a system's folder like <code>roms/gba</code>, or a folder of them, under <code>/data</code> or <code>/mnt</code>; pick it with the folder browser or type a path). A folder's page sets its <em>System</em> or removes it, which asks first.</td></tr>
           <tr><td><strong>Ask which emulator to use</strong></td><td>A game more than one emulator plays asks the first time; Options, Play with changes it.</td></tr>
-          <tr><td><strong>Every version of a game</strong></td><td>Bad dumps, hacks, translations and other regions as covers of their own; off shows the best one.</td></tr>
+          <tr><td><strong>Every version of a game</strong></td><td>Bad dumps, hacks, translations and other regions as covers of their own; off shows the best one. Games of one name say what tells them apart: (Disc 2), (Europe).</td></tr>
           <tr><td><strong>Systems</strong></td><td>Each system with its number of games: switch it off to hide it and its games, and for one RetroArch plays with several cores, the core its games start with.</td></tr>
         </tbody></table></div>
 
@@ -392,7 +417,7 @@
           <tr><td><strong>Pair with RomM</strong></td><td>In RomM: your profile, Client tokens, a new token, Pair; then type the code here.</td></tr>
           <tr><td><strong>Browse RomM games</strong></td><td>A tab per system: tick the games to download, see which have saves.</td></tr>
           <tr><td><strong>RomM games in the library</strong></td><td><em>Only ones not on the console</em> (a game you already have shows once, from the console) or <em>None</em>.</td></tr>
-          <tr><td><strong>Refresh RomM's game list</strong></td><td>Asks RomM which games it has. A game downloads only when you play it, to <code>/data/orion/romm/games</code>.</td></tr>
+          <tr><td><strong>Refresh RomM's game list</strong></td><td>Asks RomM which games it has. A game downloads only when you play it, to <code>/data/orion/romm/games</code>; one that is a folder on the server (a disc with its tracks, several discs) comes file by file, without its updates, DLC and manuals. A newer save on RomM comes before the game starts; the console's own is kept beside it (<code>.orion-backup</code>).</td></tr>
         </tbody></table></div>
 
         <h3>Network drives</h3>
@@ -401,8 +426,8 @@
           <tr><td><strong>Add a network drive</strong></td><td>A Windows share or a NAS (SMB): its address, user and password. ORION signs in and lists it before keeping it.</td></tr>
           <tr><td><strong>Find drives on this network</strong></td><td>The PCs and NAS drives sharing folders here, then the folders they share.</td></tr>
           <tr><td><strong>Look for games again</strong></td><td>Folders named for their systems: gba, snes, psx…</td></tr>
-          <tr><td><strong>Stop installing</strong></td><td>While a game installs: stops it, and what was copied so far is deleted.</td></tr>
-          <tr><td><strong>Every drive</strong></td><td>Its address and user, <em>Install from this drive…</em> and <em>Remove this drive</em>.</td></tr>
+          <tr><td><strong>Stop installing</strong></td><td>While a game installs: asks, then stops it, and what was copied so far is deleted.</td></tr>
+          <tr><td><strong>Every drive</strong></td><td>Its address and user, <em>Install from this drive…</em> and <em>Remove this drive</em>, which asks first.</td></tr>
           <tr><td><strong>Share this console's drives</strong></td><td>Its storage and USB drives as network drives on a PC; Settings then shows the address to type. It keeps going after ORION closes.</td></tr>
           <tr><td><strong>User name, Password</strong></td><td>What Windows asks for when it connects to the console.</td></tr>
         </tbody></table></div>
@@ -411,6 +436,8 @@
         <div class="table"><table><tbody>
           <tr><td><strong>Find box art by itself</strong></td><td>When ORION starts, new games get covers from the internet.</td></tr>
           <tr><td><strong>Find box art now</strong></td><td>Looks for every game still without a cover.</td></tr>
+          <tr><td><strong>Case backs and spines</strong></td><td>3D cases get their real back and spine from the internet where one is kept; without one, both are drawn, with the game's name on them.</td></tr>
+          <tr><td><strong>Look for case backs again</strong></td><td>Asks again for the games none was found for.</td></tr>
           <tr><td><strong>Enter the key on a phone or PC</strong></td><td>Scan the code to paste your SteamGridDB key there.</td></tr>
           <tr><td><strong>SteamGridDB key</strong></td><td>Free at steamgriddb.com: your profile, Preferences, API. It opens Find other art.</td></tr>
           <tr><td><strong>SteamGridDB covers</strong></td><td>Portrait or Square. Square suits tabs with square icons; Find other art… on a title replaces a cover it already has.</td></tr>
@@ -420,8 +447,8 @@
         <h3>Storage</h3>
         <div class="table"><table><tbody>
           <tr><td><strong>Drives</strong></td><td>Each drive with its free space and how many of your titles are on it.</td></tr>
-          <tr><td><strong>Box art folder</strong></td><td>ORION's folder, a USB drive, extended storage, or a folder of yours.</td></tr>
-          <tr><td><strong>Game background copies</strong></td><td>The home-screen pictures ORION copied; <em>Copy them again</em> asks for every missing one once more.</td></tr>
+          <tr><td><strong>Box art folder</strong></td><td>ORION's folder, a USB drive, extended storage, or a folder of yours. The covers you have are copied there while you go on; nothing is deleted from the old folder.</td></tr>
+          <tr><td><strong>Game background copies</strong></td><td>The home-screen pictures ORION copied; <em>Copy them again</em> asks the console for every missing one once more.</td></tr>
           <tr><td><strong>Your themes, Settings and play records</strong></td><td>Where they live (<code>/data/orion</code>).</td></tr>
         </tbody></table></div>
 
@@ -430,7 +457,7 @@
           each change live. The <a href="themes.html">theming guide</a> has the details.</p>
         <div class="table"><table><tbody>
           <tr><td><strong>Theme for this tab</strong></td><td>A theme for the tab you are on alone.</td></tr>
-          <tr><td><strong>Theme for every tab</strong></td><td>Built in, or a theme file of yours; every row below adjusts it.</td></tr>
+          <tr><td><strong>Theme for every tab</strong></td><td>Built in, or a theme file of yours; every row below adjusts it. Look round as you like: until you leave Settings, a theme you had adjusted comes back the way you left it.</td></tr>
           <tr><td><strong>Background</strong></td><td>What moves behind the glass.</td></tr>
           <tr><td><strong>Sky, Nebula, Clouds, Motion</strong></td><td>The colour of empty space, the glow and its clouds, how many clouds, and whether the sky drifts.</td></tr>
           <tr><td><strong>Christmas look</strong></td><td>From December 1 to January 6: snow over the sky and a wreath on the start screen; off keeps the usual sky.</td></tr>
@@ -445,7 +472,7 @@
           <tr><td><strong>Background picture</strong></td><td>A PNG, JPEG, GIF or WebP of your own (one that moves, too) from a USB drive, extended storage or the console; <em>Use the sky</em> takes it away.</td></tr>
           <tr><td><strong>Effect over your picture</strong></td><td>Snow, rain or fireflies drifting over your background picture.</td></tr>
           <tr><td><strong>Save as new theme</strong></td><td>Keeps this look as a theme file in <code>/data/orion/themes</code>, to reuse or share.</td></tr>
-          <tr><td><strong>Restore the ORION look</strong></td><td>Back to the galaxy glass ORION starts with, without your picture.</td></tr>
+          <tr><td><strong>Restore the ORION look</strong></td><td>Back to the galaxy glass ORION starts with, without your picture. Asks first when a look or a picture of yours would go.</td></tr>
         </tbody></table></div>
 
         <h3>Sound</h3>
@@ -485,7 +512,7 @@
         <div class="table"><table>
           <thead><tr><th>Path</th><th>What it is</th></tr></thead>
           <tbody>
-            <tr><td><code>library.json</code></td><td>Your tabs, labels, placements, names and library settings.</td></tr>
+            <tr><td><code>library.json</code></td><td>Your tabs, labels, placements, names and library settings. One that cannot be read any more after an edit by hand is kept as <code>library.json.unread</code>.</td></tr>
             <tr><td><code>shares.json</code>, <code>keys.txt</code></td><td>Your network drives, and the keys and passwords (never in the logs ZIP).</td></tr>
             <tr><td><code>themes/</code>, <code>music/</code>, <code>custom-art/</code></td><td>Your theme files, songs and cover pictures.</td></tr>
             <tr><td><code>cases/</code>, <code>case-scans/</code></td><td>Pictures of empty cases for a system; scans of a whole cover (back, spine and front) for a game.</td></tr>
@@ -511,8 +538,11 @@
           </div>
           <div class="card">
             <h3>Games and installs do not start</h3>
-            <p>ORION starts games, packages and sharing through an ELF loader on port 9021. If none
-              runs, ORION says so: run your jailbreak's loader again.</p>
+            <p>ORION starts games, packages and sharing through small programs it sends to an ELF
+              loader on port 9021. If none runs, ORION says so: run your jailbreak's loader again.
+              If ORION says that the launch helper did not run, restart the console and jailbreak
+              it again; if it says that it does not support your firmware, copy a newer ORION to
+              the console from a PC.</p>
           </div>
           <div class="card">
             <h3>A Windows PC is not found</h3>
