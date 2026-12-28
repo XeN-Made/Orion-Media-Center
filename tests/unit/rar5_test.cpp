@@ -218,6 +218,33 @@ TEST(Rar5, OtherArchivesAndDamageAreSaidSo)
     EXPECT_EQ(none.plan(&files, &why), Rar5Plan::unreadable);
 }
 
+// A block whose data is said to end where the block began: read block by
+// block, such an archive never ended.
+TEST(Rar5, ASizePastEveryNumberIsDamage)
+{
+    // Its header is 17 bytes, and its data's size takes that back again.
+    const std::string header = vint(3) + vint(0x02) + vint(std::uint64_t{0} - 17u);
+    const std::string sized = vint(header.size()) + header;
+    const std::string archive =
+        kSignature + main_block() + le32(hui::save::crc32(sized)) + sized + end_block();
+    ASSERT_EQ(sized.size(), 13u);
+    int reads = 0;
+    std::vector<Rar5File> files;
+    std::string why;
+    const Rar5Plan plan = hui::plan_rar5(
+        1,
+        [&](std::size_t, std::uint64_t offset, std::size_t size, std::string *out)
+        {
+            *out = offset >= archive.size()
+                       ? std::string()
+                       : archive.substr(static_cast<std::size_t>(offset), size);
+            return ++reads < 1000;
+        },
+        &files, &why);
+    EXPECT_EQ(plan, Rar5Plan::damaged) << why;
+    EXPECT_LT(reads, 10);
+}
+
 TEST(Rar5, AHeaderLongerThanTheFirstReadIsReadWhole)
 {
     Volumes archive;

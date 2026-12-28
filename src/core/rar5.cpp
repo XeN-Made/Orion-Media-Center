@@ -11,6 +11,7 @@
 
 #include "core/save_file.hpp"
 
+#include <cstdint>
 #include <cstring>
 #include <string_view>
 
@@ -197,6 +198,12 @@ Rar5Plan plan_rar5(std::size_t volumes, const Rar5ReadAt &read_at, std::vector<R
             const std::string_view extra =
                 header.substr(header.size() - static_cast<std::size_t>(extra_size));
             const std::uint64_t data_at = at + whole;
+            // Past every number, the next block would be one read before.
+            if (data_size > UINT64_MAX - data_at)
+            {
+                *why = "a header is damaged";
+                return Rar5Plan::damaged;
+            }
             if (type == kEncryption)
             {
                 *why = "its headers are encrypted";
