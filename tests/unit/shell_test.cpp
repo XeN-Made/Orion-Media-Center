@@ -118,6 +118,25 @@ class ShellTest : public hui::testing::ConceptFixture
     hui::testing::FakeTextures textures_;
 };
 
+// The library removes the files of the update it came from as it is made, and
+// its first frame decides what a new player sees: told the version later, it
+// did neither.
+TEST_F(ShellTest, ADesignIsMadeKnowingTheVersionAndTheSeason)
+{
+    static hui::app::AppFacts known;
+    known = {};
+    makers_ = {[](hui::app::Context &context)
+               {
+                   known = {context.version, context.christmas};
+                   return make_listener(context);
+               }};
+    const hui::app::Shell one(fonts_, catalog_, library_, root_.string(), 0, makers_,
+                              {"01.500.000", true});
+    EXPECT_EQ(known.version, "01.500.000");
+    EXPECT_TRUE(known.christmas);
+    EXPECT_EQ(given->version, "01.500.000"); // and it stays so
+}
+
 TEST_F(ShellTest, AnAppOfOneDesignHasEveryButton)
 {
     const auto one = shell(1);

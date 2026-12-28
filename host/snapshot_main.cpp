@@ -985,10 +985,10 @@ int main(int argc, char **argv)
                                                                   : titles.state_dir + "/cases"},
                                           renderer.batch());
     }
-    hui::app::Shell shell(fonts, catalog, titles, data_root, renderer.glass_texture());
-    shell.set_version("host");
     // HUI_CHRISTMAS=1: ORION's Christmas look (snow over the sky).
-    shell.set_christmas(std::getenv("HUI_CHRISTMAS") != nullptr);
+    hui::app::Shell shell(fonts, catalog, titles, data_root, renderer.glass_texture(),
+                          hui::app::concept_registry(),
+                          {"host", std::getenv("HUI_CHRISTMAS") != nullptr});
 
     constexpr float kDt = 1.0f / 60.0f;
     // HUI_MANIFEST=<file.json>: describe every design and theme (host/manifest.cpp).

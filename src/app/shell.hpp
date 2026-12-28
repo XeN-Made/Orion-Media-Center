@@ -30,6 +30,16 @@ class Renderer;
 namespace hui::app
 {
 
+// What the app knows of itself, told before a design is made: some of what a
+// design does with it, it does once, as it is made or in its first frame (the
+// library removes the files of the update it came from, and shows a new player
+// around instead of telling them what is new).
+struct AppFacts
+{
+    std::string version = {}; // Context::version
+    bool christmas = false;   // Context::christmas
+};
+
 // Owns every design and shows one at a time.
 //
 //   L1 / R1    previous / next design (cross-fade and slide)
@@ -45,7 +55,7 @@ class Shell
     // switch and no design banner.
     Shell(const ui::Fonts &fonts, const demo::Catalog &catalog, const library::Library &library,
           std::string data_root, std::uint32_t glass_texture,
-          std::span<const ConceptFactory> designs = concept_registry());
+          std::span<const ConceptFactory> designs = concept_registry(), AppFacts facts = {});
 
     static Settings load_settings(const std::string &data_root);
     // True once a design asked for the app to close (see Context).
@@ -166,15 +176,6 @@ class Shell
     {
         return telemetry_;
     }
-    void set_christmas(bool christmas)
-    {
-        context_.christmas = christmas;
-    }
-    void set_version(std::string version)
-    {
-        version_ = std::move(version);
-        context_.version = version_;
-    }
 
     // ---- for the tour and tests ----
     std::size_t concept_count() const
@@ -288,7 +289,6 @@ class Shell
     gfx::DrawList chrome_;
     Feedback feedback_;
     std::uint32_t glass_texture_ = 0;
-    std::string version_;
     float banner_ = 0.0f; // seconds the switcher banner stays up
     tween::Spring banner_show_;
     bool info_open_ = false;

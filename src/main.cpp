@@ -468,6 +468,7 @@ int main()
     library::DecodedPictures decoded;
     int icons = 0;
     std::unique_ptr<app::Shell> built;
+    app::AppFacts facts;
     int warmed_generation = -1; // the generation full covers were matched for there
     const std::uint32_t glass_texture = renderer.glass_texture();
     // The start screen outlives the reading: it fades out over the library.
@@ -573,8 +574,10 @@ int main()
                                         orion::art_folder(prefs, titles.state_dir));
             warmed_generation = titles.generation;
         }
+        facts.version = read_content_version("/app0/sce_sys/param.json");
+        facts.christmas = orion::christmas_season(static_cast<std::int64_t>(std::time(nullptr)));
         built = std::make_unique<app::Shell>(fonts, catalog, titles, kDataRoot, glass_texture,
-                                             app::orion_registry());
+                                             app::orion_registry(), facts);
         boot_step("screen built");
         for (int i = 0; i < 3; ++i)
             built->update(InputFrame{}, 1.0f / 60.0f);
@@ -744,11 +747,8 @@ int main()
 
     boot_step("audio");
     app::Shell &shell = *built;
-    const std::string version = read_content_version("/app0/sce_sys/param.json");
-    shell.set_version(version);
-    shell.set_christmas(orion::christmas_season(static_cast<std::int64_t>(std::time(nullptr))));
-    sys::log("[HUI] version %s designs=%zu", version.empty() ? "unknown" : version.c_str(),
-             shell.concept_count());
+    sys::log("[HUI] version %s designs=%zu",
+             facts.version.empty() ? "unknown" : facts.version.c_str(), shell.concept_count());
 
     // A tour request turns this launch into an unattended validation run:
     // every design is shown with scripted input, pictures and a report are
