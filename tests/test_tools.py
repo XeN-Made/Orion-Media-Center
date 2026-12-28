@@ -323,6 +323,85 @@ class ToolTests(unittest.TestCase):
             text=True,
         )
 
+    # A stand-in for a GoogleTest program: ten tests, of which each part runs its share.
+    PROGRAM = """#!/bin/sh
+for argument; do case $argument in
+    --gtest_list_tests) echo Suite.; seq -f '  Test%g  # GetParam() = 1' "${TESTS:-10}"; exit ;;
+esac; done
+echo "part ${GTEST_SHARD_INDEX:-alone} of ${GTEST_TOTAL_SHARDS:-1}: $* in $TMPDIR" >>"$SAID"
+[ "${GTEST_SHARD_INDEX:-}" = "${LEAVES:-none}" ] && touch "$TMPDIR/left"
+[ "${GTEST_SHARD_INDEX:-}" = "${STOPS:-none}" ] && exit 0
+[ "${GTEST_SHARD_INDEX:-}" = "${FAILS:-none}" ] && echo "Suite.Test3 went wrong" && exit 1
+echo "[  PASSED  ] $((${TESTS:-10} / ${GTEST_TOTAL_SHARDS:-1})) tests."
+"""
+
+    def run_parts(self, *arguments, **values):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            program = folder / "unit_tests"
+            program.write_text(self.PROGRAM, encoding="utf-8")
+            program.chmod(0o755)
+            (folder / "said").touch()
+            environment = {**os.environ, "TMPDIR": directory, "SAID": str(folder / "said"),
+                           "TEST_SHARDS": "5", "TEST_SEED": "", **values}
+            run = subprocess.run(["bash", str(ROOT / "tools/run-tests.sh"), str(program), *arguments],
+                                 env=environment, check=False, capture_output=True, text=True)
+            said = sorted((folder / "said").read_text(encoding="utf-8").splitlines())
+            left = [found.name for found in folder.glob("orion-tests.*/*/*")]
+            return run, said, left
+
+    def test_the_tests_run_in_parts_that_add_up(self):
+        run, said, left = self.run_parts("--gtest_filter=Suite.*", TEST_SEED="4242")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("10 tests in 5 parts (order seed 4242)", run.stdout)
+        self.assertIn("10 tests passed in 5 parts", run.stdout)
+        self.assertEqual([line.split(":")[0] for line in said], [f"part {n} of 5" for n in range(5)])
+        for line in said:
+            self.assertIn("--gtest_shuffle --gtest_random_seed=4242 --gtest_filter=Suite.*", line)
+        # No two of them share a folder, and none is left when the tests left nothing in it.
+        self.assertEqual(len({line.split(" in ")[1] for line in said}), 5)
+        self.assertEqual(left, [])
+        self.assertNotIn("left files", run.stdout)
+
+    def test_a_part_that_fails_is_shown_and_fails_the_run(self):
+        run, said, _ = self.run_parts(FAILS="3")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Suite.Test3 went wrong", run.stdout)
+        self.assertIn("1 of 5 parts failed", run.stdout)
+        self.assertEqual(len(said), 5)
+
+    def test_a_part_that_ends_early_fails_the_run(self):
+        run, _, _ = self.run_parts(STOPS="2")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Only 8 of 10 tests ran", run.stdout)
+
+    def test_what_a_test_left_behind_is_kept_and_named(self):
+        run, _, left = self.run_parts(LEAVES="1")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("The tests left files in ", run.stdout)
+        self.assertEqual(left, ["left"])
+
+    def test_parts_run_without_networks_of_their_own_too(self):
+        with tempfile.TemporaryDirectory() as directory:
+            refuses = Path(directory) / "unshare"
+            refuses.write_text("#!/bin/sh\necho 'unshare failed: Operation not permitted' >&2\nexit 1\n",
+                               encoding="utf-8")
+            refuses.chmod(0o755)
+            run, said, _ = self.run_parts(PATH=directory + os.pathsep + os.environ["PATH"])
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run.stdout)
+        self.assertIn(", all on the network of this PC", run.stdout)
+        self.assertIn("10 tests passed in 5 parts", run.stdout)
+        self.assertEqual(len(said), 5)
+
+    def test_a_single_test_runs_as_it_is(self):
+        run, said, _ = self.run_parts(TESTS="1")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual([line.split(":")[0] for line in said], ["part alone of 1"])
+        self.assertIn("[  PASSED  ] 1 tests.", run.stdout)
+        run, said, _ = self.run_parts(TESTS="0")
+        self.assertEqual((run.returncode, said), (1, []))
+        self.assertIn("No test has that name", run.stderr)
+
     def test_package_check_finds_whose_pc_a_build_was_made_on(self):
         with tempfile.TemporaryDirectory() as directory:
             sandbox = Path(directory)

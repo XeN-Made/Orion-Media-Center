@@ -60,9 +60,12 @@ RUNTIME_INPUTS := tools/rebuild-libc.sh tools/build-host-tools.sh tools/ninja-bu
 HOST_UNIT_TEST := build/tests/unit_tests
 HOST_RACE_TEST := build/tests-race/unit_tests
 # The unit tests run in a new order every time, so that a test which leans on
-# what another left behind shows itself. The order's seed is printed;
-# TEST_SEED=<seed> runs that order again.
+# what another left behind shows itself, and in parts side by side. The order's
+# seed is printed; TEST_SEED=<seed> with as many parts (TEST_SHARDS) runs that
+# order again (tools/run-tests.sh).
 TEST_SEED ?=
+TEST_SHARDS ?=
+export TEST_SEED TEST_SHARDS
 
 .PHONY: all app build init doctor test test-deps test-unit test-race test-integration fuzz libc deps opengl host-snapshots fonts pacbrew pacbrew-list assets-check format format-check tidy lint check deploy undeploy clean distclean help
 
@@ -85,11 +88,10 @@ test-deps:
 
 test-unit:
 	@bash tools/build-tests.sh
-	@seed=$(TEST_SEED); seed=$${seed:-$$(( $$(date +%s) % 99999 + 1 ))}; \
-		printf '%s\n' "==> [test-unit] Running host-native GoogleTest application tests (order seed $$seed)"; \
-		ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=tests/unit/lsan.supp \
+	@printf '%s\n' '==> [test-unit] Running host-native GoogleTest application tests'
+	@ASAN_OPTIONS=detect_leaks=1 LSAN_OPTIONS=suppressions=tests/unit/lsan.supp \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-		$(HOST_UNIT_TEST) --gtest_brief=1 --gtest_shuffle --gtest_random_seed=$$seed $(GTEST_ARGS)
+		bash tools/run-tests.sh $(HOST_UNIT_TEST) $(GTEST_ARGS)
 
 # The same tests under ThreadSanitizer, which cannot share a build with the
 # address sanitizer: what two threads touch without a lock shows here. A
@@ -98,10 +100,8 @@ test-race:
 	@HOST_TEST_BUILD_DIR=build/tests-race \
 		HOST_TEST_SANITIZERS='-fsanitize=thread -fno-omit-frame-pointer -g1' \
 		bash tools/build-tests.sh
-	@seed=$(TEST_SEED); seed=$${seed:-$$(( $$(date +%s) % 99999 + 1 ))}; \
-		printf '%s\n' "==> [test-race] Running the GoogleTest suite under ThreadSanitizer (order seed $$seed)"; \
-		TSAN_OPTIONS=second_deadlock_stack=1 \
-		$(HOST_RACE_TEST) --gtest_brief=1 --gtest_shuffle --gtest_random_seed=$$seed $(GTEST_ARGS)
+	@printf '%s\n' '==> [test-race] Running the GoogleTest suite under ThreadSanitizer'
+	@TSAN_OPTIONS=second_deadlock_stack=1 bash tools/run-tests.sh $(HOST_RACE_TEST) $(GTEST_ARGS)
 
 test-integration:
 	@printf '%s\n' '==> [test-integration] Running host tooling integration tests'

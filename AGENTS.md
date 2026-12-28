@@ -264,8 +264,8 @@ navigation with a controller in hand.
   free port (`tests/unit/free_port.hpp`): `free_port()` where the test
   starts the server at once, a `HeldPort` where the code under test starts
   it later, so that nothing else is given the port in between. Every run
-  prints its order's seed; `make test-unit TEST_SEED=<seed>` runs that order
-  again.
+  prints its order's seed and in how many parts it ran, side by side;
+  `make test-unit TEST_SEED=<seed> TEST_SHARDS=<parts>` runs that order again.
 - Code that works on a thread of its own (the picture decoder, the copies,
   the downloads, the rescan, the SMB share) must pass `make test-race`, the
   same tests under ThreadSanitizer.

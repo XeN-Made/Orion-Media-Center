@@ -8,7 +8,7 @@ hardware can prove.
 | Command | Scope |
 | --- | --- |
 | `make test-deps` | Fetch and verify the pinned host-only GoogleTest source. |
-| `make test-unit` | Compile and run the host-native GoogleTest application tests, under the address and undefined-behaviour sanitizers, in a new random order each time. |
+| `make test-unit` | Compile and run the host-native GoogleTest application tests, under the address and undefined-behaviour sanitizers, in a new random order each time and in parts side by side. |
 | `make test-race` | The same tests built with ThreadSanitizer (in `build/tests-race`), for the code that runs on threads of its own. |
 | `make test-integration` | Exercise repository scripts through subprocesses and temporary files. |
 | `make test` | Run both host test suites. |
@@ -31,18 +31,24 @@ make test-unit GTEST_ARGS='--gtest_filter=AssetTextTest.MissingAssetUsesFallback
 ```
 
 The order of the tests changes with every run, so that a test which leans on
-what another left behind shows itself. Each run prints its order's seed; run
-the same order again with it:
+what another left behind shows itself. The tests run in parts side by side
+(`tools/run-tests.sh`), one a core and eight at most: one after the other they
+take a quarter of an hour. Each part has a temporary folder of its own and,
+where the system lets everyone make one, a network of its own. A run prints its
+order's seed and the number of parts; the same two run that order again:
 
 ```bash
-make test-unit TEST_SEED=4242
+make test-unit TEST_SEED=4242 TEST_SHARDS=8
 ```
+
+`TEST_SHARDS=1` runs them in one program, with its output as it comes. What each
+part said is in `build/tests/parts/`.
 
 A test that starts a server takes a free port (`tests/unit/free_port.hpp`),
 never a number written in the test: two runs of the suite on one machine (the
 tests and the race check, two checkouts) would fight over it.
 
-`make test-race` takes the same two variables. ThreadSanitizer and the
+`make test-race` takes the same variables. ThreadSanitizer and the
 address sanitizer cannot share a program, which is why the race check is a
 build of its own; it reports two threads touching the same memory without a
 lock between them, even when the run happened to go well.

@@ -139,6 +139,11 @@ jobs:
       - name: Lint source and metadata
         run: LINT_SKIP_TIDY=1 make lint
 
+      # The tests run in parts side by side, each with a network of its own (tools/run-tests.sh),
+      # which this image's AppArmor keeps from a user who is not root.
+      - name: Let the parts of the tests have networks of their own
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Run host GoogleTest suite
         run: make test-unit
 
@@ -219,7 +224,7 @@ jobs:
   race:
     name: Race check
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CCACHE_DIR: ${{ github.workspace }}/.deps/ccache
       CCACHE_MAXSIZE: 500M
@@ -248,6 +253,9 @@ jobs:
       # mapping"); 28 bits is what it is known to work with.
       - name: Narrow address space randomisation
         run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Let the parts of the tests have networks of their own
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Run host GoogleTest suite under ThreadSanitizer
         run: BUILD_JOBS=$(nproc) USE_CCACHE=1 make test-race
