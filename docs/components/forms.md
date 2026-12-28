@@ -94,8 +94,31 @@ without moving the focus: a screen whose focus is elsewhere, such as a rail
 beside the form, lets the right stick look through the rows. The focus is not
 kept in view until it next moves.
 
+Read-only rows and titles before the first row the focus can be on, and after
+the last, come into view with it, as far as there is room beside it. Where there
+are more of them than fit, up and down go on through them, a row at a time, and
+back the same way. A row scrolled out of sight is not edited blindly: the first
+press on it brings it back into view.
+
+A form that is built anew under the player (`clear()` and the `add_*` again,
+because something it shows has changed) goes back to where they were:
+`const Form::Place place = form.place();`, build, `form.restore(place);`. The
+row in focus is found again by its id, or by its place where the id is gone.
+Where an id is only a row's number in a list that may change, give the row a
+`key` that says what it is about (`row.key = "tab:" + tab.key;`): it is found
+again by that first.
+
+With `description_lines` above 1 the lines are counted once there are fonts,
+which the first draw brings; `measure(fonts)` before it lets a form open with
+its first row unfolded as far as it goes.
+
 `help_text()` is the focused row's description, for a help area of the screen's
 own: turn `description_inline` off and draw it where you like.
+
+A left or right that is still held as the form comes into focus
+(`set_active(true)`) or as its rows come in (`enter()`) was pressed for
+something else, such as going from a rail to the form beside it: it changes no
+value until it is pressed anew.
 
 `uses_horizontal()` says whether the focused row answers left and right itself.
 On a row that does not (an action, a read-only row) `handle` returns
@@ -113,11 +136,11 @@ column there, and only there.
 | `panel_padding` | 14 | Space between the panel and the rows (`panel`) |
 | `label_ratio` | 0.44 | The label column's share of a row; where controls start when `values_right` is off |
 | `label_width` | 0 | The label column in pixels; above 0 it replaces the ratio |
-| `control_width` | 320 | Width of choices and sliders |
+| `control_width` | 320 | Width of choices and sliders. A choice takes more for a long option, and less beside a long label, as far as there is room; what still does not fit is written a little smaller |
 | `stepper_width` | 196 | Width of steppers |
 | `toggle_width`, `toggle_height` | 76, 40 | Size of a switch |
 | `slider_height` | 34 | Height of a slider (its thumb) |
-| `number_width` | 86 | Room kept for a slider's number, so the track never moves |
+| `number_width` | 86 | Room kept for a slider's number, so the track never moves; more where the number at either end needs it |
 | `label_size` | 26 | Row labels |
 | `value_size` | 24 | Values, numbers, "On" / "Off" |
 | `header_size` | 18 | Section titles |
@@ -132,6 +155,8 @@ column there, and only there.
 | `toggle_text` | true | "On" / "Off" beside a switch |
 | `on_text`, `off_text` | "On", "Off" | Those two words |
 | `description_inline` | true | The focused row unfolds to show its description |
+| `description_lines` | 1 | On at most this many lines: the row unfolds as far as its text needs. What is left over ends in "..." |
+| `describe_values` | true | Read-only rows that the focus skips show their description all the time, since nothing would unfold it; rows on end that share one show it once |
 | `trailing_marked` | false | `form.trailing` draws only the rows marked `own_control`; the others keep their text and chevron |
 | `scroll_thumb` | true | A thumb at the right edge when the form overflows |
 | `stepper_buttons` | surface | `StepperButtons::surface` (two small buttons) or `plain` (bare signs) |

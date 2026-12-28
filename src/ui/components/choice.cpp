@@ -106,6 +106,17 @@ void ChoicePicker::draw(Canvas &canvas) const
     draw(canvas, style, bounds_, focus_.value);
 }
 
+float ChoicePicker::natural_width(const Painter &paint, const ChoiceStyle &look) const
+{
+    if (option)
+        return 0.0f;
+    float widest = 0.0f;
+    for (const std::string &text : options_)
+        widest = std::max(widest, paint.label_width(text, look.value_size));
+    // The room at each side is the arrow's; a pixel for the sums' rounding.
+    return widest + 4.0f * look.arrow_inset + 1.0f;
+}
+
 void ChoicePicker::draw(Canvas &canvas, const ChoiceStyle &look, const Rect &rect,
                         float focus) const
 {
@@ -158,11 +169,15 @@ void ChoicePicker::draw(Canvas &canvas, const ChoiceStyle &look, const Rect &rec
         list.push_opacity(opacity);
         list.push_transform(1.0f, 0.0f, 0.0f, dx, 0.0f);
         if (option)
+        {
             option(canvas, {area.x, area.y, area.w, 2.0f * (cy - area.y)}, index, focus);
+        }
         else
-            paint.label(fit_label(paint, options_[static_cast<std::size_t>(index)], look.value_size,
-                                  area.w),
-                        area.cx(), baseline, look.value_size, ink, gfx::Align::center);
+        {
+            const FittedText text = shrink_label(paint, options_[static_cast<std::size_t>(index)],
+                                                 look.value_size, area.w);
+            paint.label(text.text, area.cx(), baseline, text.size, ink, gfx::Align::center);
+        }
         list.pop_transform();
         list.pop_opacity();
     };

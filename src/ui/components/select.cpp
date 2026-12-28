@@ -103,6 +103,21 @@ float Select::row_size() const
     return described_ ? style.described_height : style.row_height;
 }
 
+// The panel's width with every option whole, as ListView lays a row out.
+float Select::natural_width(const Painter &paint) const
+{
+    float widest = 0.0f;
+    for (const SelectOption &option : options_)
+    {
+        const float dot = style.leading_width <= 0.0f && option.swatch.a > 0.0f ? 34.0f : 0.0f;
+        widest = std::max(widest, paint.label_width(option.label, style.option_size) + dot);
+    }
+    const float lead = style.leading_width > 0.0f ? style.leading_width + 18.0f : 0.0f;
+    const float mark = style.check ? row_size() : 0.0f; // a square at the row's end
+    // The scroll thumb's room too, and a pixel for the sums' rounding.
+    return widest + lead + mark + 2.0f * (style.row_padding + style.popover_padding) + 11.0f;
+}
+
 // Below the field, or above it when the list does not fit below and there is
 // more room above; then as many rows as that side has room for.
 Select::Placement Select::place() const
@@ -124,7 +139,8 @@ Select::Placement Select::place() const
     while (rows > 2 && height_for(rows) > room)
         --rows;
     out.rows = rows;
-    const float w = style.popover_width > 0.0f ? style.popover_width : field.w;
+    const float w = style.popover_width > 0.0f ? style.popover_width
+                                               : std::max(field.w, std::min(natural_, limits_.w));
     const float h = height_for(rows);
     const float x = std::clamp(field.x, limits_.x, std::max(limits_.x, limits_.x + limits_.w - w));
     out.panel = {
@@ -151,10 +167,7 @@ void Select::sync()
 {
     ListStyle &to = list_.style;
     to.theme = style.theme;
-    // The rows sit on the popover's panel: a list without a panel of its own
-    // would take the page's text colours, which differ in some themes.
-    to.theme.page_text = style.theme.text;
-    to.theme.page_text_muted = style.theme.text_muted;
+    to.on_page = false; // the rows sit on the popover's panel
     to.sounds = style.sounds;
     // Picking and closing are this component's to announce.
     to.sounds.activate = audio::Cue::count;
@@ -313,6 +326,7 @@ void Select::draw(Canvas &canvas) const
     const Theme &theme = style.theme;
     gfx::DrawList &list = canvas.list;
     Painter paint(list, canvas.fonts, theme, canvas.glass);
+    natural_ = natural_width(paint);
     const float focus = focus_.value;
     const bool above = style.label == SelectLabel::above && !label_.empty();
     if (above)
@@ -350,12 +364,12 @@ void Select::draw(Canvas &canvas) const
     {
         // The label keeps at most half the field; the value gets the rest.
         const float room = std::max(right - left, 40.0f);
-        const std::string name = fit_label(paint, label_, style.value_size, room * 0.5f);
-        const float used = paint.label(name, left, baseline, style.value_size, theme.text_muted);
+        const FittedText name = shrink_label(paint, label_, style.value_size, room * 0.5f);
+        const float used = paint.label(name.text, left, baseline, name.size, theme.text_muted);
         const float value_room = std::max(room - used - 24.0f, 30.0f);
+        const FittedText shown = shrink_label(paint, text, style.value_size, value_room);
         float end = right;
-        end -= paint.label(fit_label(paint, text, style.value_size, value_room), end, baseline,
-                           style.value_size, ink, gfx::Align::right);
+        end -= paint.label(shown.text, end, baseline, shown.size, ink, gfx::Align::right);
         if (chosen && options_[static_cast<std::size_t>(index_)].swatch.a > 0.0f)
             list.circle(end - 20.0f, box.cy(), 8.0f,
                         options_[static_cast<std::size_t>(index_)].swatch);
@@ -368,8 +382,9 @@ void Select::draw(Canvas &canvas) const
                         options_[static_cast<std::size_t>(index_)].swatch);
             left += 30.0f;
         }
-        paint.label(fit_label(paint, text, style.value_size, std::max(right - left, 40.0f)), left,
-                    baseline, style.value_size, ink);
+        const FittedText shown =
+            shrink_label(paint, text, style.value_size, std::max(right - left, 40.0f));
+        paint.label(shown.text, left, baseline, shown.size, ink);
     }
 
     if (style.focus_ring && !ring_first)

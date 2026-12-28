@@ -38,6 +38,9 @@ struct FormRow
     std::string label;
     std::string description; // shown while the row is focused, and by help_text()
     bool disabled = false;   // focusable and dimmed; every input is refused
+    // What the row is about, where its id is only its place in a list that
+    // may change: restore() finds the row by it.
+    std::string key;
 
     // ---- toggle ----
     bool on = false;
@@ -78,12 +81,14 @@ struct FormStyle : ComponentStyle
     float panel_padding = 14.0f;  // between the panel and the rows (panel = true)
     float label_ratio = 0.44f;    // the label column's share of a row ...
     float label_width = 0.0f;     // ... or its width in pixels, when above 0
-    float control_width = 320.0f; // choices and sliders
+    float control_width = 320.0f; // choices and sliders; a choice takes more for a long
+                                  // option and less beside a long label, as far as they fit
     float stepper_width = 196.0f;
     float toggle_width = 76.0f;
     float toggle_height = 40.0f;
     float slider_height = 34.0f;
     float number_width = 86.0f; // room kept for a slider's number, so the track never moves
+                                // (more where the number at either end needs it)
     // ---- type ----
     float label_size = 26.0f;
     float value_size = 24.0f;
@@ -100,6 +105,9 @@ struct FormStyle : ComponentStyle
                                     // start where the label column ends
     bool toggle_text = true;        // "On" / "Off" beside a switch
     bool description_inline = true; // the focused row unfolds to show its description
+    int description_lines = 1;      // ... on at most this many lines, as it needs them
+    bool describe_values = true;    // read-only rows the focus skips show theirs all the time:
+                                    // nothing would unfold them (rows on end that share one, once)
     bool scroll_thumb = true;       // shown only when the form overflows
     StepperButtons stepper_buttons = StepperButtons::surface;
     bool trailing_marked = false; // Form::trailing draws only rows with own_control
@@ -121,8 +129,9 @@ struct FormStyle : ComponentStyle
 };
 
 // A settings form: typed rows in sections, one highlight that glides between
-// them, spring scrolling with faded edges. Up and down move; left, right and
-// confirm edit the focused row.
+// them, spring scrolling with faded edges. Up and down move, and scroll on
+// through read-only rows past the last one the focus can be on; left, right
+// and confirm edit the focused row.
 //
 //   enum { kHdr, kResolution, kMusic, kReset };
 //   ui::Form form;
@@ -199,6 +208,10 @@ class Form
     {
         return bounds_;
     }
+    // How many lines a description takes is measured, which needs fonts: the
+    // first draw brings them. Called before it, this lets a form open with
+    // its first row unfolded as far as it goes.
+    void measure(const Fonts &fonts);
     // changed: a value changed; activated: an action row was confirmed
     // (changed_id() names the row for both); moved, refused, cancelled as
     // everywhere. Left and right on a row that has no use for them return
@@ -217,6 +230,22 @@ class Form
     // Moves the focus without sound; snap skips the glide (use it on open).
     void set_focus(int index, bool snap = true);
     void focus_row(int id, bool snap = true);
+    // Where the player is in the rows. A form that is built anew under them
+    // (clear() and the add_* again, because something it shows has changed)
+    // goes back to it: to the row in focus by its key when it has one, else
+    // by its id, or by its place where that is gone, with the view as far
+    // down as it was.
+    struct Place
+    {
+        std::string key;
+        int id = -1;
+        int index = 0;
+        float scroll = 0.0f;
+        bool looking = false;
+        int past = 0;
+    };
+    Place place() const;
+    void restore(const Place &place);
     // The id of the row the last changed or activated event was about.
     int changed_id() const
     {
@@ -227,8 +256,12 @@ class Form
     bool uses_horizontal() const;
     // The focused row's description, for a help area of the screen's own.
     const std::string &help_text() const;
+    // A direction still held as the form comes into focus, or as its rows
+    // come in (enter()), was pressed for something else: it changes no value
+    // until it is pressed anew.
     void set_active(bool active)
     {
+        held_over_ = held_over_ || (active && !active_);
         active_ = active;
     }
     // Replays the entrance animation.
@@ -242,6 +275,7 @@ class Form
     void scroll_by(float pixels);
     // What a slider row shows for its value ("70 %").
     std::string slider_text(const FormRow &row) const;
+    std::string slider_text(const FormRow &row, float value) const;
 
   private:
     FormRow &add(FormRowKind kind, int id, std::string label);
@@ -252,10 +286,15 @@ class Form
     float type(float size) const;
     float base_size(int index) const;
     float fold_size(int index) const;
+    bool stands_open(int index) const;
+    void count_lines(const Painter &paint, int index);
+    std::vector<std::string> description_of(const Painter &paint, const FormRow &row) const;
     float target_top(int index) const;
     float target_height() const;
     void layout();
     void retarget(bool snap);
+    bool look_past(int direction);
+    bool focus_in_view() const;
     Event edit(FormRow &row, int direction, const InputFrame &input, Feedback &feedback);
     Event flip(FormRow &row, bool on, Feedback &feedback, float x);
     ChoiceStyle choice_style() const;
@@ -266,17 +305,21 @@ class Form
 
     std::deque<FormRow> rows_; // a deque: add_* must not move the rows already returned
     std::vector<float> tops_;  // where each row is now, description folds included
+    std::vector<int> lines_;   // each description's lines, counted once its row had the focus
     gfx::Rect bounds_{0.0f, 0.0f, 800.0f, 600.0f};
     int focus_ = -1;
     int changed_id_ = 0;
     int held_ = 0;
+    bool held_over_ = false; // no direction was pressed since the form came into focus
     bool active_ = true;
     bool settle_ = false; // rows were added: the next update snaps instead of gliding
     float age_ = 10.0f;
     Highlight highlight_;
     Scroller scroll_;
     bool looking_ = false; // scrolled by hand: the focus is not kept in view until it moves
+    int past_ = 0;         // rows scrolled past the focus with up and down, positive below it
     tween::Spring active_amount_{1.0f, 0.0f, 1.0f};
+    mutable const Fonts *fonts_ = nullptr; // those of the last draw or measure()
 };
 
 } // namespace hui::ui

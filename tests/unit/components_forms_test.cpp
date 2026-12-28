@@ -8,7 +8,10 @@
 #include "ui/components/stepper.hpp"
 #include "ui/components/text_field.hpp"
 
+#include <algorithm>
 #include <gtest/gtest.h>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -86,6 +89,31 @@ class ComponentsForms : public hui::testing::ComponentFixture
     Form form_;
 };
 
+// A direction that is held as the focus comes to the form, or as its rows
+// come in, was pressed for something else: its repeats change no value.
+TEST_F(ComponentsForms, LeavesADirectionHeldSinceBeforeAlone)
+{
+    form_.focus_row(kFine);
+    form_.set_active(false);
+    form_.set_active(true);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(send(repeat(Direction::right)), Event::none);
+    EXPECT_FLOAT_EQ(form_.slider_value(kFine), 0.0f);
+    EXPECT_TRUE(feedback_.cues.empty());
+    // A press of its own changes it, and so do that one's repeats.
+    EXPECT_EQ(send(nav(Direction::right)), Event::changed);
+    EXPECT_EQ(send(repeat(Direction::right)), Event::changed);
+    EXPECT_FLOAT_EQ(form_.slider_value(kFine), 2.0f);
+    form_.set_active(true); // it had the focus: nothing new
+    EXPECT_EQ(send(repeat(Direction::right)), Event::changed);
+    form_.enter();
+    EXPECT_EQ(send(repeat(Direction::right)), Event::none);
+    EXPECT_FLOAT_EQ(form_.slider_value(kFine), 3.0f);
+    // Down may go on: it moves the focus and changes nothing.
+    form_.focus_row(kSwitch);
+    EXPECT_EQ(send(repeat(Direction::down)), Event::moved);
+}
+
 TEST_F(ComponentsForms, FocusSkipsHeadersAndReadOnlyRows)
 {
     EXPECT_EQ(form_.focus_id(), kSwitch);
@@ -123,6 +151,285 @@ TEST_F(ComponentsForms, ScrollByMovesTheRowsNotTheFocus)
     for (int i = 0; i < 60; ++i)
         form_.update(kFrame);
     EXPECT_NEAR(form_.row_rect(1).y, top, 1.0f);
+}
+
+// Rows the focus skips stand before the first it can be on and after the
+// last: they come into view with it. Where there are more of them than fit,
+// up and down go on through them, a row at a time, and back the same way.
+TEST_F(ComponentsForms, ReadOnlyRowsAtTheEndsAreSeen)
+{
+    constexpr float kTop = 100.0f;
+    constexpr float kEnd = kTop + 260.0f;
+    const auto build = [this](int before, int after)
+    {
+        form_.clear();
+        form_.add_header("About");
+        for (int i = 0; i < before; ++i)
+            form_.add_value(100 + i, "Before", "Read only");
+        for (int i = 0; i < 6; ++i)
+            form_.add_toggle(1 + i, "Switch", false);
+        for (int i = 0; i < after; ++i)
+            form_.add_value(200 + i, "After", "Read only");
+        form_.focus_row(1);
+        for (int i = 0; i < 60; ++i)
+            form_.update(kFrame);
+    };
+    const auto whole = [&](int index)
+    {
+        const hui::gfx::Rect row = form_.row_rect(index);
+        return row.y > kTop - 0.5f && row.y + row.h < kEnd + 0.5f;
+    };
+    build(1, 2);
+    EXPECT_TRUE(whole(0)); // the section's title
+    EXPECT_TRUE(whole(1));
+    EXPECT_TRUE(whole(form_.focus()));
+    EXPECT_EQ(send(nav(Direction::up)), Event::refused); // nothing further up
+    for (int i = 0; i < 5; ++i)
+        send(nav(Direction::down));
+    EXPECT_EQ(form_.focus_id(), 6);
+    EXPECT_TRUE(whole(form_.focus()));
+    EXPECT_TRUE(whole(form_.row_count() - 1));
+    EXPECT_EQ(send(nav(Direction::down)), Event::refused);
+    for (int i = 0; i < 5; ++i)
+        send(nav(Direction::up));
+    EXPECT_TRUE(whole(0));
+
+    build(9, 9);
+    EXPECT_TRUE(whole(form_.focus()));
+    EXPECT_FALSE(whole(0));
+    const float opened = form_.row_rect(form_.focus()).y;
+    int up = 0;
+    while (send(nav(Direction::up)) == Event::moved && ++up < 20)
+    {
+        EXPECT_TRUE(asked(Cue::focus));
+        EXPECT_EQ(form_.focus_id(), 1);
+    }
+    EXPECT_EQ(up, 8);
+    EXPECT_TRUE(asked(Cue::error));
+    EXPECT_TRUE(whole(0));
+    EXPECT_FALSE(whole(form_.focus()));
+    for (int i = 0; i < 8; ++i)
+    {
+        EXPECT_FALSE(whole(form_.focus()) && i == 0);
+        EXPECT_EQ(send(nav(Direction::down)), Event::moved);
+        EXPECT_EQ(form_.focus_id(), 1);
+    }
+    EXPECT_NEAR(form_.row_rect(form_.focus()).y, opened, 0.5f); // back where it was
+    for (int i = 0; i < 5; ++i)
+        EXPECT_EQ(send(nav(Direction::down)), Event::moved);
+    EXPECT_EQ(form_.focus_id(), 6);
+    EXPECT_TRUE(whole(form_.focus()));
+    EXPECT_FALSE(whole(form_.row_count() - 1));
+    while (send(nav(Direction::down)) == Event::moved)
+        EXPECT_EQ(form_.focus_id(), 6);
+    EXPECT_TRUE(whole(form_.row_count() - 1));
+    // The row in focus is out of sight: Cross and the sides show it again
+    // first, and change nothing.
+    EXPECT_FALSE(whole(form_.focus()));
+    EXPECT_EQ(send(press(Action::confirm)), Event::moved);
+    EXPECT_FALSE(form_.toggle_value(6));
+    EXPECT_TRUE(whole(form_.focus()));
+    EXPECT_EQ(send(press(Action::confirm)), Event::changed);
+    EXPECT_TRUE(form_.toggle_value(6));
+    form_.scroll_by(-100000.0f); // by the right stick, the same
+    EXPECT_EQ(send(nav(Direction::left)), Event::moved);
+    EXPECT_TRUE(form_.toggle_value(6));
+    EXPECT_EQ(send(nav(Direction::left)), Event::changed);
+}
+
+// Built anew with a row more or less above it, a form goes back to the row
+// the player was on, where it was on screen; to the one in its place when
+// it is gone.
+TEST_F(ComponentsForms, ItsPlaceIsKeptWhenItIsBuiltAnew)
+{
+    const auto build = [this](bool news, int gone)
+    {
+        form_.clear();
+        form_.add_header("About");
+        if (news)
+            form_.add_action(50, "Install the update");
+        for (int i = 1; i <= 9; ++i)
+        {
+            if (i != gone)
+                form_.add_toggle(i, "Switch", false);
+        }
+        form_.set_bounds({100.0f, 100.0f, 800.0f, 260.0f});
+    };
+    build(false, 0);
+    form_.focus_row(1);
+    for (int i = 0; i < 7; ++i)
+        send(nav(Direction::down));
+    send(nav(Direction::up));
+    send(nav(Direction::up)); // the row is at the view's top now
+    EXPECT_EQ(form_.focus_id(), 6);
+    const float at = form_.row_rect(form_.focus()).y;
+
+    Form::Place place = form_.place();
+    build(false, 0);
+    form_.restore(place);
+    EXPECT_EQ(form_.focus_id(), 6);
+    EXPECT_NEAR(form_.row_rect(form_.focus()).y, at, 0.5f);
+    form_.update(kFrame);
+    EXPECT_NEAR(form_.row_rect(form_.focus()).y, at, 0.5f);
+
+    place = form_.place();
+    build(true, 0);
+    form_.restore(place);
+    form_.update(kFrame);
+    EXPECT_EQ(form_.focus_id(), 6); // not the one that has its place now
+    const hui::gfx::Rect row = form_.row_rect(form_.focus());
+    EXPECT_GE(row.y, 100.0f - 0.5f);
+    EXPECT_LE(row.y + row.h, 360.0f + 0.5f);
+
+    place = form_.place();
+    build(true, 6);
+    form_.restore(place);
+    EXPECT_EQ(form_.focus_id(), 7);
+
+    // Looked down the rows by hand: they stay where they are.
+    form_.set_focus(1);
+    form_.scroll_by(150.0f);
+    for (int i = 0; i < 60; ++i)
+        form_.update(kFrame);
+    const float seen = form_.row_rect(5).y;
+    place = form_.place();
+    build(true, 6);
+    form_.restore(place);
+    for (int i = 0; i < 60; ++i)
+        form_.update(kFrame);
+    EXPECT_NEAR(form_.row_rect(5).y, seen, 0.5f);
+
+    // Rows of a list, by their places in it: found by what they are about.
+    const auto list = [this](const std::vector<const char *> &names)
+    {
+        form_.clear();
+        int id = 100;
+        for (const char *name : names)
+            form_.add_toggle(id++, name, false).key = name;
+        form_.set_bounds({100.0f, 100.0f, 800.0f, 260.0f});
+    };
+    list({"Beta", "Gamma", "Delta"});
+    form_.focus_row(101);
+    place = form_.place();
+    list({"Alpha", "Beta", "Gamma", "Delta"});
+    form_.restore(place);
+    EXPECT_EQ(form_.focus_id(), 102);
+    list({"Beta", "Delta"}); // gone: whatever has its place
+    form_.restore(place);
+    EXPECT_EQ(form_.focus_id(), 101);
+
+    form_.clear();
+    form_.restore(place); // nothing to go back to
+    EXPECT_EQ(form_.focus_id(), -1);
+}
+
+// A description longer than its line takes as many as description_lines
+// lets it, and the row and the highlight unfold that far; a short one takes
+// one. By default there is one, and what does not fit is cut.
+// A read-only row is never in focus, so nothing would unfold what explains
+// it: it always shows. Rows on end with the same words say them once.
+TEST_F(ComponentsForms, AReadOnlyRowAlwaysShowsWhatExplainsIt)
+{
+    Form form;
+    form.add_action(1, "Scan");
+    form.add_value(2, "Address", "http://10.0.0.7").description = "Open it on a phone";
+    form.add_value(3, "First folder", "/one").description = "Built in";
+    form.add_value(4, "Second folder", "/two").description = "Built in";
+    form.add_action(5, "Add a folder").description = "Pick one";
+    form.set_bounds({100.0f, 100.0f, 900.0f, 700.0f});
+    const auto shown = [&](const std::string &text)
+    {
+        for (int i = 0; i < 40; ++i)
+            form.update(kFrame);
+        hui::ui::Canvas frame = canvas();
+        list_.keep_text(true);
+        form.draw(frame);
+        const std::vector<std::string> &texts = list_.kept_text();
+        return std::count(texts.begin(), texts.end(), text);
+    };
+    EXPECT_EQ(shown("Open it on a phone"), 1);
+    EXPECT_EQ(shown("Built in"), 1);
+    EXPECT_EQ(shown("Pick one"), 0) << "a row that can be in focus waits for it";
+    const float bare = form.row_rect(0).h;
+    EXPECT_GT(form.row_rect(1).h, bare + 10.0f);
+    EXPECT_NEAR(form.row_rect(2).h, bare, 0.5f);
+    EXPECT_GT(form.row_rect(3).h, bare + 10.0f);
+    EXPECT_NEAR(form.row_rect(2).y, form.row_rect(1).y + form.row_rect(1).h + form.style.gap, 0.5f);
+
+    // The rows are where they are drawn: the last one's end is in view.
+    form.set_bounds({100.0f, 100.0f, 900.0f, 200.0f});
+    send(form, nav(Direction::down));
+    EXPECT_EQ(form.focus_id(), 5);
+    EXPECT_EQ(shown("Pick one"), 1);
+    EXPECT_LE(form.row_rect(4).y + form.row_rect(4).h, 300.5f);
+
+    form.style.focus_values = true; // the focus unfolds them, then
+    form.set_bounds({100.0f, 100.0f, 900.0f, 700.0f});
+    form.set_focus(0);
+    EXPECT_EQ(shown("Built in"), 0);
+    form.style.focus_values = false;
+    form.style.describe_values = false;
+    EXPECT_EQ(shown("Built in"), 0);
+}
+
+TEST_F(ComponentsForms, ALongDescriptionUnfoldsWhole)
+{
+    const std::string text = "What the first choice does is told here at some length, so that it "
+                             "goes on for more than the one line there is room for in a form that "
+                             "is only so wide, and a little further still";
+    form_.row(kChoice)->description = text;
+    const auto described = [&]
+    {
+        for (int i = 0; i < 40; ++i)
+            form_.update(kFrame);
+        hui::ui::Canvas frame = canvas();
+        list_.keep_text(true);
+        form_.draw(frame);
+        // What is drawn between the row's label and the next row's.
+        const std::vector<std::string> &texts = list_.kept_text();
+        std::string shown;
+        const float next = form_.row_rect(form_.focus() + 1).y;
+        const float line = form_.row_rect(form_.focus()).y + form_.style.row_height * 0.8f;
+        for (std::size_t i = 0; i < texts.size(); ++i)
+        {
+            const float at = list_.kept_text_at()[i].y;
+            if (at > line && at < next)
+                shown += (shown.empty() ? "" : " ") + texts[i];
+        }
+        return shown;
+    };
+    const float bare = form_.row_rect(2).h;
+    EXPECT_EQ(described(), "What the switch does");
+    const float one = form_.row_rect(1).h;
+    EXPECT_GT(one, bare);
+    send(nav(Direction::down));
+    EXPECT_TRUE(described().ends_with("..."));
+    EXPECT_NEAR(form_.row_rect(2).h, one, 0.5f);
+
+    form_.style.description_lines = 4;
+    described(); // the fonts are known from here on
+    EXPECT_EQ(described(), text);
+    const float unfolded = form_.row_rect(2).h;
+    EXPECT_GT(unfolded, one + 1.9f * form_.style.description_size);
+    EXPECT_NEAR(form_.row_rect(3).y, form_.row_rect(2).y + unfolded + form_.style.gap, 0.5f);
+    send(nav(Direction::up));
+    EXPECT_EQ(described(), "What the switch does");
+    EXPECT_NEAR(form_.row_rect(1).h, one, 0.5f);
+
+    form_.style.description_lines = 2;
+    send(nav(Direction::down));
+    EXPECT_TRUE(described().ends_with("..."));
+    EXPECT_LT(form_.row_rect(2).h, unfolded);
+
+    // Told its fonts beforehand, a form opens as it stays.
+    Form fresh;
+    fresh.style.description_lines = 4;
+    fresh.add_toggle(kSwitch, "Switch", false).description = text;
+    fresh.add_action(kAction, "Action");
+    fresh.set_bounds({100.0f, 100.0f, 800.0f, 600.0f});
+    fresh.measure(fonts_);
+    fresh.update(kFrame);
+    EXPECT_NEAR(fresh.row_rect(0).h, unfolded, 0.5f);
 }
 
 TEST_F(ComponentsForms, ToggleFlipsWithConfirmAndDirections)

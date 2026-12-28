@@ -64,7 +64,7 @@ struct SelectStyle : ComponentStyle
     float leading_width = 0.0f;     // room reserved for the `leading` slot
     float popover_padding = 10.0f;  // between the panel and the rows
     float popover_gap = 8.0f;       // between the field and the panel
-    float popover_width = 0.0f;     // 0: as wide as the field
+    float popover_width = 0.0f;     // 0: as wide as the field, or as its longest option needs
     HighlightStyle highlight;       // the list's gliding highlight
     bool check = true;              // a check mark on the current option
     bool frosted = true;            // glass themes blur what is behind the panel
@@ -193,6 +193,7 @@ class Select
     };
     Placement place() const;
     float row_size() const;
+    float natural_width(const Painter &paint) const;
     void sync();
     Event step(int direction, const InputFrame &input, Feedback &feedback);
 
@@ -205,6 +206,9 @@ class Select
     bool described_ = false; // an option has a second line
     bool active_ = false;
     bool open_ = false;
+    // The list's width with its longest option whole: measured as the field
+    // is drawn, which is where the fonts arrive.
+    mutable float natural_ = 0.0f;
     float laid_row_ = 0.0f; // the row size and gap the list was last laid out with
     float laid_gap_ = 0.0f;
     ListView list_;

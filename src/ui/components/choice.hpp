@@ -103,6 +103,9 @@ class ChoicePicker
                const ChoiceStyle &look, float x, Pulse &refusal);
     void update(float dt, const ComponentStyle &look);
     void draw(Canvas &canvas, const ChoiceStyle &look, const gfx::Rect &rect, float focus) const;
+    // How wide the picker is with its longest option whole; 0 when a slot
+    // draws the options.
+    float natural_width(const Painter &paint, const ChoiceStyle &look) const;
 
   private:
     std::vector<std::string> options_;

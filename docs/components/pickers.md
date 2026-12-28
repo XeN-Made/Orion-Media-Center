@@ -106,7 +106,7 @@ API: `set_label`, `set_placeholder` (shown while the index is -1),
 | `leading_width` | 0 | Room reserved for the `leading` slot in every row |
 | `popover_padding` | 10 | Space between the panel and the rows |
 | `popover_gap` | 8 | Space between the field and the panel |
-| `popover_width` | 0 | Width of the panel; 0 is the field's width |
+| `popover_width` | 0 | Width of the panel; 0 is the field's width, or as much as the longest option needs |
 | `highlight` | tint | The list's gliding highlight (`HighlightStyle`) |
 | `check` | true | A check mark on the current option |
 | `frosted` | true | Glass themes blur what is behind the panel (other themes use a solid panel) |

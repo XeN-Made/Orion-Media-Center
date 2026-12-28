@@ -4,6 +4,8 @@
 
 #include "ui/components/form.hpp"
 
+#include "ui/components/overlay.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -19,6 +21,12 @@ namespace
 {
 
 const std::string kNoText;
+
+constexpr float kDescriptionRoom = 1.5f; // under a row for the first line, in type sizes
+constexpr float kDescriptionStep = 1.3f; // for each one after it
+constexpr float kLight = 12.0f;          // around the row in focus: its ring or glow
+constexpr float kLabelGap = 18.0f;       // between a label and its control or value
+constexpr float kNumberGap = 8.0f;       // between a slider and its number
 
 // Where a slider's value sits between its limits, 0..1.
 float fraction(const FormRow &row)
@@ -104,8 +112,10 @@ void Form::clear()
 {
     rows_.clear();
     tops_.clear();
+    lines_.clear();
     focus_ = -1;
     held_ = 0;
+    past_ = 0;
     scroll_.position.snap(0.0f);
 }
 
@@ -205,11 +215,16 @@ void Form::set_disabled(int id, bool disabled)
 
 std::string Form::slider_text(const FormRow &row) const
 {
+    return slider_text(row, row.value);
+}
+
+std::string Form::slider_text(const FormRow &row, float value) const
+{
     if (row.format)
-        return row.format(row.value);
+        return row.format(value);
     char number[32];
     std::snprintf(number, sizeof(number), "%.*f", std::clamp(row.decimals, 0, 6),
-                  static_cast<double>(row.value));
+                  static_cast<double>(value));
     return std::string(number) + row.unit;
 }
 
@@ -255,17 +270,61 @@ float Form::fold_size(int index) const
     const FormRow &row = rows_[static_cast<std::size_t>(index)];
     if (!style.description_inline || row.description.empty() || row.kind == FormRowKind::header)
         return 0.0f;
-    return type(style.description_size) * 1.5f;
+    const auto at = static_cast<std::size_t>(index);
+    const int lines = at < lines_.size() ? std::max(lines_[at], 1) : 1;
+    return type(style.description_size) *
+           (kDescriptionRoom + kDescriptionStep * static_cast<float>(lines - 1));
 }
 
-// The layout once every fold has settled: only the focused row is unfolded.
+// A read-only row the focus skips shows its description at all times. Of
+// rows on end that say the same, the last says it for all.
+bool Form::stands_open(int index) const
+{
+    const FormRow &row = rows_[static_cast<std::size_t>(index)];
+    if (!style.describe_values || row.kind != FormRowKind::value || style.focus_values ||
+        row.description.empty())
+        return false;
+    const auto after = static_cast<std::size_t>(index) + 1;
+    return after >= rows_.size() || rows_[after].kind != FormRowKind::value ||
+           rows_[after].description != row.description;
+}
+
+// A row's description as it is drawn, line by line.
+std::vector<std::string> Form::description_of(const Painter &paint, const FormRow &row) const
+{
+    const float size = type(style.description_size);
+    const float width = inner().w - 2.0f * style.padding;
+    if (style.description_lines <= 1)
+        return {fit_body(paint, row.description, size, width)};
+    return wrap_body(paint, row.description, size, width, style.description_lines);
+}
+
+void Form::count_lines(const Painter &paint, int index)
+{
+    const FormRow &row = rows_[static_cast<std::size_t>(index)];
+    lines_.resize(rows_.size(), 1);
+    if (style.description_lines > 1 && !row.description.empty())
+        lines_[static_cast<std::size_t>(index)] =
+            std::max(static_cast<int>(description_of(paint, row).size()), 1);
+    else
+        lines_[static_cast<std::size_t>(index)] = 1;
+}
+
+void Form::measure(const Fonts &fonts)
+{
+    fonts_ = &fonts;
+    settle_ = true;
+    retarget(true);
+}
+
+// The layout once every fold has settled: the focused row is unfolded, and
+// those that always are.
 float Form::target_top(int index) const
 {
     float y = 0.0f;
     for (int i = 0; i < index; ++i)
-        y += base_size(i) + style.gap * scale();
-    if (focus_ >= 0 && focus_ < index)
-        y += fold_size(focus_);
+        y += base_size(i) + (i == focus_ || stands_open(i) ? fold_size(i) : 0.0f) +
+             style.gap * scale();
     return y;
 }
 
@@ -274,8 +333,9 @@ float Form::target_height() const
     const int count = static_cast<int>(rows_.size());
     if (count == 0)
         return 0.0f;
-    return target_top(count - 1) + base_size(count - 1) +
-           (focus_ == count - 1 ? fold_size(focus_) : 0.0f);
+    const int last = count - 1;
+    return target_top(last) + base_size(last) +
+           (focus_ == last || stands_open(last) ? fold_size(last) : 0.0f);
 }
 
 // The layout right now, folds in motion included.
@@ -323,17 +383,56 @@ void Form::scroll_by(float pixels)
     const float most = std::max(0.0f, target_height() - inner().h);
     scroll_.position.target = std::clamp(scroll_.position.target + pixels, 0.0f, most);
     looking_ = true;
+    past_ = 0;
+}
+
+// Read-only rows may go on past the last row the focus can be on, further
+// than fits beside it: up and down then scroll through them, a row at a time,
+// and back. False at the end of the rows.
+bool Form::look_past(int direction)
+{
+    const float step = (style.row_height + style.gap) * scale();
+    if (past_ * direction < 0) // back: at the last step the focus is in view again
+    {
+        past_ += direction;
+        looking_ = past_ != 0;
+        if (looking_)
+            scroll_.position.target += static_cast<float>(direction) * step;
+        return true;
+    }
+    const float most = std::max(0.0f, target_height() - inner().h);
+    const float at = scroll_.position.target;
+    const float to = std::clamp(at + static_cast<float>(direction) * step, 0.0f, most);
+    if (std::fabs(to - at) < 1.0f)
+        return false;
+    scroll_.position.target = to;
+    looking_ = true;
+    past_ += direction;
+    return true;
+}
+
+// Whether the middle of the row in focus is in view, once the scroll settles.
+bool Form::focus_in_view() const
+{
+    const float middle = target_top(focus_) + base_size(focus_) * 0.5f - scroll_.position.target;
+    return middle > 0.0f && middle < inner().h;
 }
 
 void Form::retarget(bool snap)
 {
     const int count = static_cast<int>(rows_.size());
+    gfx::DrawList scratch; // a painter wants one, even to measure
     for (int i = 0; i < count; ++i)
     {
         FormRow &row = rows_[static_cast<std::size_t>(i)];
-        row.open.target = i == focus_ ? 1.0f : 0.0f;
-        if (snap)
+        const bool stands = stands_open(i);
+        row.open.target = i == focus_ || stands ? 1.0f : 0.0f;
+        if (snap || stands)
             row.open.snap(row.open.target);
+        // An open row may have been described anew: its lines are counted
+        // each time, the others' stay as they were while those fold away.
+        if (fonts_ != nullptr && row.open.target > 0.0f)
+            count_lines(Painter(scratch, *fonts_, style.theme), i);
     }
     if (focus_ >= 0 && focus_ < count)
     {
@@ -345,8 +444,23 @@ void Form::retarget(bool snap)
             focus_ > 0 && rows_[static_cast<std::size_t>(focus_ - 1)].kind == FormRowKind::header;
         // Scrolled by hand (scroll_by): left where it was until the focus moves.
         if (!looking_)
-            scroll_.reveal(under_header ? target_top(focus_ - 1) : top, top + size, in.h,
-                           style.row_height * scale() * 0.5f, target_height());
+        {
+            const float start = under_header ? target_top(focus_ - 1) : top;
+            const float end = top + size;
+            const float beyond = style.row_height * scale() * 0.5f;
+            const float content = target_height();
+            // Rows the focus skips may stand before the first it can be on
+            // and after the last: there they come into view with it, as far
+            // as it stays in view itself with the light around it, which has
+            // the last word.
+            const bool first = next(focus_, -1) < 0;
+            const bool last = next(focus_, 1) < 0;
+            if (last)
+                scroll_.reveal(start, content, in.h, beyond, content);
+            if (first)
+                scroll_.reveal(0.0f, end, in.h, beyond, content);
+            scroll_.reveal(start, end, in.h, first || last ? kLight : beyond, content);
+        }
         // The highlight lives in content space: scrolling must not make it lag.
         const Rect target{0.0f, top, in.w, size};
         highlight_.target(target);
@@ -375,7 +489,43 @@ void Form::set_focus(int index, bool snap)
     focus_ = index;
     held_ = 0;
     looking_ = false;
+    past_ = 0;
     retarget(snap);
+}
+
+Form::Place Form::place() const
+{
+    Place out;
+    if (focus_ >= 0)
+        out.key = rows_[static_cast<std::size_t>(focus_)].key;
+    out.id = focus_id();
+    out.index = std::max(focus_, 0);
+    out.scroll = scroll_.position.target;
+    out.looking = looking_;
+    out.past = past_;
+    return out;
+}
+
+void Form::restore(const Place &place)
+{
+    int index = -1;
+    int by_id = -1;
+    for (int i = 0; i < static_cast<int>(rows_.size()); ++i)
+    {
+        const FormRow &row = rows_[static_cast<std::size_t>(i)];
+        if (!focusable(i))
+            continue;
+        if (index < 0 && !place.key.empty() && row.key == place.key)
+            index = i;
+        if (by_id < 0 && row.id == place.id)
+            by_id = i;
+    }
+    set_focus(index >= 0 ? index : by_id >= 0 ? by_id : place.index);
+    const float most = std::max(0.0f, target_height() - inner().h);
+    scroll_.position.snap(std::clamp(place.scroll, 0.0f, most));
+    looking_ = place.looking;
+    past_ = place.past;
+    retarget(true);
 }
 
 void Form::focus_row(int id, bool snap)
@@ -414,6 +564,7 @@ const std::string &Form::help_text() const
 void Form::enter()
 {
     age_ = 0.0f;
+    held_over_ = true;
 }
 
 // ---- the styles of the embedded components ------------------------------------
@@ -508,11 +659,18 @@ Event Form::handle(const InputFrame &input, Feedback &feedback)
 {
     if (focus_ < 0)
         return Event::none;
+    if (input.nav != Direction::none && !input.nav_repeat)
+        held_over_ = false;
     const float x = bounds_.cx();
     if (input.nav == Direction::up || input.nav == Direction::down)
     {
         const int direction = input.nav == Direction::down ? 1 : -1;
         int to = next(focus_, direction);
+        if ((to < 0 || past_ * direction < 0) && look_past(direction))
+        {
+            play_cue(feedback, style, style.sounds.move, x);
+            return Event::moved;
+        }
         if (to < 0 && style.wrap && !input.nav_repeat)
             to = next(direction > 0 ? -1 : static_cast<int>(rows_.size()), direction);
         if (to < 0 || to == focus_)
@@ -520,6 +678,7 @@ Event Form::handle(const InputFrame &input, Feedback &feedback)
         focus_ = to;
         held_ = 0;
         looking_ = false;
+        past_ = 0;
         retarget(false);
         const float along = rows_.size() > 1
                                 ? static_cast<float>(focus_) / static_cast<float>(rows_.size() - 1)
@@ -530,7 +689,21 @@ Event Form::handle(const InputFrame &input, Feedback &feedback)
     }
 
     FormRow &row = rows_[static_cast<std::size_t>(focus_)];
-    if (input.nav == Direction::left || input.nav == Direction::right)
+    // Held into the form, left and right are not meant for the row they find
+    // there (up and down go on: they change nothing).
+    const bool sideways =
+        !held_over_ && (input.nav == Direction::left || input.nav == Direction::right);
+    // A row scrolled out of sight is not edited blindly: the first press on
+    // it brings it back.
+    if (looking_ && !focus_in_view() &&
+        (input.is_pressed(Action::confirm) || (sideways && uses_horizontal())))
+    {
+        looking_ = false;
+        past_ = 0;
+        play_cue(feedback, style, style.sounds.move, x);
+        return Event::moved;
+    }
+    if (sideways)
     {
         if (!uses_horizontal())
             return Event::none;
@@ -667,6 +840,14 @@ void Form::draw_row(Canvas &canvas, Painter &paint, const FormRow &row, const Re
     const float right = rect.x + rect.w - style.padding;
     // Where the label must stop. Each kind moves it to its control's left edge.
     float label_end = right;
+    // What a label as long as this one leaves of the row, for a value or an
+    // option that needs more than its column. With the focused label's shift,
+    // or the text would change its size as the highlight comes and goes.
+    const float from = rect.x + style.padding + style.focus_shift;
+    const float spare =
+        style.values_right
+            ? right - from - paint.label_width(row.label, label_size) - kLabelGap - 1.0f
+            : right - control_rect(line, 0.0f).x;
 
     // Disabled rows are dimmed, and so are read-only ones where they can be
     // focused: the highlight must not promise an edit.
@@ -705,7 +886,13 @@ void Form::draw_row(Canvas &canvas, Painter &paint, const FormRow &row, const Re
     }
     case FormRowKind::choice:
     {
-        const Rect at = control_rect(line, style.control_width * zoom);
+        // Short options give room up to a label that needs it.
+        const float standard = style.control_width * zoom;
+        const float natural = row.choice.natural_width(paint, choice_look);
+        const float wanted = natural > 0.0f ? natural : standard;
+        const float width = wanted > standard ? std::max(standard, std::min(wanted, spare))
+                                              : std::min(standard, std::max(wanted, spare));
+        const Rect at = control_rect(line, width);
         choice_look.ink = ink;
         row.choice.draw(canvas, choice_look, at, focus);
         label_end = at.x;
@@ -715,13 +902,19 @@ void Form::draw_row(Canvas &canvas, Painter &paint, const FormRow &row, const Re
     {
         const Rect at = control_rect(line, style.control_width * zoom);
         const float height = style.slider_height * zoom;
-        const float number = std::min(style.number_width * zoom, at.w * 0.4f);
+        const float longest =
+            std::max(paint.label_width(slider_text(row, row.minimum), value_size),
+                     paint.label_width(slider_text(row, row.maximum), value_size));
+        const float number =
+            std::min(std::max(style.number_width * zoom, longest + kNumberGap + 1.0f), at.w * 0.4f);
         Look look;
         look.press = row.press.value;
         look.disabled = row.disabled;
         paint.slider({at.x, cy - height * 0.5f, at.w - number, height}, row.shown.value, look);
-        paint.label(fit_label(paint, slider_text(row), value_size, number - 8.0f), at.x + at.w,
-                    cy + value_size * 0.35f, value_size, ink, gfx::Align::right);
+        const FittedText text =
+            shrink_label(paint, slider_text(row), value_size, number - kNumberGap);
+        paint.label(text.text, at.x + at.w, cy + value_size * 0.35f, text.size, ink,
+                    gfx::Align::right);
         label_end = at.x;
         break;
     }
@@ -763,17 +956,21 @@ void Form::draw_row(Canvas &canvas, Painter &paint, const FormRow &row, const Re
             const float column = control_rect(line, 0.0f).x;
             if (style.values_right)
             {
-                // A value may take up to its column; the label gets the rest.
-                const float room = end - left - (right - left) * style.label_ratio;
+                // A value may take up to its column, and past it what a
+                // short label leaves; a long label gets the rest.
+                const float room = std::max(end - from - (right - from) * style.label_ratio,
+                                            spare - (right - end));
+                const FittedText value =
+                    shrink_label(paint, row.text, value_size, std::max(room, 80.0f));
                 const float width =
-                    paint.label(fit_label(paint, row.text, value_size, std::max(room, 80.0f)), end,
-                                baseline, value_size, quiet, gfx::Align::right);
+                    paint.label(value.text, end, baseline, value.size, quiet, gfx::Align::right);
                 label_end = end - width;
             }
             else
             {
-                paint.label(fit_label(paint, row.text, value_size, std::max(end - column, 80.0f)),
-                            column, baseline, value_size, quiet);
+                const FittedText value =
+                    shrink_label(paint, row.text, value_size, std::max(end - column, 80.0f));
+                paint.label(value.text, column, baseline, value.size, quiet);
                 label_end = column;
             }
         }
@@ -789,8 +986,9 @@ void Form::draw_row(Canvas &canvas, Painter &paint, const FormRow &row, const Re
 
     if (!style.values_right)
         label_end = std::min(label_end, control_rect(line, 0.0f).x);
-    paint.label(fit_label(paint, row.label, label_size, std::max(label_end - 18.0f - left, 40.0f)),
-                left, cy + label_size * 0.35f, label_size, label_ink);
+    const FittedText label =
+        shrink_label(paint, row.label, label_size, std::max(label_end - kLabelGap - from, 40.0f));
+    paint.label(label.text, left, cy + label_size * 0.35f, label.size, label_ink);
     list.pop_opacity();
 
     // The description is not dimmed with a disabled row: it is what explains it.
@@ -798,9 +996,13 @@ void Form::draw_row(Canvas &canvas, Painter &paint, const FormRow &row, const Re
     if (style.description_inline && !row.description.empty() && unfolded > 0.01f)
     {
         const float size = type(style.description_size);
+        float baseline = rect.y + base - 9.0f * scale() + size * 0.8f;
         list.push_opacity(tween::clamp01(unfolded));
-        paint.body(fit_body(paint, row.description, size, rect.w - 2.0f * style.padding), left,
-                   rect.y + base - 9.0f * scale() + size * 0.8f, size, quiet);
+        for (const std::string &line : description_of(paint, row))
+        {
+            paint.body(line, left, baseline, size, quiet);
+            baseline += size * kDescriptionStep;
+        }
         list.pop_opacity();
     }
 }
@@ -810,6 +1012,7 @@ void Form::draw(Canvas &canvas) const
     const Theme &theme = style.theme;
     gfx::DrawList &list = canvas.list;
     Painter paint(list, canvas.fonts, theme, canvas.glass);
+    fonts_ = &canvas.fonts;
     if (style.panel)
         paint.panel(bounds_);
     const int count = static_cast<int>(rows_.size());
