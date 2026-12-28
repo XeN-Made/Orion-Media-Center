@@ -7,7 +7,9 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <unordered_set>
 
 namespace hui::orion
 {
@@ -41,6 +43,15 @@ inline constexpr const char *kSystemApps = "system-apps";
 // etaHEN 1337, a few the standard 21.
 inline constexpr int kFtpPorts[] = {2121, 1337, 21};
 
+// The titles of a list of them, a line each with the ID first: registered.tsv,
+// or the payload's index.txt.
+std::unordered_set<std::string> listed_ids(std::string_view list);
+
+// An app was uninstalled: it leaves what is kept of the system's titles. The
+// library is read from that as ORION opens, before anything has been asked,
+// and listed the app once more; and a package of it was refused as installed.
+void forget_registered(const std::string &state_dir, const std::string &title_id);
+
 // The port the last run found an FTP server on (<state>/ftp-port.txt), else
 // `fallback`.
 int ftp_port_of(const std::string &state_dir, int fallback);
@@ -62,8 +73,9 @@ class RegisteredTitles
     RegisteredTitles(const RegisteredTitles &) = delete;
     RegisteredTitles &operator=(const RegisteredTitles &) = delete;
 
-    // False while a run is going.
-    bool start(std::string state_dir, int port);
+    // False while a run is going. ShadowMountPlus is asked on its usual
+    // port (orion/shadowmount_api.hpp) unless another is named.
+    bool start(std::string state_dir, int port, int shadowmount_port = 0);
     bool running() const
     {
         return running_.load();
@@ -74,7 +86,7 @@ class RegisteredTitles
     void wait();
 
   private:
-    void run(std::string state_dir, int port);
+    void run(std::string state_dir, int port, int shadowmount_port);
 
     std::thread worker_;
     std::atomic<bool> running_{false};

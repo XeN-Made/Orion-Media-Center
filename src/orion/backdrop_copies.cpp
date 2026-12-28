@@ -31,6 +31,15 @@ enum class SizeTrust
     refused, // no answer, or another than the listing's: not asked again
 };
 
+// What the server says of a title.
+enum class Says
+{
+    nothing, // there is no server, it went away, or it was busy
+    none,    // the system has no such file of it
+    same,    // the copy made before stays: the system's is as large, or gone
+    gave,    // it was copied
+};
+
 bool exists(const std::string &file)
 {
     struct stat info = {};
@@ -57,7 +66,8 @@ bool still_none(const std::string &file, std::time_t now)
 }
 
 bool BackdropCopies::start(std::vector<std::string> ids, std::string folder, int port,
-                           std::vector<std::string> pictures, std::string extension, bool anew)
+                           std::vector<std::string> pictures, std::string extension, bool anew,
+                           std::string helper)
 {
     if (running_.load())
         return false;
@@ -69,9 +79,11 @@ bool BackdropCopies::start(std::vector<std::string> ids, std::string folder, int
     running_ = true;
     worker_ = std::thread(
         [this, ids = std::move(ids), folder = std::move(folder), port,
-         pictures = std::move(pictures), extension = std::move(extension), anew]() mutable {
+         pictures = std::move(pictures), extension = std::move(extension), anew,
+         helper = std::move(helper)]() mutable
+        {
             run(std::move(ids), std::move(folder), port, std::move(pictures), std::move(extension),
-                anew);
+                anew, std::move(helper));
         });
     return true;
 }
@@ -89,11 +101,12 @@ void BackdropCopies::wait()
 }
 
 void BackdropCopies::run(std::vector<std::string> ids, std::string folder, int port,
-                         std::vector<std::string> pictures, std::string extension, bool anew)
+                         std::vector<std::string> pictures, std::string extension, bool anew,
+                         std::string helper)
 {
     Result result;
     LocalFtp ftp;
-    result.server = ftp.open(port) && make_directories(folder);
+    result.server = make_directories(folder) && ftp.open(port);
     // The pictures the player is waiting for come before the copies made
     // earlier are gone over: at a start those are nearly all of them.
     if (!anew)
@@ -162,51 +175,79 @@ void BackdropCopies::run(std::vector<std::string> ids, std::string folder, int p
         ++result.listed;
         return true;
     };
-    std::size_t asked = 0;
-    // Until the server goes away: of the titles after that nothing is known,
-    // and nothing is written about them.
-    for (; asked < ids.size() && result.server && ftp.connected(); ++asked)
+    // The server, about one title. made: the copy made of it before, to be
+    // fetched again only when the system's is another size now (a tool like
+    // Art Swap replaced it); null when it is fetched whatever there is.
+    const auto ask_server =
+        [&](const std::string &id, const std::string &copy, const struct stat *made)
     {
-        const std::string &id = ids[asked];
-        std::string bytes;
-        bool got = false;
-        // A copy made before is fetched again only when the system's picture
-        // is another size now: a tool like Art Swap replaced it.
-        const std::string copy = folder + "/" + id + extension;
-        struct stat info = {};
-        if (!anew && ::stat(copy.c_str(), &info) == 0)
+        if (!result.server || !ftp.connected())
+            return Says::nothing;
+        if (made != nullptr)
         {
             std::uint64_t now = 0;
-            if (!system_size(id, &now) || now == 0 ||
-                now == static_cast<std::uint64_t>(info.st_size))
-                continue;
+            if (!system_size(id, &now))
+                return Says::nothing;
+            if (now == 0 || now == static_cast<std::uint64_t>(made->st_size))
+                return Says::same;
         }
         // "None" is what the server says of every picture asked for. One it
         // gave no answer about, or one ORION could not keep, may be there
         // the next time.
         bool none = true;
+        std::string bytes;
         for (const std::string &name : pictures)
         {
-            if (got)
-                break;
             if (ftp.get("/user/appmeta/" + id + name, kMaxPicture, &bytes))
-                none = got = save::write_atomic(copy, bytes).empty();
-            else
-                none = none && ftp.answered_none();
+                return save::write_atomic(copy, bytes).empty() ? Says::gave : Says::nothing;
+            none = none && ftp.answered_none();
         }
-        if (got)
+        return none ? Says::none : Says::nothing;
+    };
+    // The payload's copy of the same file. False when it has none either.
+    const auto ask_helper =
+        [&](const std::string &id, const std::string &copy, const struct stat *made)
+    {
+        if (helper.empty())
+            return false;
+        for (const std::string &name : pictures)
+        {
+            const std::string kept = helper + "/" + id + name;
+            struct stat info = {};
+            if (::stat(kept.c_str(), &info) != 0 || info.st_size <= 0)
+                continue;
+            if (made != nullptr && made->st_size == info.st_size)
+                return true;
+            std::string bytes;
+            if (!save::read_file(kept, &bytes, kMaxPicture) ||
+                !save::write_atomic(copy, bytes).empty())
+                return false;
+            ++result.helped;
+            ++result.copied;
+            result.copied_ids.push_back(id);
+            return true;
+        }
+        return false;
+    };
+    for (const std::string &id : ids)
+    {
+        const std::string copy = folder + "/" + id + extension;
+        const std::string none = folder + "/" + id + ".none";
+        struct stat info = {};
+        const struct stat *made = !anew && ::stat(copy.c_str(), &info) == 0 ? &info : nullptr;
+        const Says says = ask_server(id, copy, made);
+        if (says == Says::gave)
         {
             ++result.copied;
             result.copied_ids.push_back(id);
-            // An older "the system has none" holds no longer.
-            std::remove((folder + "/" + id + ".none").c_str());
         }
-        else if (!none)
-            ++result.unanswered;
-        else if (save::write_atomic(folder + "/" + id + ".none", "").empty())
+        if (says == Says::gave || (says != Says::same && ask_helper(id, copy, made)))
+            std::remove(none.c_str()); // an older "the system has none" holds no longer
+        else if (says == Says::none && save::write_atomic(none, "").empty())
             ++result.none;
+        else if (says != Says::same)
+            ++result.unanswered; // asked again the next time
     }
-    result.unanswered += static_cast<int>(ids.size() - asked);
     ftp.close();
     // The run ended: the next start may fetch again (see request_backdrops).
     std::remove((folder + "/.fetching").c_str());

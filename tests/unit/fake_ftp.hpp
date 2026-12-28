@@ -5,7 +5,10 @@
 #pragma once
 
 #include <arpa/inet.h>
+#include <atomic>
+#include <chrono>
 #include <map>
+#include <memory>
 #include <netinet/in.h>
 #include <set>
 #include <string>
@@ -43,6 +46,15 @@ class FakeFtp
     std::set<std::string> busy;               // files answered "450": try later
     std::set<std::string> size_busy;          // files SIZE answers "450" for
     std::string hang_up_at;                   // asked for this file, the server goes away
+    // Asked for one of these the connection ends, as after a reply that never
+    // comes, once for each time it is in here; the next one is served again.
+    std::multiset<std::string> drops;
+    // Asked for this file it stands still for as long as `held` says so,
+    // using nothing of its table: a test changes that meanwhile. (Both are
+    // set before start(); `standing` tells that it does.)
+    std::string stands_at;
+    std::shared_ptr<std::atomic<bool>> held;
+    std::atomic<bool> standing = false;
     Sizes sizes = Sizes::right;
     bool list_sizes = true;            // listings carry size= facts
     std::vector<std::string> asked;    // the files asked for, in order
@@ -115,20 +127,27 @@ class FakeFtp
             sent += static_cast<std::size_t>(now);
         }
     }
-    // The files right in a folder, as MLSD lists them.
+    // The files and folders right in a folder, as MLSD lists them.
     std::string listing(const std::string &folder) const
     {
         std::string text;
+        std::string last; // the folder listed last: its files are in a row
         for (const auto &[path, bytes] : files)
         {
             if (path.rfind(folder + "/", 0) != 0)
                 continue;
             const std::string name = path.substr(folder.size() + 1);
-            if (name.find('/') == std::string::npos)
+            const std::size_t slash = name.find('/');
+            if (slash == std::string::npos)
                 text +=
                     "type=file;" +
                     (list_sizes ? "size=" + std::to_string(bytes.size()) + ";" : std::string()) +
                     " " + name + "\r\n";
+            else if (name.substr(0, slash) != last)
+            {
+                last = name.substr(0, slash);
+                text += "type=dir; " + last + "\r\n";
+            }
         }
         return text;
     }
@@ -215,6 +234,19 @@ class FakeFtp
                 const bool list = verb == "MLSD";
                 if (!list)
                     asked.push_back(rest);
+                while (!list && rest == stands_at && held != nullptr && held->load())
+                {
+                    standing.store(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                standing.store(false);
+                if (const auto drop = drops.find(rest); !list && drop != drops.end())
+                {
+                    drops.erase(drop);
+                    if (data >= 0)
+                        ::close(data);
+                    break; // this connection ends; the server stays
+                }
                 const auto file = files.find(rest);
                 if (!list && rest == hang_up_at)
                     stay = false; // gone, mid-question

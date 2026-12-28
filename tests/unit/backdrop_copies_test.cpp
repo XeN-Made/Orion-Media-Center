@@ -6,6 +6,7 @@
 
 #include "core/save_file.hpp"
 #include "fake_ftp.hpp"
+#include "free_port.hpp"
 
 #include <gtest/gtest.h>
 
@@ -32,6 +33,7 @@ class BackdropCopiesTest : public ::testing::Test
             (fs::temp_directory_path() / ("hui-copies-" + std::to_string(::getpid()))).string();
         fs::remove_all(folder_);
         fs::create_directories(folder_);
+        payload_ = folder_ + "/system-apps";
     }
     void TearDown() override
     {
@@ -57,11 +59,18 @@ class BackdropCopiesTest : public ::testing::Test
     {
         server.start();
         orion::BackdropCopies copies;
-        EXPECT_TRUE(
-            copies.start(std::move(ids), folder_, server.port(), {"/icon0.png"}, ".png", anew));
+        EXPECT_TRUE(copies.start(std::move(ids), folder_, server.port(), {"/icon0.png"}, ".png",
+                                 anew, payload_));
         copies.wait();
         server.stop();
         return copies.result();
+    }
+
+    // ORION's payload copied this title's icon0.png, with this in it.
+    void payload_has(const std::string &id, const std::string &bytes) const
+    {
+        fs::create_directories(payload_ + "/" + id);
+        ASSERT_TRUE(save::write_atomic(payload_ + "/" + id + "/icon0.png", bytes).empty());
     }
 
     // How often the server was asked with this verb ("SIZE", "MLSD", "RETR").
@@ -103,6 +112,7 @@ class BackdropCopiesTest : public ::testing::Test
     }
 
     std::string folder_;
+    std::string payload_; // where ORION's payload keeps its copies
 };
 
 // Going over the copies made before: one SIZE question for each once the
@@ -374,6 +384,85 @@ TEST_F(BackdropCopiesTest, WithoutAServerNothingIsWritten)
     EXPECT_EQ(result.none, 0);
     EXPECT_FALSE(there("PPSA90001.none"));
     EXPECT_FALSE(there("PPSA90002.none"));
+}
+
+// Most consoles run no FTP server. What ORION's payload copied of the same
+// pictures is taken there, by the same rules: a title without a copy gets
+// one, and so does one whose picture is another size now.
+TEST_F(BackdropCopiesTest, WithoutAServerThePayloadsCopiesAreTaken)
+{
+    payload_has("PPSA90001", "PNG-1");
+    payload_has("PPSA90002", "SAME!");
+    payload_has("PPSA90003", "ANOTHER-PICTURE");
+    payload_has("PPSA90004", ""); // an empty file is no picture
+    ASSERT_TRUE(save::write_atomic(folder_ + "/PPSA90001.none", "").empty());
+    ASSERT_TRUE(save::write_atomic(folder_ + "/PPSA90002.png", "OLD-2").empty());
+    ASSERT_TRUE(save::write_atomic(folder_ + "/PPSA90003.png", "OLD-3").empty());
+    const testing::HeldPort nobody;
+    const auto run_without = [&](std::vector<std::string> ids, bool anew)
+    {
+        orion::BackdropCopies copies;
+        EXPECT_TRUE(copies.start(std::move(ids), folder_, nobody.port(), {"/icon0.png"}, ".png",
+                                 anew, payload_));
+        copies.wait();
+        return copies.result();
+    };
+    orion::BackdropCopies::Result result =
+        run_without({"PPSA90001", "PPSA90002", "PPSA90003", "PPSA90004", "PPSA90005"}, false);
+    EXPECT_FALSE(result.server);
+    EXPECT_EQ(result.copied_ids, (std::vector<std::string>{"PPSA90001", "PPSA90003"}));
+    EXPECT_EQ(result.copied, 2);
+    EXPECT_EQ(result.helped, 2);
+    EXPECT_EQ(result.unanswered, 2); // the empty one, and the one it knows nothing of
+    EXPECT_EQ(result.none, 0);
+    EXPECT_EQ(read("PPSA90001.png"), "PNG-1");
+    EXPECT_FALSE(there("PPSA90001.none"));
+    EXPECT_EQ(read("PPSA90002.png"), "OLD-2"); // as large: the same picture
+    EXPECT_EQ(read("PPSA90003.png"), "ANOTHER-PICTURE");
+    EXPECT_FALSE(there("PPSA90004.png"));
+    EXPECT_FALSE(there("PPSA90005.none"));
+    // The player asked for it: whatever its size.
+    result = run_without({"PPSA90002"}, true);
+    EXPECT_EQ(result.copied, 1);
+    EXPECT_EQ(read("PPSA90002.png"), "SAME!");
+}
+
+// A server has the picture as it is now, so what it gives comes first. For
+// the rest (it has none, it is busy, it went away) the payload's is taken.
+TEST_F(BackdropCopiesTest, ThePayloadsCopyIsForWhatTheServerDoesNotGive)
+{
+    for (const char *id : {"PPSA90001", "PPSA90002", "PPSA90003", "PPSA90004", "PPSA90005"})
+        payload_has(id, std::string("payload's ") + id);
+    testing::FakeFtp server;
+    server.files[icon("PPSA90001")] = "the server's";
+    server.files[icon("PPSA90003")] = "busy";
+    server.busy.insert(icon("PPSA90003"));
+    server.hang_up_at = icon("PPSA90004");
+    const orion::BackdropCopies::Result result =
+        run(server, {"PPSA90001", "PPSA90002", "PPSA90003", "PPSA90004", "PPSA90005", "PPSA90006"});
+    EXPECT_TRUE(result.server);
+    EXPECT_EQ(result.copied, 5);
+    EXPECT_EQ(result.helped, 4);
+    EXPECT_EQ(result.unanswered, 1);
+    EXPECT_EQ(result.none, 0);
+    EXPECT_EQ(read("PPSA90001.png"), "the server's");
+    for (const char *id : {"PPSA90002", "PPSA90003", "PPSA90004", "PPSA90005"})
+    {
+        EXPECT_EQ(read(std::string(id) + ".png"), std::string("payload's ") + id);
+        EXPECT_FALSE(there(std::string(id) + ".none")) << id;
+    }
+    EXPECT_FALSE(there("PPSA90006.png"));
+}
+
+// The payload's may be from before the app's last update.
+TEST_F(BackdropCopiesTest, ThePayloadIsNotAskedAboutWhatTheServerSaysIsHere)
+{
+    ASSERT_TRUE(save::write_atomic(folder_ + "/PPSA90001.png", "PNG-1").empty());
+    payload_has("PPSA90001", "an older one");
+    testing::FakeFtp server;
+    server.files[icon("PPSA90001")] = "PNG-1";
+    EXPECT_EQ(run(server, {"PPSA90001"}).copied, 0);
+    EXPECT_EQ(read("PPSA90001.png"), "PNG-1");
 }
 
 // A picture that came after all: the "none" from before goes with it.

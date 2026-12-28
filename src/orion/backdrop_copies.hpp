@@ -23,6 +23,10 @@ namespace hui::orion
 // server, and for every title a server that went away or was busy gave no
 // answer about, nothing is written and the next start tries again.
 //
+// Most consoles run no FTP server. ORION's payload (payload/playtime) copies
+// some of the same files with none; a run told where they are takes them for
+// the titles the server has given it nothing for.
+//
 //   BackdropCopies copies;
 //   copies.start({"PPSA08560", "PPSA17905"}, "/data/orion/backdrops", 2121);
 class BackdropCopies
@@ -31,6 +35,7 @@ class BackdropCopies
     struct Result
     {
         int copied = 0;
+        int helped = 0;                      // of those, the ones ORION's payload had a copy of
         std::vector<std::string> copied_ids; // the titles those were for
         int none = 0;
         int unanswered = 0; // titles nothing is known about: asked again next time
@@ -54,9 +59,11 @@ class BackdropCopies
     // it stays as it is until another arrives. Otherwise the titles with no
     // copy yet are fetched first, and the copies made before are gone over
     // after them: fetched again where the system's picture is another size.
+    // helper: where ORION's payload keeps its copies of the same files, as
+    // <helper>/<ID>/icon0.png; empty when it copies none of them there.
     bool start(std::vector<std::string> ids, std::string folder, int port,
                std::vector<std::string> pictures = {"/pic0.png", "/pic1.png"},
-               std::string extension = ".png", bool anew = false);
+               std::string extension = ".png", bool anew = false, std::string helper = "");
     bool running() const
     {
         return running_.load();
@@ -67,7 +74,8 @@ class BackdropCopies
 
   private:
     void run(std::vector<std::string> ids, std::string folder, int port,
-             std::vector<std::string> pictures, std::string extension, bool anew);
+             std::vector<std::string> pictures, std::string extension, bool anew,
+             std::string helper);
 
     std::thread worker_;
     std::atomic<bool> running_{false};

@@ -14,16 +14,20 @@
 // The idea and the table's layout come from PlayTime by ghost1372 (MIT).
 //
 // Before that, the apps the system has installed: ORION's sandbox cannot see
-// /user/app (or extended storage's user/app) either, and asking a console FTP server for it (what
-// ORION did alone before) needs one to be running. For each app this copies its metadata
-// (param.json, or a PS4 title's param.sfo) and its icon into /data/orion/system-apps/<ID>/, once,
-// and lists the IDs in index.txt (orion/registered_titles.hpp reads them), and the add-ons in
-// /user/addcont in addcont.txt. Then the home-screen pictures
-// ORION asks for in /data/orion/system-want.txt ("pic0 <ID>" a line) go to
-// /data/orion/backdrops/<ID>.png, and the console's screenshots saved as JPG
-// or PNG (/user/av_contents/photo) to /data/orion/screenshots, for ORION's
-// background picture; HDR captures (.jxr) are left. On every system
-// software, app.db or not.
+// /user/app (or extended storage's user/app) either, and asking a console FTP
+// server for it (what ORION did alone before) needs one to be running. For
+// each app this copies its metadata (param.json, or a PS4 title's param.sfo)
+// and its icon into /data/orion/system-apps/<ID>/, again when the system's
+// changed (an update brings another version, name or picture), and lists the
+// IDs in index.txt (orion/registered_titles.hpp reads them), and the add-ons
+// in /user/addcont in addcont.txt. Then what ORION asks for in
+// /data/orion/system-want.txt, a line each: "pic0 <ID>", a title's home-screen
+// picture, goes to /data/orion/backdrops/<ID>.png, and "snd0 <ID>", its music,
+// to /data/orion/sounds/<ID>.at9 (or an empty <ID>.none where the system has
+// none of it). Last the console's screenshots saved as JPG or PNG
+// (/user/av_contents/photo) to /data/orion/screenshots, for ORION's background
+// picture; HDR captures (.jxr) are left. On every system software, app.db or
+// not.
 
 #include <dirent.h>
 #include <errno.h>
@@ -44,7 +48,9 @@
 #define LOG_PATH "/data/orion/launcher.txt"
 #define APPS_DIR "/data/orion/system-apps"
 #define WANT_PATH "/data/orion/system-want.txt"
+#define META_DIR "/user/appmeta"
 #define BACKDROPS_DIR "/data/orion/backdrops"
+#define SOUNDS_DIR "/data/orion/sounds"
 #define PHOTOS_DIR "/user/av_contents/photo/NPXS40087"
 #define SHOTS_DIR "/data/orion/screenshots"
 #define MAX_SHOTS 200
@@ -130,6 +136,33 @@ static int exists(const char *path)
     return stat(path, &info) == 0;
 }
 
+// What became of a file that is to have a copy.
+enum
+{
+    MISSING, // the system has none, or it could not be copied
+    KEPT,    // the copy made before is still the same
+    COPIED
+};
+
+// Copies a file unless the copy made of it before is still the same: as
+// large and, for metadata (dated), not written before the system's. An update
+// changes a version in as many bytes; a picture is another size then, and
+// goes by that alone, for whatever mounts a game may write its files anew
+// every time. (Each was copied once and never again: a game that was updated
+// kept its first name and picture.)
+static int copy_changed(const char *from, const char *to, size_t limit, int dated)
+{
+    struct stat source;
+    struct stat copy;
+    if (stat(from, &source) != 0 || !S_ISREG(source.st_mode) || source.st_size <= 0 ||
+        (size_t)source.st_size > limit)
+        return MISSING;
+    if (stat(to, &copy) == 0 && copy.st_size == source.st_size &&
+        (!dated || copy.st_mtime >= source.st_mtime))
+        return KEPT;
+    return copy_file(from, to, limit) ? COPIED : MISSING;
+}
+
 // Any title ID the system uses: four capitals and five digits (PPSA01234,
 // and payloads' own, like PSUP00001).
 static int is_title_id(const char *id)
@@ -166,21 +199,22 @@ static int listed(const char *id)
 }
 
 // Copies the first of these that exists to `to`: <base>/<id><tail>, a pair
-// of strings each. 1 when one was copied.
+// of strings each.
 static int copy_first(const char *const *pairs, int count, const char *id, const char *to,
-                      size_t limit)
+                      size_t limit, int dated)
 {
     char from[256];
     for (int i = 0; i < count; ++i)
     {
         snprintf(from, sizeof(from), "%s/%s%s", pairs[2 * i], id, pairs[2 * i + 1]);
-        if (copy_file(from, to, limit))
-            return 1;
+        const int what = copy_changed(from, to, limit, dated);
+        if (what != MISSING)
+            return what;
     }
-    return 0;
+    return MISSING;
 }
 
-// One root's apps: their metadata and icon, copied once, and their IDs.
+// One root's apps: the copies of their metadata and icon, and their IDs.
 static void list_root(const char *root, int *copied)
 {
     char path[256];
@@ -219,24 +253,18 @@ static void list_root(const char *root, int *copied)
         char own[256];
         snprintf(meta, sizeof(meta), "%s/appmeta", root);
         snprintf(own, sizeof(own), "%s/app", root);
-        if (!exists(to) && !exists(sfo))
-        {
-            const char *const json[] = {"/user/appmeta", "/param.json", meta,
-                                        "/param.json",   own,           "/sce_sys/param.json"};
-            const char *const ps4[] = {"/system_data/priv/appmeta", "/param.sfo", own,
-                                       "/sce_sys/param.sfo"};
-            int got = copy_first(json, 3, id, to, 1u << 20);
-            if (!got)
-                got = copy_first(ps4, 2, id, sfo, 1u << 20);
-            *copied += got;
-        }
+        const char *const json[] = {META_DIR,      "/param.json", meta,
+                                    "/param.json", own,           "/sce_sys/param.json"};
+        const char *const ps4[] = {"/system_data/priv/appmeta", "/param.sfo", own,
+                                   "/sce_sys/param.sfo"};
+        int got = copy_first(json, 3, id, to, 1u << 20, 1);
+        if (got == MISSING && !exists(to))
+            got = copy_first(ps4, 2, id, sfo, 1u << 20, 1);
+        *copied += got == COPIED;
         snprintf(to, sizeof(to), "%s/icon0.png", dir);
-        if (!exists(to))
-        {
-            const char *const icon[] = {"/user/appmeta", "/icon0.png", meta,
-                                        "/icon0.png",    own,          "/sce_sys/icon0.png"};
-            copy_first(icon, 3, id, to, 8u << 20);
-        }
+        const char *const icon[] = {META_DIR,     "/icon0.png", meta,
+                                    "/icon0.png", own,          "/sce_sys/icon0.png"};
+        copy_first(icon, 3, id, to, 8u << 20, 0);
         memcpy(app_index + index_used, id, 9);
         app_index[index_used + 9] = '\n';
         index_used += 10;
@@ -320,10 +348,54 @@ static void list_addcont(void)
     say("%d add-ons installed", count);
 }
 
-// The home-screen pictures ORION asked for, as its backgrounds.
+// What ORION asks for, by the word a line begins with: the title's files in
+// META_DIR/<ID>, the first that is there, and where its copy goes.
+typedef struct
+{
+    const char *word;
+    const char *names[2];
+    const char *folder;
+    const char *tail;
+    // Whether an empty <ID>.none says that the system has none, as ORION
+    // writes it from an FTP server's answer (orion/backdrop_copies.hpp).
+    int tells_none;
+    int copied;
+} wanted_t;
+
+static wanted_t kinds[] = {
+    {"pic0 ", {"pic0.png", "pic1.png"}, BACKDROPS_DIR, ".png", 0, 0},
+    {"snd0 ", {"snd0.at9", NULL}, SOUNDS_DIR, ".at9", 1, 0},
+};
+#define KINDS (sizeof(kinds) / sizeof(kinds[0]))
+
+static void copy_one(wanted_t *kind, const char *id)
+{
+    char from[256];
+    char to[256];
+    int what = MISSING;
+    snprintf(to, sizeof(to), "%s/%s%s", kind->folder, id, kind->tail);
+    for (int i = 0; i < 2 && what == MISSING && kind->names[i] != NULL; ++i)
+    {
+        snprintf(from, sizeof(from), META_DIR "/%s/%s", id, kind->names[i]);
+        what = copy_changed(from, to, MAX_COPY, 0);
+    }
+    kind->copied += what == COPIED;
+    // A title the system has not registered has no folder there yet.
+    snprintf(from, sizeof(from), META_DIR "/%s", id);
+    if (what != MISSING || !kind->tells_none || !exists(from) || exists(to))
+        return;
+    snprintf(to, sizeof(to), "%s/%s.none", kind->folder, id);
+    const int fd = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return;
+    fchmod(fd, 0666);
+    close(fd);
+}
+
+// The home-screen pictures and the music ORION asked for.
 static void copy_wanted(void)
 {
-    char text[16384];
+    static char text[64 << 10];
     const int fd = open(WANT_PATH, O_RDONLY);
     if (fd < 0)
         return;
@@ -333,30 +405,18 @@ static void copy_wanted(void)
     if (got <= 0)
         return;
     text[got] = '\0';
-    mkdir(BACKDROPS_DIR, 0777);
-    int copied = 0;
+    for (size_t kind = 0; kind < KINDS; ++kind)
+        mkdir(kinds[kind].folder, 0777);
     for (char *line = strtok(text, "\n"); line != NULL; line = strtok(NULL, "\n"))
     {
-        if (strncmp(line, "pic0 ", 5) != 0 || !is_title_id(line + 5))
-            continue;
-        const char *id = line + 5;
-        char to[256];
-        char from[256];
-        snprintf(to, sizeof(to), BACKDROPS_DIR "/%s.png", id);
-        if (exists(to))
-            continue;
-        static const char *const kPictures[] = {"pic0.png", "pic1.png"};
-        for (int i = 0; i < 2; ++i)
+        for (size_t kind = 0; kind < KINDS; ++kind)
         {
-            snprintf(from, sizeof(from), "/user/appmeta/%s/%s", id, kPictures[i]);
-            if (copy_file(from, to, MAX_COPY))
-            {
-                ++copied;
-                break;
-            }
+            const size_t word = strlen(kinds[kind].word);
+            if (strncmp(line, kinds[kind].word, word) == 0 && is_title_id(line + word))
+                copy_one(&kinds[kind], line + word);
         }
     }
-    say("%d home-screen pictures copied", copied);
+    say("%d home-screen pictures and %d songs copied", kinds[0].copied, kinds[1].copied);
 }
 
 // A PS5 or PS4 game's title ID: four capitals, five digits.
@@ -598,8 +658,8 @@ static void copy_screenshots(void)
                 snprintf(from, sizeof(from), "%s/%s", dir, file->d_name);
                 snprintf(to, sizeof(to), SHOTS_DIR "/%s-%s", game->d_name, file->d_name);
                 ++kept;
-                if (!exists(to) && copy_file(from, to, MAX_COPY) == 0)
-                    ++copied;
+                if (!exists(to))
+                    copied += copy_file(from, to, MAX_COPY);
             }
             closedir(files);
         }

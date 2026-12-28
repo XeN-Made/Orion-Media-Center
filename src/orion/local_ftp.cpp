@@ -4,6 +4,8 @@
 
 #include "orion/local_ftp.hpp"
 
+#include "core/own_address.hpp"
+
 #include <arpa/inet.h>
 #include <cctype>
 #include <cerrno>
@@ -35,7 +37,7 @@ int connect_loopback(int port)
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<std::uint16_t>(port));
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr.s_addr = net::own_address();
     if (::connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0)
     {
         ::close(fd);
@@ -49,6 +51,8 @@ bool send_all(int fd, std::string_view text)
     while (!text.empty())
     {
         const ssize_t sent = ::send(fd, text.data(), text.size(), MSG_NOSIGNAL);
+        if (sent < 0 && errno == EINTR)
+            continue;
         if (sent <= 0)
             return false;
         text.remove_prefix(static_cast<std::size_t>(sent));

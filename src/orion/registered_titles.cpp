@@ -26,6 +26,23 @@ namespace
 
 constexpr std::size_t kMaxParam = 256u << 10;
 constexpr std::size_t kMaxIcon = 4u << 20;
+// How often one run connects again after a reply that did not come: each
+// costs the seconds LocalFtp waited for it.
+constexpr int kReconnects = 4;
+
+// The lines of the cache by the title each is about.
+std::map<std::string, std::string> lines_by_title(const std::string &cache)
+{
+    std::map<std::string, std::string> lines;
+    for (std::size_t start = 0; start < cache.size();)
+    {
+        const std::size_t end = std::min(cache.find('\n', start), cache.size() - 1) + 1;
+        const std::string line = cache.substr(start, end - start);
+        lines[line.substr(0, line.find('\t'))] = line;
+        start = end;
+    }
+    return lines;
+}
 
 void append_line(const std::string &path, const std::string &line)
 {
@@ -41,6 +58,43 @@ void append_line(const std::string &path, const std::string &line)
 
 } // namespace
 
+std::unordered_set<std::string> listed_ids(std::string_view list)
+{
+    std::unordered_set<std::string> ids;
+    for (std::size_t start = 0; start < list.size();)
+    {
+        const std::size_t end = std::min(list.find('\n', start), list.size());
+        const std::string_view line = list.substr(start, end - start);
+        if (!line.empty())
+            ids.emplace(line.substr(0, line.find('\t')));
+        start = end + 1;
+    }
+    return ids;
+}
+
+void forget_registered(const std::string &state_dir, const std::string &title_id)
+{
+    const std::string apps = state_dir + "/" + kSystemApps;
+    for (const std::string &path :
+         {state_dir + "/registered.tsv", apps + "/index.txt", apps + "/addcont.txt"})
+    {
+        std::string text;
+        if (!save::read_file(path, &text, 4u << 20))
+            continue;
+        std::string kept;
+        for (std::size_t start = 0; start < text.size();)
+        {
+            const std::size_t end = std::min(text.find('\n', start), text.size() - 1) + 1;
+            const std::string line = text.substr(start, end - start);
+            if (line.substr(0, line.find_first_of("\t\n")) != title_id)
+                kept += line;
+            start = end;
+        }
+        if (kept.size() != text.size())
+            save::write_atomic(path, kept);
+    }
+}
+
 int ftp_port_of(const std::string &state_dir, int fallback)
 {
     std::string text;
@@ -55,7 +109,7 @@ RegisteredTitles::~RegisteredTitles()
     wait();
 }
 
-bool RegisteredTitles::start(std::string state_dir, int port)
+bool RegisteredTitles::start(std::string state_dir, int port, int shadowmount_port)
 {
     if (running_.load())
         return false;
@@ -66,8 +120,8 @@ bool RegisteredTitles::start(std::string state_dir, int port)
         finished_ = false;
     }
     running_ = true;
-    worker_ = std::thread([this, state_dir = std::move(state_dir), port]() mutable
-                          { run(std::move(state_dir), port); });
+    worker_ = std::thread([this, state_dir = std::move(state_dir), port, shadowmount_port]() mutable
+                          { run(std::move(state_dir), port, shadowmount_port); });
     return true;
 }
 
@@ -89,8 +143,9 @@ void RegisteredTitles::wait()
         worker_.join();
 }
 
-void RegisteredTitles::run(std::string state_dir, int port)
+void RegisteredTitles::run(std::string state_dir, int port, int shadowmount_port)
 {
+    const int shadowmount = shadowmount_port > 0 ? shadowmount_port : kShadowMountPort;
     Result result;
     LocalFtp ftp;
     std::vector<FtpEntry> apps;
@@ -118,12 +173,38 @@ void RegisteredTitles::run(std::string state_dir, int port)
     }
     if (listed)
         save::write_atomic(state_dir + "/ftp-port.txt", std::to_string(result.ftp_port) + "\n");
+    // Asks for a file. A reply that does not come ends the connection
+    // (LocalFtp): it is opened again and the file asked for once more, or one
+    // slow answer kept every title after it out of the library. False with
+    // *unanswered set when that was no use either.
+    int reconnects = 0;
+    const auto ask =
+        [&](const std::string &path, std::size_t limit, std::string *bytes, bool *unanswered)
+    {
+        for (int time = 0; time < 2; ++time)
+        {
+            if (!ftp.connected() && (reconnects++ >= kReconnects || !ftp.open(result.ftp_port)))
+                break;
+            if (ftp.get(path, limit, bytes))
+                return true;
+            if (ftp.answered_none())
+                return false;
+        }
+        *unanswered = true;
+        return false;
+    };
+    std::string before;
+    save::read_file(state_dir + "/registered.tsv", &before, 4u << 20);
+    const std::map<std::string, std::string> earlier = lines_by_title(before);
     int without_metadata = 0;
+    int without_answer = 0;
     // By title ID: the FTP server's (which knows each title's category from
     // its metadata) first, then ShadowMountPlus's for anything it missed.
     std::map<std::string, std::string> lines;
     const std::string icons = state_dir + "/icons";
     make_directories(icons);
+    // What ORION's payload read of /user/app itself, a folder for each title.
+    const std::string apps_dir = state_dir + "/" + kSystemApps;
     for (const FtpEntry &app : apps)
     {
         if (!app.folder || !library::is_title_id(app.name))
@@ -135,13 +216,27 @@ void RegisteredTitles::run(std::string state_dir, int port)
         // Manager, ShadowMount's own tile) have no appmeta: their param.json
         // and icon are in /user/app/<ID>/sce_sys, so they are looked for there last.
         const std::string own = "/user/app/" + app.name + "/sce_sys/";
+        bool unanswered = false;
         const bool known =
-            (ftp.get("/user/appmeta/" + app.name + "/param.json", kMaxParam, &text) &&
+            (ask("/user/appmeta/" + app.name + "/param.json", kMaxParam, &text, &unanswered) &&
              library::read_param_json(text, &title)) ||
-            (ftp.get("/system_data/priv/appmeta/" + app.name + "/param.sfo", kMaxParam, &text) &&
+            (ask("/system_data/priv/appmeta/" + app.name + "/param.sfo", kMaxParam, &text,
+                 &unanswered) &&
              library::read_param_sfo(text, &title)) ||
-            (ftp.get(own + "param.json", kMaxParam, &text) &&
+            (ask(own + "param.json", kMaxParam, &text, &unanswered) &&
              library::read_param_json(text, &title));
+        if (!known && unanswered)
+        {
+            // It is there, the server listed it: what an earlier run read
+            // about it stands.
+            ++without_answer;
+            if (const auto was = earlier.find(app.name); was != earlier.end())
+            {
+                lines[app.name] = was->second;
+                ++result.titles;
+            }
+            continue;
+        }
         if (!known || title.id != app.name || title.name.empty())
         {
             ++without_metadata;
@@ -152,8 +247,10 @@ void RegisteredTitles::run(std::string state_dir, int port)
         const std::string icon = icons + "/" + app.name + ".png";
         struct stat info = {};
         if (::stat(icon.c_str(), &info) != 0 &&
-            (ftp.get("/user/appmeta/" + app.name + "/icon0.png", kMaxIcon, &text) ||
-             ftp.get(own + "icon0.png", kMaxIcon, &text)) &&
+            (ask("/user/appmeta/" + app.name + "/icon0.png", kMaxIcon, &text, &unanswered) ||
+             ask(own + "icon0.png", kMaxIcon, &text, &unanswered) ||
+             (save::read_file(apps_dir + "/" + app.name + "/icon0.png", &text, kMaxIcon) &&
+              !text.empty())) &&
             save::write_atomic(icon, text).empty())
             ++result.icons;
     }
@@ -163,7 +260,7 @@ void RegisteredTitles::run(std::string state_dir, int port)
     std::string answer;
     std::string error;
     std::vector<library::Title> mounted;
-    const bool asked = shadowmount_request(kShadowMountPort, "/api/v1/games",
+    const bool asked = shadowmount_request(shadowmount, "/api/v1/games",
                                            R"({"include_size": false})", &answer, &error) &&
                        parse_shadowmount_games(answer, &mounted);
     for (const library::Title &title : mounted)
@@ -174,17 +271,21 @@ void RegisteredTitles::run(std::string state_dir, int port)
         ++result.titles;
         const std::string icon = icons + "/" + title.id + ".png";
         struct stat info = {};
+        if (::stat(icon.c_str(), &info) == 0)
+            continue;
+        // The home screen's own, where the payload copied it:
+        // ShadowMountPlus gives a small one.
         std::string picture;
-        if (::stat(icon.c_str(), &info) != 0 &&
-            shadowmount_request(kShadowMountPort, "/api/v1/games/icon?title_id=" + title.id, "",
-                                &picture, &error, kMaxIcon) &&
-            picture.size() > 8 && picture.compare(1, 3, "PNG") == 0 &&
+        if (((save::read_file(apps_dir + "/" + title.id + "/icon0.png", &picture, kMaxIcon) &&
+              !picture.empty()) ||
+             (shadowmount_request(shadowmount, "/api/v1/games/icon?title_id=" + title.id, "",
+                                  &picture, &error, kMaxIcon) &&
+              picture.size() > 8 && picture.compare(1, 3, "PNG") == 0)) &&
+            ::stat(icon.c_str(), &info) != 0 && // the sharp one came meanwhile (BackdropCopies)
             save::write_atomic(icon, picture).empty())
             ++result.icons;
     }
-    // What ORION's payload read of /user/app itself: the titles no FTP
-    // server was there to list.
-    const std::string apps_dir = state_dir + "/" + kSystemApps;
+    // The payload's: the titles no FTP server was there to list.
     std::string index;
     int from_payload = 0;
     const bool payload = save::read_file(apps_dir + "/index.txt", &index, 64u << 10);
@@ -220,7 +321,8 @@ void RegisteredTitles::run(std::string state_dir, int port)
     append_line(
         state_dir + "/registered.txt",
         "FTP ports " + tried + "; /user/app: " + std::to_string(apps.size()) + " folders, " +
-            std::to_string(without_metadata) + " without metadata; ShadowMountPlus: " +
+            std::to_string(without_metadata) + " without metadata, " +
+            std::to_string(without_answer) + " without an answer; ShadowMountPlus: " +
             (asked ? std::to_string(mounted.size()) + " titles" : "no answer (" + error + ")") +
             "; ORION's payload: " +
             (payload ? std::to_string(from_payload) + " more" : std::string("no list yet")) + "; " +
@@ -230,8 +332,6 @@ void RegisteredTitles::run(std::string state_dir, int port)
         std::string cache;
         for (const auto &[id, line] : lines) // sorted by ID, as the cache always was
             cache += line;
-        std::string before;
-        save::read_file(state_dir + "/registered.tsv", &before, 4u << 20);
         result.changed = cache != before;
         if (result.changed)
             save::write_atomic(state_dir + "/registered.tsv", cache);
