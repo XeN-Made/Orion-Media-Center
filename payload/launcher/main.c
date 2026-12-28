@@ -22,16 +22,22 @@
 //                              <file>.orion-backup (or <file>.orion-absent
 //                              marks that there was none), the staged copy is
 //                              written readable by every app, and once the
-//                              title has read it the original comes back
-//                              (PS5SX2's disc-launch.txt: once it closes). The
-//                              helper writes it because the title cannot read
-//                              files ORION writes from inside its sandbox until
-//                              it has repaired them, which is too late.
+//                              title has read it the original comes back (an
+//                              emulator's note of the game to start: once it
+//                              closes, places.h). The helper writes it because
+//                              the title cannot read files ORION writes from
+//                              inside its sandbox until it has repaired them,
+//                              which is too late.
 //   @notify <text>             a system notification once the title starts
+//   @name <name>               what the player calls what is started, for the
+//                              message when the system refuses it
+//   @say <English>\t<text>     what one of the helper's own sentences reads as
+//                              in the language ORION is in (words.h)
 //   @return <title ID>         when the title closes, start this one (ORION)
 //   @record <id>\t<log>        when the title closes, append "<start> <end> <id>"
 //                              (seconds since 1970) to <log>, a play-log.txt
-//                              in ORION's folder: how long it was played
+//                              in ORION's folder: how long it was played, so
+//                              the start is later by any rest (session.h)
 //   @fallback <title ID>       the title to start instead when the system
 //                              refuses the request's (ORION installed under a
 //                              new title ID the system has not listed yet)
@@ -39,21 +45,37 @@
 //                              itself): copy the files <stage>/files.txt lists
 //                              over <folder>'s, keep the old ones beside the
 //                              stage, refresh the home screen's pictures, and
-//                              say how it went in result.txt (orion/updates.hpp)
+//                              say how it went in <folder>/update-result.txt
+//                              (orion/updates.hpp)
+//   @remove <home|erase>\t<title ID>\t<name>
+//                              before the title starts (ORION): take a game
+//                              off the home screen, or delete it, through
+//                              ShadowMountPlus
+//   @remove-result <file>      where to say how that went (orion/removal.hpp)
 //
 // A request of "@space" alone is no launch: the helper writes each drive's
 // size and free space to /data/orion/drives-space.txt ("<mount>\t<bytes>\t
 // <free bytes>" a line) and ends. ORION cannot ask itself: inside its sandbox
-// the system refuses statfs (EPERM).
+// the system refuses statfs (EPERM). With it may come lines of
+//   @put-back <staged>\t<file>  a file an earlier start changed that was never
+//                              put back: the console went off meanwhile
 //
 // The helper stays until the title closes when it has something to watch
 // for, and ends at once otherwise.
+
+#include "files.h"
+#include "places.h"
+#include "session.h"
+#include "start_file.h"
+#include "update.h"
+#include "words.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -69,8 +91,7 @@
 #define REQUEST_PATH "/data/orion/launch-request.txt"
 #define FRESH_REQUEST_S 120 // a launch request older than this is a leftover
 #define LOG_PATH "/data/orion/launch-helper.txt"
-// ORION's own folder, for when /data/orion does not take the helper's files.
-#define LOG_FALLBACK "/data/orion/launch-helper.txt"
+#define LOG_NAME "launch-helper.txt"
 #define WAIT_FOR_EXIT_MS 20000
 #define SMP_PORT 10101 // ShadowMountPlus's API, for removing games
 #define WAIT_FOR_LAUNCH_MS 15000
@@ -86,9 +107,12 @@
 #define BUSY_STEP_MS 1000
 #define GONE_FOR_MS 1000 // no app in front this long: the title has closed
 #define POLL_MS 100
+// What the helper leaves in ORION's folder.
+#define PLAY_LOG "play-log.txt"
+#define REMOVE_RESULT "remove-result.txt"
 #define MAX_ARGUMENTS 16
 #define MAX_INSTALLS 4
-#define MAX_STAGED 4096 // bytes of one staged file
+#define MAX_REQUEST (16 * 1024) // a start's lines, then a sentence a line
 
 // The launch parameters as the PS5 homebrew loader passes them: only the
 // user is filled in.
@@ -115,6 +139,18 @@ int sceUserServiceGetForegroundUser(int *user);
 int sceKernelSendNotificationRequest(int device, notify_request_t *request, size_t size,
                                      int blocking);
 
+// ORION's own folder, for when /data/orion does not take the helper's files:
+// the usual one until the request says where it is.
+static char own_log[512] = "/data/homebrew/PPSA99062/" LOG_NAME;
+
+// Whatever file of its folder ORION named, the log's second place is there.
+static void log_beside(const char *file)
+{
+    const char *slash = strrchr(file, '/');
+    if (slash != NULL)
+        snprintf(own_log, sizeof(own_log), "%.*s/" LOG_NAME, (int)(slash - file), file);
+}
+
 static void say(const char *format, ...)
 {
     char line[512];
@@ -129,7 +165,7 @@ static void say(const char *format, ...)
     // Plain appends, readable by everyone: the PC reads this file over FTP.
     int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
-        fd = open(LOG_FALLBACK, O_WRONLY | O_CREAT | O_APPEND, 0666);
+        fd = open(own_log, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
         return;
     write(fd, line, (size_t)length);
@@ -145,135 +181,47 @@ static void notify(const char *text)
     say("notification \"%s\": 0x%08x", text, (unsigned)result);
 }
 
-static int ends_with(const char *text, const char *end)
+static words_t words; // the sentences the request brought
+
+// One of the helper's own sentences, in the language ORION is in.
+static void tell(const char *english, const char *first, const char *second)
 {
-    const size_t length = strlen(text);
-    const size_t tail = strlen(end);
-    return length > tail && strcmp(text + length - tail, end) == 0;
+    char text[1024];
+    words_fill(text, sizeof(text), words_say(&words, english), first, second);
+    notify(text);
 }
 
-// PS5SX2's launch note: it deletes the note once read, after a jailbreak
-// that can take ten seconds, so the note is put back only when it closes.
-static const char *const kPs5sx2Note = "/data/PCSX2/logs/disc-launch.txt";
-
-// Only args.txt, test-run.txt, orion-continue.cfg (RetroArch's settings for
-// a Continue) and config/frontend.cfg (which earlier builds changed) of a
-// title under /data/homebrew, and PS5SX2's launch note.
-static int changeable(const char *path)
+// Writes what ORION staged where the title reads it (start_file.h), for a file
+// ORION may change. An emulator makes the folder of its note as it first runs: a
+// game started from ORION before that did not start, with no place for the note.
+static int install(start_file_t *file)
 {
-    if (strcmp(path, kPs5sx2Note) == 0)
-        return 1;
-    return strncmp(path, "/data/homebrew/", 15) == 0 && strstr(path, "..") == NULL &&
-           strlen(path) <= 400 &&
-           (ends_with(path, "/args.txt") || ends_with(path, "/test-run.txt") ||
-            ends_with(path, "/orion-continue.cfg") || ends_with(path, "/config/frontend.cfg"));
-}
-
-// Writes bytes as a file every app can read, whatever the umask.
-static int write_shared(const char *path, const char *bytes, size_t size)
-{
-    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0)
-        return 0;
-    const int whole = write(fd, bytes, size) == (ssize_t)size;
-    fchmod(fd, 0666);
-    close(fd);
-    return whole;
-}
-
-// Up to size bytes of a file; -1 when it cannot be read.
-static long read_up_to(const char *path, char *bytes, size_t size)
-{
-    FILE *file = fopen(path, "rb");
-    if (file == NULL)
-        return -1;
-    const size_t got = fread(bytes, 1, size, file);
-    fclose(file);
-    return (long)got;
-}
-
-// One file changed for this start, and what this helper wrote there.
-typedef struct installed
-{
-    const char *staged;
-    const char *path;
-    char bytes[MAX_STAGED];
-    long size;
-    int done;
-} installed_t;
-
-// Keeps the original of <path> aside and writes the staged copy in its
-// place. A backup still there from an earlier start is the original: it stays.
-static int install(installed_t *file)
-{
-    if (!changeable(file->path) || strncmp(file->staged, "/data/orion/", 12) != 0 ||
-        strstr(file->staged, "..") != NULL)
+    if (!place_is_start_file(file->path) || !place_is_staged(file->staged))
     {
         say("not installing %s: not a file ORION changes", file->path);
         return 0;
     }
-    file->size = read_up_to(file->staged, file->bytes, sizeof(file->bytes));
-    if (file->size < 0)
-    {
-        say("cannot read %s", file->staged);
-        return 0;
-    }
-    char backup[512];
-    char absent[512];
-    snprintf(backup, sizeof(backup), "%s.orion-backup", file->path);
-    snprintf(absent, sizeof(absent), "%s.orion-absent", file->path);
-    if (access(backup, F_OK) != 0 && access(absent, F_OK) != 0)
-    {
-        if (access(file->path, F_OK) == 0)
-        {
-            if (rename(file->path, backup) != 0)
-            {
-                say("could not keep %s aside", file->path);
-                return 0;
-            }
-        }
-        else if (!write_shared(absent, "", 0))
-        {
-            say("could not mark %s as new", file->path);
-            return 0;
-        }
-    }
-    if (!write_shared(file->path, file->bytes, (size_t)file->size))
-    {
-        say("could not write %s", file->path);
-        return 0;
-    }
-    file->done = 1;
-    say("installed %s (%ld bytes)", file->path, file->size);
-    return 1;
+    return start_file_put(file, place_is_note(file->path), say);
 }
 
-// Puts back a file ORION changed for one start, unless a later start has
-// written its own there since (ORION's copies carry a token of their start):
-// that start puts it back itself.
-static void restore(installed_t *file)
+// "@put-back <staged>\t<file>" lines: files an earlier start changed that nobody
+// put back, as the console went off before the title closed. Mariachii would
+// start the same game every time it is opened, and so would RetroArch.
+static void put_back(char *request)
 {
-    if (!file->done)
-        return;
-    file->done = 0;
-    static char now[MAX_STAGED];
-    const long size = read_up_to(file->path, now, sizeof(now));
-    if (size >= 0 && (size != file->size || memcmp(now, file->bytes, (size_t)size) != 0))
+    for (char *line = strtok(request, "\r\n"); line != NULL; line = strtok(NULL, "\r\n"))
     {
-        say("%s belongs to a later start now; leaving it", file->path);
-        return;
-    }
-    char backup[512];
-    char absent[512];
-    snprintf(backup, sizeof(backup), "%s.orion-backup", file->path);
-    snprintf(absent, sizeof(absent), "%s.orion-absent", file->path);
-    if (access(backup, F_OK) == 0)
-        say(rename(backup, file->path) == 0 ? "restored %s" : "could not restore %s", file->path);
-    else if (access(absent, F_OK) == 0)
-    {
-        remove(file->path);
-        remove(absent);
-        say("removed %s (there was none before)", file->path);
+        char *tab = strchr(line, '\t');
+        if (strncmp(line, "@put-back ", 10) != 0 || tab == NULL)
+            continue;
+        *tab = '\0';
+        static start_file_t file;
+        file.staged = line + 10;
+        file.path = tab + 1;
+        if (place_is_start_file(file.path) && place_is_staged(file.staged))
+            start_file_left(&file, say);
+        else
+            say("not putting back %s: not a file ORION changes", file.path);
     }
 }
 
@@ -282,8 +230,7 @@ static void record(const char *id, const char *log, long long from)
 {
     if (id == NULL || log == NULL)
         return;
-    if (strncmp(log, "/data/homebrew/", 15) != 0 || strstr(log, "..") != NULL ||
-        !ends_with(log, "/play-log.txt") || strchr(id, ' ') != NULL || strlen(id) > 40)
+    if (!place_is_file(log, PLAY_LOG) || strchr(id, ' ') != NULL || strlen(id) > 40)
     {
         say("not recording to %s", log);
         return;
@@ -294,7 +241,7 @@ static void record(const char *id, const char *log, long long from)
     const int fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0 || length <= 0)
     {
-        say("could not record the session in %s", log);
+        say("could not record the session in %s (errno %d)", log, errno);
         return;
     }
     write(fd, line, (size_t)length);
@@ -332,9 +279,10 @@ static int is_title_id(const char *text)
 // a result file ORION reads when it opens again.
 
 // POSTs json to path on the API; the reply's body into body. -1 when the API
-// did not answer.
+// did not answer, and then body is empty.
 static int smp_post(const char *path, const char *json, char *body, size_t size)
 {
+    body[0] = '\0';
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
@@ -464,6 +412,7 @@ static int still_closing(const char *body, const char *reason_key, const char *e
 }
 
 #define REMOVE_PATIENCE_S 45 // how long a refusal while ORION closes is asked again
+#define MISSED_ANSWERS 6     // in a row during a delete: ShadowMountPlus is gone, not busy
 
 // One try of remove_game; *busy says the refusal was only ORION closing.
 static int remove_once(int erase, const char *id, const char *name, int first, int *busy,
@@ -489,16 +438,24 @@ static int remove_once(int erase, const char *id, const char *name, int first, i
     }
     int active = !json_true(body, "source_missing");
     say("delete %s: %s", id, active ? "job started" : "its files were already gone");
-    char note[256];
-    snprintf(note, sizeof(note), "Deleting %s\xe2\x80\xa6 ORION opens again when it is done", name);
     if (first)
-        notify(note);
+        tell("Deleting {0}… ORION opens again when it is done", name, "");
     int last_tenth = -1;
+    int missed = 0;
     for (int poll = 0; active && poll < 6 * 60 * 60; ++poll)
     {
         sleep(1);
         if (!smp_call("/api/v1/games/storage/status", "{}", body, sizeof(body), error, error_size))
+        {
+            // The files are still on their way out while it does not answer.
+            if (body[0] == '\0' && ++missed < MISSED_ANSWERS)
+            {
+                say("delete %s: no answer about it; asking again", id);
+                continue;
+            }
             return 0;
+        }
+        missed = 0;
         active = json_true(body, "active");
         const double done = json_number(body, "processed_bytes", 0.0);
         const double total = json_number(body, "total_bytes", 0.0);
@@ -507,8 +464,9 @@ static int remove_once(int erase, const char *id, const char *name, int first, i
         {
             // Every tenth of the way, so a long delete shows it is moving.
             last_tenth = tenth;
-            snprintf(note, sizeof(note), "Deleting %s: %d%%", name, tenth * 10);
-            notify(note);
+            char percent[16];
+            snprintf(percent, sizeof(percent), "%d", tenth * 10);
+            tell("Deleting {0}: {1}%", name, percent);
         }
         if (!active && json_number(body, "result_status", 0.0) != 0.0)
         {
@@ -557,17 +515,17 @@ static int remove_game(int erase, const char *id, const char *name, char *error,
 static void write_result(const char *path, const char *kind, int ok, const char *id,
                          const char *message)
 {
-    if (path == NULL || strncmp(path, "/data/homebrew/", 15) != 0 || strstr(path, "..") != NULL ||
-        !ends_with(path, "/remove-result.txt"))
+    if (path == NULL || !place_is_file(path, REMOVE_RESULT))
     {
         say("not writing a result to %s", path != NULL ? path : "(nowhere)");
         return;
     }
     char line[512];
     const int length = snprintf(line, sizeof(line), "%s %d %s\t%s\n", kind, ok, id, message);
-    if (length > 0)
-        write_shared(path, line,
-                     (size_t)(length < (int)sizeof(line) ? length : (int)sizeof(line) - 1));
+    if (length > 0 &&
+        !file_write(path, line,
+                    (size_t)(length < (int)sizeof(line) ? length : (int)sizeof(line) - 1)))
+        say("could not write %s (errno %d)", path, errno);
 }
 
 typedef struct launch_job
@@ -652,90 +610,6 @@ static int launch_patiently(launch_job_t *job)
 
 // ---- @update: ORION's own files, replaced while it is closed ----
 
-#define UPDATE_ROOT "/data/orion/update/"
-#define MAX_UPDATE_LIST (256 * 1024) // files.txt: a path a line
-#define COPY_CHUNK (256 * 1024)
-
-// Makes every folder of <base>/<relative>'s parent.
-static int make_folders(const char *base, const char *relative)
-{
-    char path[1024];
-    for (const char *slash = strchr(relative, '/'); slash != NULL; slash = strchr(slash + 1, '/'))
-    {
-        if (snprintf(path, sizeof(path), "%s/%.*s", base, (int)(slash - relative), relative) >=
-            (int)sizeof(path))
-            return 0;
-        if (mkdir(path, 0777) != 0 && errno != EEXIST)
-            return 0;
-    }
-    return 1;
-}
-
-// Copies a file, written beside its place first and renamed into it, so a
-// reader never sees half of one. 1 when it worked.
-static int copy_file(const char *from, const char *to)
-{
-    static char chunk[COPY_CHUNK];
-    char temporary[1100];
-    snprintf(temporary, sizeof(temporary), "%s.orion-new", to);
-    const int in = open(from, O_RDONLY);
-    if (in < 0)
-        return 0;
-    const int out = open(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0777);
-    if (out < 0)
-    {
-        close(in);
-        return 0;
-    }
-    int ok = 1;
-    for (;;)
-    {
-        const ssize_t got = read(in, chunk, sizeof(chunk));
-        if (got == 0)
-            break;
-        if (got < 0 || write(out, chunk, (size_t)got) != got)
-        {
-            ok = 0;
-            break;
-        }
-    }
-    fchmod(out, 0777);
-    close(out);
-    close(in);
-    if (!ok || rename(temporary, to) != 0)
-    {
-        remove(temporary);
-        return 0;
-    }
-    return 1;
-}
-
-// Whether two files hold the same bytes (both must be readable).
-static int same_file(const char *a, const char *b)
-{
-    struct stat sa;
-    struct stat sb;
-    if (stat(a, &sa) != 0 || stat(b, &sb) != 0 || sa.st_size != sb.st_size)
-        return 0;
-    static char left[COPY_CHUNK];
-    static char right[COPY_CHUNK];
-    const int fa = open(a, O_RDONLY);
-    const int fb = open(b, O_RDONLY);
-    int same = fa >= 0 && fb >= 0;
-    while (same)
-    {
-        const ssize_t got = read(fa, left, sizeof(left));
-        if (got <= 0)
-            break;
-        same = read(fb, right, (size_t)got) == got && memcmp(left, right, (size_t)got) == 0;
-    }
-    if (fa >= 0)
-        close(fa);
-    if (fb >= 0)
-        close(fb);
-    return same;
-}
-
 // The home screen keeps copies of a title's pictures from when it was
 // registered: a new icon or background is put there too.
 static void refresh_home_screen(const char *title, const char *target)
@@ -750,117 +624,36 @@ static void refresh_home_screen(const char *title, const char *target)
         for (size_t p = 0; p < 2; ++p)
         {
             snprintf(to, sizeof(to), places[p], title, pictures[i]);
-            if (access(to, F_OK) == 0 && !same_file(from, to))
-                say(copy_file(from, to) ? "home screen: %s" : "home screen: could not write %s",
+            if (access(to, F_OK) == 0 && !file_same(from, to))
+                say(file_copy(from, to) ? "home screen: %s" : "home screen: could not write %s",
                     to);
         }
         if (i == 0)
         {
             snprintf(to, sizeof(to), "/user/app/%s/icon0.png", title);
-            if (access(to, F_OK) == 0 && !same_file(from, to))
-                say(copy_file(from, to) ? "home screen: %s" : "home screen: could not write %s",
+            if (access(to, F_OK) == 0 && !file_same(from, to))
+                say(file_copy(from, to) ? "home screen: %s" : "home screen: could not write %s",
                     to);
         }
     }
 }
 
-// A line of files.txt the helper acts on: a relative path that stays inside.
-static int installable(const char *line)
-{
-    return line[0] != '\0' && line[0] != '/' && strstr(line, "..") == NULL;
-}
-
-// Copies the staged files over the title's, keeping each one it replaces in
-// <update dir>/previous. A failure puts back what was already replaced.
+// Copies the staged files over the title's (update.h), then its pictures over
+// the home screen's.
 static int apply_update(const char *title, const char *stage, const char *target, char *error,
                         size_t error_size)
 {
-    static char list[MAX_UPDATE_LIST + 1];
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/files.txt", stage);
-    const long size = read_up_to(path, list, MAX_UPDATE_LIST);
-    if (size <= 0)
-    {
-        snprintf(error, error_size, "the update has no file list");
-        return 0;
-    }
-    list[size] = '\0';
-    // The old files go beside the stage; where the helper may not write in
-    // ORION's data folder (it cannot make folders there), into a hidden one
-    // in ORION's own folder instead.
     char previous[512];
-    snprintf(previous, sizeof(previous), "%.*sprevious", (int)(strrchr(stage, '/') - stage + 1),
-             stage);
-    if (mkdir(previous, 0777) != 0 && errno != EEXIST)
+    if (!update_keep_in(stage, target, previous, sizeof(previous)))
     {
-        snprintf(previous, sizeof(previous), "%s/.orion-previous", target);
-        if (mkdir(previous, 0777) != 0 && errno != EEXIST)
-        {
-            snprintf(error, error_size, "no folder for the old files (errno %d)", errno);
-            return 0;
-        }
+        snprintf(error, error_size, "no folder for the old files (errno %d)", errno);
+        return 0;
     }
     say("update: the old files go to %s", previous);
-    int done = 0;
-    int ok = 1;
-    char *line = list;
-    while (ok && *line != '\0')
-    {
-        char *end = strchr(line, '\n');
-        if (end != NULL)
-            *end = '\0';
-        if (installable(line))
-        {
-            char from[1024];
-            char to[1024];
-            char keep[1024];
-            snprintf(from, sizeof(from), "%s/%s", stage, line);
-            snprintf(to, sizeof(to), "%s/%s", target, line);
-            snprintf(keep, sizeof(keep), "%s/%s", previous, line);
-            const int was_there = access(to, F_OK) == 0;
-            if (!make_folders(target, line) || !make_folders(previous, line))
-                ok = 0;
-            else if (was_there && !copy_file(to, keep))
-                ok = 0;
-            // A file this update adds: a copy an earlier update kept under
-            // that name is not its old one, and would come back on a failure.
-            else if (!was_there && remove(keep) != 0 && errno != ENOENT)
-                ok = 0;
-            else if (!copy_file(from, to))
-                ok = 0;
-            if (!ok)
-                snprintf(error, error_size, "could not replace %s (errno %d)", line, errno);
-            else
-                ++done;
-        }
-        if (end == NULL)
-            break;
-        line = end + 1;
-    }
-    if (!ok)
-    {
-        // Back to the old files: the first `done` installable lines, the
-        // ones that were replaced (the list's newlines are NULs by now).
-        line = list;
-        for (int i = 0; i < done && line < list + size; line += strlen(line) + 1)
-        {
-            if (!installable(line))
-                continue;
-            char to[1024];
-            char keep[1024];
-            snprintf(to, sizeof(to), "%s/%s", target, line);
-            snprintf(keep, sizeof(keep), "%s/%s", previous, line);
-            // What had no old file was added by this update: taken away
-            // again, so the old version is not left with half of the new.
-            if (access(keep, F_OK) == 0)
-                copy_file(keep, to);
-            else
-                remove(to);
-            ++i;
-        }
+    const int files = update_files(stage, target, previous, error, error_size);
+    if (files < 0)
         return 0;
-    }
-    say("update: %d files replaced", done);
+    say("update: %d files replaced", files);
     refresh_home_screen(title, target);
     return 1;
 }
@@ -873,7 +666,7 @@ static void write_update_result(const char *stage, const char *target, int ok, c
     char version[64] = "";
     char path[1024];
     snprintf(path, sizeof(path), "%s/version.txt", stage);
-    const long size = read_up_to(path, version, sizeof(version) - 1);
+    const long size = file_read(path, version, sizeof(version) - 1);
     version[size > 0 ? size : 0] = '\0';
     char *newline = strchr(version, '\n');
     if (newline != NULL)
@@ -882,17 +675,18 @@ static void write_update_result(const char *stage, const char *target, int ok, c
     char text[512];
     const int length =
         snprintf(text, sizeof(text), "%d %s%s%s\n", ok, version, ok ? "" : "\t", ok ? "" : error);
-    write_shared(path, text, (size_t)length);
+    if (!file_write(path, text,
+                    (size_t)(length < (int)sizeof(text) ? length : (int)sizeof(text) - 1)))
+        say("could not write %s (errno %d)", path, errno);
 }
 
-// Whether the staged param.json is the title's: its "titleId" is <title>.
-// An update staged for another title ID never goes over this one.
-static int staged_for(const char *title, const char *stage)
+// Whether a folder holds the title: its param.json has <title> as "titleId".
+static int holds(const char *folder, const char *title)
 {
     static char param[64 * 1024];
     char path[1024];
-    snprintf(path, sizeof(path), "%s/sce_sys/param.json", stage);
-    const long size = read_up_to(path, param, sizeof(param) - 1);
+    snprintf(path, sizeof(path), "%s/sce_sys/param.json", folder);
+    const long size = file_read(path, param, sizeof(param) - 1);
     if (size <= 0)
         return 0;
     param[size] = '\0';
@@ -901,18 +695,14 @@ static int staged_for(const char *title, const char *stage)
     return strcmp(value, title) == 0;
 }
 
-// Only ORION's own staging folder, onto the title's own folder, and only
-// what was staged for that title.
+// Only ORION's own staging folder, and only what was staged for this title:
+// an update for another title ID never goes over it. Onto the folder that
+// holds the title, whatever the player called it, or a new one named after it.
 static int update_allowed(const char *title, const char *stage, const char *target)
 {
-    const size_t title_length = strlen(title);
-    const size_t target_length = strlen(target);
-    return staged_for(title, stage) && strncmp(stage, UPDATE_ROOT, strlen(UPDATE_ROOT)) == 0 &&
-           strstr(stage, "..") == NULL && strstr(target, "..") == NULL &&
-           target_length > title_length + 1 &&
-           strcmp(target + target_length - title_length, title) == 0 &&
-           target[target_length - title_length - 1] == '/' &&
-           (strncmp(target, "/data/homebrew/", 15) == 0 || strncmp(target, "/mnt/", 5) == 0);
+    const char *name = strrchr(target, '/');
+    return place_is_staged(stage) && holds(stage, title) && place_is_in_reach(target) &&
+           (strcmp(name + 1, title) == 0 || holds(target, title));
 }
 
 #define SPACE_PATH "/data/orion/drives-space.txt"
@@ -943,18 +733,9 @@ static int write_space(void)
         used += (size_t)wrote;
     }
     const char *part = SPACE_PATH ".part";
-    const int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0)
+    if (!file_write(part, text, used) || rename(part, SPACE_PATH) != 0)
     {
         say("@space: cannot write " SPACE_PATH " (errno %d)", errno);
-        return 1;
-    }
-    const ssize_t written = write(fd, text, used);
-    fchmod(fd, 0666);
-    close(fd);
-    if (written != (ssize_t)used || rename(part, SPACE_PATH) != 0)
-    {
-        say("@space: cannot finish " SPACE_PATH " (errno %d)", errno);
         return 1;
     }
     say("@space: %zu bytes about the drives", used);
@@ -963,6 +744,8 @@ static int write_space(void)
 
 int main(void)
 {
+    // ShadowMountPlus closing a connection first is no reason to end.
+    signal(SIGPIPE, SIG_IGN);
     // The helper may not remove ORION's request after reading it, so an old
     // one can still be there: only a fresh one is a launch.
     struct stat info;
@@ -977,21 +760,31 @@ int main(void)
         say("the launch request is %lld s old: a leftover, not launching", age);
         return 1;
     }
-    static char request[4096];
+    static char request[MAX_REQUEST];
     memset(request, 0, sizeof(request));
-    if (read_up_to(REQUEST_PATH, request, sizeof(request) - 1) < 0)
+    if (file_read(REQUEST_PATH, request, sizeof(request) - 1) < 0)
         return 1;
-    // A request is used once.
-    remove(REQUEST_PATH);
+    // A request is used once; and ORION, which closes only for a helper that
+    // runs, sees by this that it does (src/orion/helper_watch.hpp).
+    if (remove(REQUEST_PATH) != 0)
+    {
+        const int emptied = open(REQUEST_PATH, O_WRONLY | O_TRUNC);
+        if (emptied >= 0)
+            close(emptied);
+    }
     if (strncmp(request, "@space", 6) == 0 &&
         (request[6] == '\0' || request[6] == '\n' || request[6] == '\r'))
+    {
+        put_back(request);
         return write_space();
+    }
 
     static launch_job_t job;
     memset(&job, 0, sizeof(job));
-    static installed_t files[MAX_INSTALLS];
+    static start_file_t files[MAX_INSTALLS];
     int file_count = 0;
     const char *note = NULL;
+    const char *name = NULL; // what the player calls it
     const char *return_to = NULL;
     const char *record_id = NULL;
     const char *record_log = NULL;
@@ -1037,6 +830,10 @@ int main(void)
         }
         else if (strncmp(line, "@notify ", 8) == 0)
             note = line + 8;
+        else if (strncmp(line, "@name ", 6) == 0)
+            name = line + 6;
+        else if (strncmp(line, "@say ", 5) == 0)
+            words_take(&words, line + 5);
         else if (strncmp(line, "@return ", 8) == 0 && is_title_id(line + 8))
             return_to = line + 8;
         else if (strncmp(line, "@fallback ", 10) == 0 && is_title_id(line + 10))
@@ -1052,17 +849,17 @@ int main(void)
         {
             // "@remove <home|erase>\t<title ID>\t<name>"
             char *id = strchr(line, '\t');
-            char *name = id != NULL ? strchr(id + 1, '\t') : NULL;
-            if (name != NULL)
+            char *game = id != NULL ? strchr(id + 1, '\t') : NULL;
+            if (game != NULL)
             {
                 *id++ = '\0';
-                *name++ = '\0';
+                *game++ = '\0';
                 if (is_title_id(id) &&
                     (strcmp(line + 8, "home") == 0 || strcmp(line + 8, "erase") == 0))
                 {
                     remove_kind = line + 8;
                     remove_id = id;
-                    remove_name = name;
+                    remove_name = game;
                 }
             }
         }
@@ -1087,6 +884,13 @@ int main(void)
         say("empty request");
         return 1;
     }
+    if (record_log != NULL && place_is_file(record_log, PLAY_LOG))
+        log_beside(record_log);
+    if (remove_result != NULL && place_is_file(remove_result, REMOVE_RESULT))
+        log_beside(remove_result);
+    // A removal and an update start ORION itself afterwards.
+    if (name == NULL)
+        name = remove_id != NULL || update_stage != NULL ? "ORION" : job.title;
     say("started for %s with %d argument(s)%s%s", job.title, arguments,
         return_to != NULL ? ", returning to " : "", return_to != NULL ? return_to : "");
     for (int i = 0; i < arguments; ++i)
@@ -1116,14 +920,12 @@ int main(void)
         char error[256] = "";
         const int erase = strcmp(remove_kind, "erase") == 0;
         const int ok = remove_game(erase, remove_id, remove_name, error, sizeof(error));
-        char note[384];
         if (!ok)
-            snprintf(note, sizeof(note), "Could not remove %s: %s", remove_name, error);
+            tell("Could not remove {0}: {1}", remove_name, words_say(&words, error));
         else if (erase)
-            snprintf(note, sizeof(note), "Deleted %s", remove_name);
+            tell("Deleted {0}", remove_name, "");
         else
-            snprintf(note, sizeof(note), "%s left the home screen", remove_name);
-        notify(note);
+            tell("{0} left the home screen", remove_name, "");
         write_result(remove_result, remove_kind, ok, remove_id, ok ? "" : error);
     }
     // An update of ORION itself: its files replaced, then it opens again.
@@ -1142,8 +944,12 @@ int main(void)
         else
             ok = apply_update(job.title, update_stage, update_target, error, sizeof(error));
         say("update: %s%s", ok ? "done" : "failed: ", ok ? "" : error);
-        notify(ok ? "ORION is updated; it opens again now" : "ORION could not be updated");
-        write_update_result(update_stage, update_target, ok, error);
+        if (ok)
+            tell("ORION is updated; it opens again now", "", "");
+        else
+            tell("ORION could not be updated", "", "");
+        if (place_is_in_reach(update_target))
+            write_update_result(update_stage, update_target, ok, error);
     }
     for (int i = 0; i < file_count; ++i)
     {
@@ -1151,9 +957,9 @@ int main(void)
         {
             // Half a change is worse than none: put back what was done.
             for (int j = 0; j < i; ++j)
-                restore(&files[j]);
+                start_file_back(&files[j], say);
             say("not launching: the title would not get what it needs");
-            notify("ORION could not start that game");
+            tell("ORION could not start that game", "", "");
             // Not left on the home screen: back to ORION, which asked.
             if (return_to != NULL || fallback_to != NULL)
             {
@@ -1182,11 +988,10 @@ int main(void)
         else
         {
             for (int i = 0; i < file_count; ++i)
-                restore(&files[i]);
-            char said[160];
-            snprintf(said, sizeof(said), "The system did not start %s (0x%08x)", job.title,
-                     (unsigned)answer);
-            notify(said);
+                start_file_back(&files[i], say);
+            char code[16];
+            snprintf(code, sizeof(code), "0x%08x", (unsigned)answer);
+            tell("The system did not start {0} ({1})", name, code);
             // Not left on the home screen: back to ORION, which asked.
             if (return_to != NULL || fallback_to != NULL)
             {
@@ -1204,7 +1009,8 @@ int main(void)
          waited += POLL_MS)
         usleep(POLL_MS * 1000);
     int title_app = sceSystemServiceGetAppIdOfRunningBigApp();
-    const long long played_from = (long long)time(NULL);
+    session_t played;
+    session_begin(&played, (long long)time(NULL));
     say("the title is in front after %d ms (app 0x%08x)", waited, (unsigned)title_app);
     if (note != NULL && title_app > 0)
         notify(note);
@@ -1216,11 +1022,12 @@ int main(void)
     int restored = file_count == 0;
     int note_out = 0;
     for (int i = 0; i < file_count; ++i)
-        note_out |= strcmp(files[i].path, kPs5sx2Note) == 0;
+        note_out |= place_is_note(files[i].path);
     const int watching = (return_to != NULL || record_id != NULL || note_out) && title_app > 0;
     while (!restored || watching)
     {
         usleep(POLL_MS * 1000);
+        session_look(&played, (long long)time(NULL));
         // Counted only until the files are back: a game left open for weeks
         // would run an int of milliseconds over.
         if (!restored)
@@ -1229,8 +1036,8 @@ int main(void)
         {
             for (int i = 0; i < file_count; ++i)
             {
-                if (strcmp(files[i].path, kPs5sx2Note) != 0)
-                    restore(&files[i]);
+                if (!place_is_note(files[i].path))
+                    start_file_back(&files[i], say);
             }
             restored = 1;
         }
@@ -1246,14 +1053,17 @@ int main(void)
         {
             // The player started something else: not ours to follow.
             say("another app (0x%08x) is in front; not returning", (unsigned)now);
-            record(record_id, record_log, played_from);
+            record(record_id, record_log, played.from);
             break;
         }
         gone += POLL_MS;
         if (gone < GONE_FOR_MS)
             continue;
         say("the title has closed");
-        record(record_id, record_log, played_from);
+        record(record_id, record_log, played.from);
+        // Before ORION opens again: it asks for what is not back by then.
+        for (int i = 0; i < file_count; ++i)
+            start_file_back(&files[i], say);
         if (return_to != NULL)
         {
             static launch_job_t back;
@@ -1263,9 +1073,9 @@ int main(void)
         }
         break;
     }
-    // restore() skips what is already back, so this catches the note too.
+    // Nothing is put back twice, so this catches the note too.
     for (int i = 0; i < file_count; ++i)
-        restore(&files[i]);
+        start_file_back(&files[i], say);
     say("done");
     return 0;
 }
