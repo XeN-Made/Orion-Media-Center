@@ -32,8 +32,10 @@ struct SmbEntry
 
 // What is in a folder of the share ("" its top, "roms/gba" deeper), and in
 // its folders down to `depth` more levels (0: the folder alone). At most
-// `most` entries; hidden names (".x") are left out. Blocking: call it from a
-// worker thread. On a PC it always says there is no network.
+// `most` entries; hidden names (".x") are left out, and so is what the
+// computer keeps for itself (save::is_computers_own). A server that goes away
+// half way is an error, and no shorter list. Blocking: call it from a worker
+// thread. On a PC it always says there is no network.
 bool smb_list(const SmbLogin &login, const std::string &folder, int depth, std::size_t most,
               std::vector<SmbEntry> *entries, std::string *error);
 
@@ -61,6 +63,8 @@ class SmbFile
     }
     // Up to `count` bytes from `offset`; how many were read, or -1.
     long long read(std::uint64_t offset, void *buffer, std::size_t count);
+    // Why the last read that failed did.
+    std::string said() const;
     void close();
 
   private:

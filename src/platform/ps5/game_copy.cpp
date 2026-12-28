@@ -25,13 +25,14 @@
 #include <langinfo.h>
 #include <vector>
 
+// The app heap's counters (src/runtime/app_heap.c), for the install log.
+extern "C" void hui_heap_stats(std::size_t *live_bytes, std::size_t *peak_bytes,
+                               std::size_t *blocks, std::size_t *failures);
+
 // libarchive asks the C library about the locale and local time, which the
 // console's has not got. ORION has no locale but UTF-8 names, one byte per
 // character as far as the C library's own conversions go (it writes no more
 // than that), and file times are kept as they are, in UTC.
-// The app heap's counters (src/runtime/app_heap.c), for the install log.
-extern "C" void hui_heap_stats(std::size_t *live_bytes, std::size_t *peak_bytes,
-                               std::size_t *blocks, std::size_t *failures);
 
 // The most bytes a character takes: libarchive sizes its buffers by it when
 // it turns names into this "UTF-8" locale's text, and one overran them.
@@ -175,9 +176,10 @@ std::string lower(std::string text)
     return text;
 }
 
-// One file of the share written to `to`.
+// One file of the share written to `to`. The buffer is the caller's, made
+// once: a game may be tens of thousands of small files.
 bool copy_one(SmbConnection &smb, const std::string &from, const std::string &to,
-              CopyProgress *progress, std::string *error)
+              std::vector<std::uint8_t> *buffer, CopyProgress *progress, std::string *error)
 {
     smb2fh *file = smb2_open(smb.get(), from.c_str(), O_RDONLY);
     if (file == nullptr)
@@ -188,15 +190,17 @@ bool copy_one(SmbConnection &smb, const std::string &from, const std::string &to
     const int fd = ::open(to.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0)
     {
-        smb2_close(smb.get(), file);
+        // Before the server is told, which has errors of its own.
         *error = "cannot write " + to + " (errno " + std::to_string(errno) + ")";
+        smb.close(file);
         return false;
     }
     // As much as the server takes in one read, up to kMostRead.
     std::uint32_t chunk = smb2_get_max_read_size(smb.get());
     if (chunk == 0 || chunk > kMostRead)
         chunk = kMostRead;
-    std::vector<std::uint8_t> buffer(chunk);
+    if (buffer->size() < chunk)
+        buffer->resize(chunk);
     std::int64_t at = 0;
     bool ok = true;
     for (;;)
@@ -207,7 +211,7 @@ bool copy_one(SmbConnection &smb, const std::string &from, const std::string &to
             ok = false;
             break;
         }
-        const int got = smb2_read(smb.get(), file, buffer.data(), chunk);
+        const int got = smb2_read(smb.get(), file, buffer->data(), chunk);
         if (got < 0)
         {
             *error = from + ": " + smb.said();
@@ -216,7 +220,7 @@ bool copy_one(SmbConnection &smb, const std::string &from, const std::string &to
         }
         if (got == 0)
             break;
-        if (!write_at(fd, buffer.data(), static_cast<std::size_t>(got), at))
+        if (!write_at(fd, buffer->data(), static_cast<std::size_t>(got), at))
         {
             *error = "could not write " + to + " (disk full?)";
             ok = false;
@@ -225,7 +229,7 @@ bool copy_one(SmbConnection &smb, const std::string &from, const std::string &to
         at += got;
         add_done(progress, static_cast<std::uint64_t>(got));
     }
-    smb2_close(smb.get(), file);
+    smb.close(file);
     if (::close(fd) != 0 && ok)
     {
         *error = "could not finish " + to;
@@ -238,13 +242,14 @@ bool copy_folder(SmbConnection &smb, const std::string &folder, const std::strin
                  CopyProgress *progress, std::string *error)
 {
     std::vector<SmbEntry> entries;
-    if (!smb.list(folder, "", 64, kMostEntries, &entries, error))
+    if (!smb.list(folder, "", 64, kMostEntries, &entries, error, true))
         return false;
     std::uint64_t total = 0;
     for (const SmbEntry &entry : entries)
         total += entry.directory ? 0 : entry.size;
     if (progress != nullptr)
         progress->total = total;
+    std::vector<std::uint8_t> buffer;
     for (const SmbEntry &entry : entries)
     {
         const std::string to = into + "/" + entry.path;
@@ -259,8 +264,8 @@ bool copy_folder(SmbConnection &smb, const std::string &folder, const std::strin
         }
         const std::size_t slash = to.find_last_of('/');
         if (!make_folders(to.substr(0, slash)) ||
-            !copy_one(smb, folder.empty() ? entry.path : folder + "/" + entry.path, to, progress,
-                      error))
+            !copy_one(smb, folder.empty() ? entry.path : folder + "/" + entry.path, to, &buffer,
+                      progress, error))
         {
             if (error->empty())
                 *error = "cannot make " + to.substr(0, slash);
@@ -304,8 +309,7 @@ int volume_open(archive *, void *data)
 int volume_close(archive *, void *data)
 {
     Volume *volume = static_cast<Volume *>(data);
-    if (volume->file != nullptr)
-        smb2_close(volume->reading->smb->get(), volume->file);
+    volume->reading->smb->close(volume->file);
     volume->file = nullptr;
     return ARCHIVE_OK;
 }
@@ -370,10 +374,10 @@ bool copy_stored_rar(SmbConnection &smb, const std::vector<std::string> &volumes
     // One volume open at a time: they are read in order.
     std::size_t open_volume = 0;
     smb2fh *file = nullptr;
+    std::string trouble; // why the last read failed
     const auto close_volume = [&]()
     {
-        if (file != nullptr)
-            smb2_close(smb.get(), file);
+        smb.close(file);
         file = nullptr;
     };
     const auto read_at = [&](std::size_t volume, std::uint64_t offset, void *into_buffer,
@@ -384,11 +388,17 @@ bool copy_stored_rar(SmbConnection &smb, const std::vector<std::string> &volumes
             close_volume();
             file = smb2_open(smb.get(), volumes[volume].c_str(), O_RDONLY);
             if (file == nullptr)
+            {
+                trouble = volumes[volume] + ": " + smb.said();
                 return -1;
+            }
             open_volume = volume;
         }
-        return smb2_pread(smb.get(), file, static_cast<std::uint8_t *>(into_buffer),
-                          std::min(size, chunk), offset);
+        const int got = smb2_pread(smb.get(), file, static_cast<std::uint8_t *>(into_buffer),
+                                   std::min(size, chunk), offset);
+        if (got < 0)
+            trouble = volumes[volume] + ": " + smb.said();
+        return got;
     };
     std::vector<Rar5File> files;
     std::string why;
@@ -415,6 +425,13 @@ bool copy_stored_rar(SmbConnection &smb, const std::vector<std::string> &volumes
     if (plan != Rar5Plan::stored)
     {
         close_volume();
+        if (smb.gone())
+        {
+            // Not the archive's fault, and no use trying it another way.
+            *handled = true;
+            *error = trouble;
+            return false;
+        }
         note("not a stored RAR5 (" + why + "): unpacking");
         if (plan == Rar5Plan::damaged)
         {
@@ -486,8 +503,7 @@ bool copy_stored_rar(SmbConnection &smb, const std::vector<std::string> &volumes
                 const int got = read_at(piece.volume, at, buffer.data(), want);
                 if (got <= 0)
                 {
-                    *error = volumes[piece.volume] + ": " +
-                             (got < 0 ? smb.said() : std::string("ends early"));
+                    *error = got < 0 ? trouble : volumes[piece.volume] + ": ends early";
                     ok = false;
                     break;
                 }
@@ -538,7 +554,16 @@ bool unpack(SmbConnection &smb, const std::vector<std::string> &volumes, const s
     {
         smb2_stat_64 info = {};
         if (smb2_stat(smb.get(), path.c_str(), &info) == 0)
+        {
             total += info.smb2_size;
+            continue;
+        }
+        const std::string trouble = path + ": " + smb.said();
+        if (smb.gone())
+        {
+            *error = trouble;
+            return false;
+        }
     }
     if (progress != nullptr)
         progress->total = total;
@@ -741,11 +766,18 @@ bool copy_game(const GameSource &source, const std::string &into, CopyProgress *
         return copy_folder(smb, source.paths[0], into, progress, error);
     case GameSourceKind::file:
     {
+        // Its size is for the bar alone.
         smb2_stat_64 info = {};
-        if (progress != nullptr && smb2_stat(smb.get(), source.paths[0].c_str(), &info) == 0)
+        if (smb2_stat(smb.get(), source.paths[0].c_str(), &info) != 0)
+        {
+            *error = source.paths[0] + ": " + smb.said();
+            return false;
+        }
+        if (progress != nullptr)
             progress->total = info.smb2_size;
-        return copy_one(smb, source.paths[0], into + "/" + last_part(source.paths[0]), progress,
-                        error);
+        std::vector<std::uint8_t> buffer;
+        return copy_one(smb, source.paths[0], into + "/" + last_part(source.paths[0]), &buffer,
+                        progress, error);
     }
     case GameSourceKind::archive:
         return unpack(smb, source.paths, into, progress, error);

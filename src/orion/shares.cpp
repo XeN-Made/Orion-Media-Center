@@ -7,7 +7,6 @@
 #include "core/i18n.hpp"
 #include "core/save_file.hpp"
 #include "library/json.hpp"
-#include "orion/art_fetcher.hpp"
 #include "orion/steamgriddb.hpp"
 
 #include <algorithm>
@@ -26,6 +25,7 @@ namespace
 constexpr std::size_t kMaxShares = 16;
 constexpr std::size_t kMaxFiles = 60000; // files a scan keeps, all shares together
 constexpr std::size_t kMaxField = 200;   // bytes of a server, share, folder or user
+constexpr std::size_t kMaxPath = 1000;   // of a file in the folder: 200 is few in Japanese
 
 std::string file_of(const std::string &state_dir)
 {
@@ -49,10 +49,10 @@ std::string clean_folder(std::string_view text)
     return out;
 }
 
-bool safe(std::string_view text)
+bool safe(std::string_view text, std::size_t most = kMaxField)
 {
-    return text.size() <= kMaxField && text.find_first_of("\r\n\t") == std::string_view::npos &&
-           text.find("..") == std::string_view::npos;
+    return text.size() <= most && text.find_first_of("\r\n\t") == std::string_view::npos &&
+           !save::goes_up(text);
 }
 
 std::string last_part(std::string_view path)
@@ -110,6 +110,9 @@ const char *share_hint(std::string_view error)
     if (error.find("LOGON_FAILURE") != std::string_view::npos)
         return i18n::marked("The user name or password is wrong. A Microsoft account signs in "
                             "with its email address and its password, not the PIN");
+    if (error.find("ACCOUNT_DISABLED") != std::string_view::npos)
+        return i18n::marked("That user is switched off there (on Windows the guest is): sign in "
+                            "with a user name and a password");
     if (error.find("BAD_NETWORK_NAME") != std::string_view::npos)
         return i18n::marked("There is no share by that name on it: check the share's name");
     if (error.find("ACCESS_DENIED") != std::string_view::npos)
@@ -242,7 +245,7 @@ std::vector<ShareFile> read_share_files(std::string_view text)
         file.size =
             std::strtoull(std::string(line.substr(tab + 1, tab2 - tab - 1)).c_str(), nullptr, 10);
         file.path = std::string(line.substr(tab2 + 1));
-        if (!file.share_id.empty() && !file.path.empty() && safe(file.path))
+        if (!file.share_id.empty() && !file.path.empty() && safe(file.path, kMaxPath))
             files.push_back(std::move(file));
     }
     return files;
@@ -281,35 +284,6 @@ std::vector<library::RemoteGame> share_remote_games(const std::vector<ShareFile>
     return out;
 }
 
-bool download_share_file(const std::string &state_dir, const std::string &url,
-                         const std::string &path, std::string *error)
-{
-    if (url.rfind(kShareScheme, 0) != 0)
-    {
-        *error = "not a network drive's file";
-        return false;
-    }
-    const std::string rest = url.substr(kShareScheme.size());
-    const std::size_t slash = rest.find('/');
-    const std::string id = rest.substr(0, slash);
-    const std::vector<Share> shares = load_shares(state_dir);
-    const auto share =
-        std::find_if(shares.begin(), shares.end(), [&](const Share &s) { return s.id == id; });
-    if (slash == std::string::npos || share == shares.end())
-    {
-        *error = "that network drive is no longer set up";
-        return false;
-    }
-    const std::size_t folder = path.rfind('/');
-    if (folder == std::string::npos || !make_directories(path.substr(0, folder)))
-    {
-        *error = "cannot make the folder for " + path;
-        return false;
-    }
-    return sys::smb_download(share_login(*share, state_dir), rest.substr(slash + 1), path, nullptr,
-                             nullptr, error);
-}
-
 void log_share(const std::string &state_dir, std::string_view line)
 {
     if (state_dir.empty())
@@ -333,40 +307,9 @@ DriveFinder::DriveFinder(FindServers find, ListShares list)
 {
 }
 
-DriveFinder::~DriveFinder()
+void DriveFinder::find(std::string own, std::string state_dir)
 {
-    wait();
-}
-
-void DriveFinder::wait()
-{
-    if (worker_.joinable())
-        worker_.join();
-}
-
-bool DriveFinder::run(std::function<Result()> work)
-{
-    if (running_.load())
-        return false;
-    wait();
-    running_ = true;
-    worker_ = std::thread(
-        [this, work = std::move(work)]()
-        {
-            Result result = work();
-            {
-                const std::lock_guard<std::mutex> lock(mutex_);
-                result_ = std::move(result);
-                finished_ = true;
-            }
-            running_ = false;
-        });
-    return true;
-}
-
-bool DriveFinder::find(std::string own, std::string state_dir)
-{
-    return run(
+    question_.ask(
         [this, own = std::move(own), state_dir = std::move(state_dir)]()
         {
             Result result;
@@ -377,9 +320,9 @@ bool DriveFinder::find(std::string own, std::string state_dir)
         });
 }
 
-bool DriveFinder::list(sys::SmbLogin login)
+void DriveFinder::list(sys::SmbLogin login)
 {
-    return run(
+    question_.ask(
         [this, login = std::move(login)]()
         {
             Result result;
@@ -389,14 +332,19 @@ bool DriveFinder::list(sys::SmbLogin login)
         });
 }
 
+void DriveFinder::forget()
+{
+    question_.forget();
+}
+
 bool DriveFinder::take_finished(Result *result)
 {
-    const std::lock_guard<std::mutex> lock(mutex_);
-    if (!finished_)
-        return false;
-    finished_ = false;
-    *result = std::move(result_);
-    return true;
+    return question_.take(result);
+}
+
+void DriveFinder::wait()
+{
+    question_.wait();
 }
 
 ShareScan::ShareScan(SmbLister list) : list_(std::move(list))

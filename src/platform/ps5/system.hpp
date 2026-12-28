@@ -4,8 +4,12 @@
 
 #pragma once
 
+#include "core/day_clock.hpp"
+
 #include <cstddef>
+#include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -49,6 +53,12 @@ bool on_console();
 // Portuguese ones "pt-BR"). A PC says what HUI_LANG says, else "en".
 std::string system_language();
 
+// The time of day, as the console's settings have it (its time zone, summer
+// time, 12 or 24 hours); nothing when the system does not say. A PC has one
+// time only, that of HUI_CLOCK ("07:05"; 20:07 when it is not set), so that
+// pictures are the same each time.
+std::optional<DayClock> local_clock();
+
 // What launch_app returns on a PC, where there is nothing to launch.
 constexpr int kLaunchUnsupported = -1;
 
@@ -89,9 +99,11 @@ bool http_get(const std::string &url, const std::vector<std::string> &headers, s
 // does not fit beside everything else.
 bool http_download(const std::string &url, const std::string &path, std::size_t limit,
                    std::string *error);
-// The same with request headers (to the first address only).
+// The same with request headers (to the first address only). *done, when
+// given, counts the bytes that have come.
 bool http_download(const std::string &url, const std::vector<std::string> &headers,
-                   const std::string &path, std::size_t limit, std::string *error);
+                   const std::string &path, std::size_t limit, std::atomic<std::uint64_t> *done,
+                   std::string *error);
 
 // A POST of `body` (its Content-Type among the headers); the answer in
 // *answer. Redirects are not followed.

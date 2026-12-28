@@ -5,6 +5,7 @@
 #pragma once
 
 #include "library/emulators.hpp"
+#include "orion/last_question.hpp"
 #include "platform/ps5/smb.hpp"
 
 #include <atomic>
@@ -82,11 +83,6 @@ std::vector<library::RemoteGame> share_remote_games(const std::vector<ShareFile>
                                                     const std::string &state_dir);
 inline constexpr std::string_view kShareScheme = "smb://";
 
-// Copies "smb://<id>/<path>" to `path` (through <path>.part), signing in as
-// the share's settings say. Blocking.
-bool download_share_file(const std::string &state_dir, const std::string &url,
-                         const std::string &path, std::string *error);
-
 // Lists every share's folder (two levels down: <folder>/<system>/<game>) on a
 // thread of its own and writes what it finds to share-games.tsv. The list is
 // handed in so tests run without a network.
@@ -99,7 +95,8 @@ using SmbLister =
 void log_share(const std::string &state_dir, std::string_view line);
 
 // The drives on the network, then the folders one of them shares, each
-// asked on a thread of its own (both wait on the network).
+// asked on a thread of its own (both wait on the network). Asked again
+// before the answer is there, it is the new question that gets one.
 //
 //   DriveFinder finder(sys::smb_find_servers, sys::smb_shares);
 //   finder.find("192.168.1.30");
@@ -122,30 +119,19 @@ class DriveFinder
     };
 
     DriveFinder(FindServers find, ListShares list);
-    ~DriveFinder();
-    DriveFinder(const DriveFinder &) = delete;
-    DriveFinder &operator=(const DriveFinder &) = delete;
 
     // Each step of the search goes to <state_dir>/shares.txt as it starts.
-    bool find(std::string own, std::string state_dir);
-    bool list(sys::SmbLogin login);
-    bool running() const
-    {
-        return running_.load();
-    }
+    void find(std::string own, std::string state_dir);
+    void list(sys::SmbLogin login);
+    // Nobody waits for the answer any more: the menu that did was closed.
+    void forget();
     bool take_finished(Result *result);
     void wait();
 
   private:
-    bool run(std::function<Result()> work);
-
     FindServers find_;
     ListShares list_;
-    std::thread worker_;
-    std::atomic<bool> running_{false};
-    std::mutex mutex_;
-    bool finished_ = false;
-    Result result_;
+    LastQuestion<Result> question_; // last: it ends before what it asks with
 };
 
 class ShareScan

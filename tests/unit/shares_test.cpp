@@ -105,6 +105,29 @@ TEST(Shares, TheirGamesListOnTheSystemsTheirFoldersName)
     EXPECT_EQ(games[2].remote, "smb://s2/handhelds/nds/Comet Run.nds");
 }
 
+// "Wait... What.gba" was taken for a path that leaves its folder, for its two
+// dots in a row, and a long name (66 letters of some scripts are 200 bytes)
+// for no name at all: neither game was listed, and nothing said so.
+TEST(Shares, ListsGamesWithDotsAndLongNames)
+{
+    const std::string at_most = "gba/" + std::string(996, 'a');
+    const std::vector<orion::ShareFile> files = {
+        {"s1", "gba/Wait... What.gba", 1},
+        {"s1", "gba/..Kiln.gba", 2},
+        {"s1", at_most, 3},
+        // None of these is a file of the drive's.
+        {"s1", at_most + "a", 4},
+        {"s1", "gba/../../Kiln.gba", 5},
+        {"s1", "..", 6},
+        {"s1", "", 7},
+        {"", "gba/Kiln.gba", 8},
+    };
+    std::vector<std::string> back;
+    for (const orion::ShareFile &file : orion::read_share_files(orion::share_files_text(files)))
+        back.push_back(file.path);
+    EXPECT_EQ(back, (std::vector<std::string>{"gba/Wait... What.gba", "gba/..Kiln.gba", at_most}));
+}
+
 TEST(Shares, AScanListsEveryShareAndKeepsOneAsleep)
 {
     const std::string dir = fresh_dir("orion-shares-scan");
@@ -184,7 +207,7 @@ TEST(Shares, AreFoundOnTheNetworkThenTheirFoldersListed)
     const std::string dir = ::testing::TempDir() + "orion-shares-find";
     ASSERT_TRUE(hui::save::ensure_directory(dir));
     std::remove((dir + "/shares.txt").c_str());
-    ASSERT_TRUE(finder.find("192.168.1.30", dir));
+    finder.find("192.168.1.30", dir);
     finder.wait();
     ASSERT_TRUE(finder.take_finished(&result));
     EXPECT_TRUE(result.servers_asked);
@@ -198,14 +221,14 @@ TEST(Shares, AreFoundOnTheNetworkThenTheirFoldersListed)
     hui::sys::SmbLogin login;
     login.server = "192.168.1.20";
     login.password = "wrong";
-    ASSERT_TRUE(finder.list(login));
+    finder.list(login);
     finder.wait();
     ASSERT_TRUE(finder.take_finished(&result));
     EXPECT_FALSE(result.servers_asked);
     EXPECT_NE(std::string(orion::share_hint(result.error)).find("password is wrong"),
               std::string::npos);
     login.password = "right";
-    ASSERT_TRUE(finder.list(login));
+    finder.list(login);
     finder.wait();
     ASSERT_TRUE(finder.take_finished(&result));
     EXPECT_EQ(result.shares, (std::vector<std::string>{"Games", "Music"}));
@@ -238,16 +261,6 @@ TEST(Shares, TakeAUserWithItsMachine)
     orion::set_share_user(&share, "orion");
     EXPECT_TRUE(share.domain.empty());
     EXPECT_EQ(share.user, "orion");
-}
-
-TEST(Shares, ADownloadNamesWhatIsWrong)
-{
-    const std::string dir = fresh_dir("orion-shares-download");
-    std::string error;
-    EXPECT_FALSE(orion::download_share_file(dir, "http://x/y", dir + "/a", &error));
-    EXPECT_EQ(error, "not a network drive's file");
-    EXPECT_FALSE(orion::download_share_file(dir, "smb://s1/gba/a.gba", dir + "/a", &error));
-    EXPECT_EQ(error, "that network drive is no longer set up");
 }
 
 } // namespace

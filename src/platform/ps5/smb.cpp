@@ -4,6 +4,9 @@
 
 #include "platform/ps5/smb.hpp"
 
+#include "core/netbios.hpp"
+#include "core/save_file.hpp"
+#include "core/smb_errors.hpp"
 #include "core/ws_discovery.hpp"
 #include "platform/ps5/smb_connection.hpp"
 
@@ -17,7 +20,6 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <chrono>
-#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -28,6 +30,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -49,44 +52,25 @@ namespace hui::sys
 namespace
 {
 
-// A NetBIOS name query's 50 bytes: `name` in its 16-byte form (padded with
-// `pad`, then `suffix`), for records of `type`.
-void netbios_question(unsigned char *packet, std::uint16_t id, const std::string &name,
-                      unsigned char pad, unsigned char suffix, unsigned char type, bool broadcast)
+std::string text_of(std::uint32_t address)
 {
-    std::memset(packet, 0, 50);
-    packet[0] = static_cast<unsigned char>(id >> 8);
-    packet[1] = static_cast<unsigned char>(id & 0xff);
-    packet[2] = broadcast ? 0x01 : 0x00;
-    packet[3] = broadcast ? 0x10 : 0x00;
-    packet[5] = 1;
-    packet[12] = 0x20;
-    for (int i = 0; i < 16; ++i)
-    {
-        const unsigned char c =
-            i == 15 ? suffix
-            : i < static_cast<int>(name.size())
-                ? static_cast<unsigned char>(
-                      std::toupper(static_cast<unsigned char>(name[static_cast<std::size_t>(i)])))
-                : pad;
-        packet[13 + 2 * i] = static_cast<unsigned char>('A' + (c >> 4));
-        packet[14 + 2 * i] = static_cast<unsigned char>('A' + (c & 0x0f));
-    }
-    packet[47] = type;
-    packet[49] = 0x01;
+    in_addr ip = {};
+    ip.s_addr = htonl(address);
+    char text[INET_ADDRSTRLEN] = {};
+    ::inet_ntop(AF_INET, &ip, text, sizeof(text));
+    return text;
 }
 
 // A Windows PC by its name ("MEDIA-PC"). The console's resolver knows only
 // DNS, which has no such name on a home network: it is asked the way
-// Windows asks, a NetBIOS name query broadcast on the local network (RFC
-// 1002), for the file server's name, which a PC sharing folders answers.
-bool netbios_address(const std::string &name, std::string *address)
+// Windows asks, a NetBIOS name query broadcast on the local network, for the
+// file server's name, which a PC sharing folders answers.
+bool windows_address(const std::string &name, std::string *address)
 {
     if (name.empty() || name.size() > 15)
         return false;
-    unsigned char packet[50];
-    netbios_question(packet, static_cast<std::uint16_t>(::getpid() ^ 0x4f52), name, ' ', 0x20, 0x20,
-                     true);
+    const auto id = static_cast<std::uint16_t>(::getpid() ^ 0x4f52);
+    const std::string question = netbios_question(id, name, NetbiosAsk::file_server);
     const int s = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (s < 0)
         return false;
@@ -94,32 +78,32 @@ bool netbios_address(const std::string &name, std::string *address)
     ::setsockopt(s, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
     sockaddr_in to = {};
     to.sin_family = AF_INET;
-    to.sin_port = htons(137);
+    to.sin_port = htons(kNetbiosPort);
     to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-    bool found = false;
-    for (int attempt = 0; attempt < 3 && !found; ++attempt)
+    std::uint32_t found = 0;
+    for (int attempt = 0; attempt < 3 && found == 0; ++attempt)
     {
-        ::sendto(s, packet, sizeof(packet), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+        ::sendto(s, question.data(), question.size(), 0, reinterpret_cast<const sockaddr *>(&to),
+                 sizeof(to));
         pollfd wait = {s, POLLIN, 0};
-        while (!found && ::poll(&wait, 1, 700) > 0)
+        while (found == 0 && ::poll(&wait, 1, 700) > 0)
         {
-            unsigned char answer[576];
-            const ssize_t got = ::recv(s, answer, sizeof(answer), 0);
-            // Ours, an answer, no error; then the name again (34 bytes),
-            // type, class, time to live, length, flags: the address at 58.
-            if (got < 62 || answer[0] != packet[0] || answer[1] != packet[1] ||
-                (answer[2] & 0x80) == 0 || (answer[3] & 0x0f) != 0)
-                continue;
-            char text[INET_ADDRSTRLEN] = {};
-            if (::inet_ntop(AF_INET, answer + 58, text, sizeof(text)) != nullptr)
-            {
-                *address = text;
-                found = true;
-            }
+            char answer[576];
+            sockaddr_in from = {};
+            socklen_t from_size = sizeof(from);
+            const ssize_t got = ::recvfrom(s, answer, sizeof(answer), 0,
+                                           reinterpret_cast<sockaddr *>(&from), &from_size);
+            // It came from the address that can be reached from here; the
+            // PC says its others too, and maybe first.
+            if (got > 0)
+                found = netbios_address(id, {answer, static_cast<std::size_t>(got)},
+                                        ntohl(from.sin_addr.s_addr));
         }
     }
     ::close(s);
-    return found;
+    if (found != 0)
+        *address = text_of(found);
+    return found != 0;
 }
 
 // The server as libsmb2 can reach it: an address as it is, a name DNS
@@ -138,7 +122,7 @@ bool reachable(const std::string &server, std::string *host, std::string *error)
         ::freeaddrinfo(found);
         return true;
     }
-    if (netbios_address(server, host))
+    if (windows_address(server, host))
         return true;
     *error = "could not find " + server +
              " on the network: use its IP address instead, like "
@@ -152,9 +136,9 @@ SmbConnection::~SmbConnection()
 {
     if (smb2_ == nullptr)
         return;
-    if (connected_)
+    if (connected_ && !gone_)
         smb2_disconnect_share(smb2_);
-    smb2_destroy_context(smb2_);
+    smb2_destroy_context(smb2_); // and the files still open through it
 }
 
 bool SmbConnection::open(const SmbLogin &login, std::string *error)
@@ -186,14 +170,48 @@ bool SmbConnection::open(const SmbLogin &login, std::string *error)
     return true;
 }
 
-std::string SmbConnection::said() const
+std::string SmbConnection::said()
 {
     const char *text = smb2_ != nullptr ? smb2_get_error(smb2_) : nullptr;
-    return text != nullptr && *text != '\0' ? std::string(text) : std::string("no answer");
+    const std::string error = text != nullptr && *text != '\0' ? text : "no answer";
+    gone_ = gone_ || smb_server_gone(error);
+    return error;
+}
+
+void SmbConnection::close(smb2fh *file)
+{
+    if (file != nullptr && !gone_)
+        smb2_close(smb2_, file);
+}
+
+bool SmbConnection::follow(const std::string &path, SmbEntry *entry, std::string *error)
+{
+    smb2_stat_64 info = {};
+    if (smb2_stat(smb2_, path.c_str(), &info) < 0)
+    {
+        *error = path + ": " + said();
+        return false;
+    }
+    entry->size = info.smb2_size;
+    entry->directory = info.smb2_type == SMB2_TYPE_DIRECTORY;
+    if (info.smb2_type != SMB2_TYPE_LINK)
+        return true;
+    // It is no way to elsewhere, and still marked: OneDrive's, or a file the
+    // server keeps in a way of its own. A folder is what opens as one.
+    smb2dir *dir = smb2_opendir(smb2_, path.c_str());
+    if (dir == nullptr)
+    {
+        *error = path + ": " + said();
+        return !gone_;
+    }
+    smb2_closedir(smb2_, dir);
+    entry->directory = true;
+    return true;
 }
 
 bool SmbConnection::list(const std::string &folder, const std::string &prefix, int depth,
-                         std::size_t most, std::vector<SmbEntry> *entries, std::string *error)
+                         std::size_t most, std::vector<SmbEntry> *entries, std::string *error,
+                         bool whole)
 {
     smb2dir *dir = smb2_opendir(smb2_, folder.c_str());
     if (dir == nullptr)
@@ -201,30 +219,75 @@ bool SmbConnection::list(const std::string &folder, const std::string &prefix, i
         *error = folder.empty() ? said() : folder + ": " + said();
         return false;
     }
-    std::vector<std::string> inner;
+    struct Found
+    {
+        std::string name;
+        SmbEntry entry;
+        bool link = false;
+    };
+    std::vector<Found> here;
+    bool more = false;
     while (const smb2dirent *entry = smb2_readdir(smb2_, dir))
     {
         const std::string name = entry->name != nullptr ? entry->name : "";
-        if (name.empty() || name.front() == '.' || entries->size() >= most)
+        const bool directory = entry->st.smb2_type == SMB2_TYPE_DIRECTORY;
+        if (name.empty() || name == "." || name == ".." || (name.front() == '.' && !whole) ||
+            (directory && save::is_computers_own(name)))
             continue;
-        SmbEntry found;
-        found.path = prefix.empty() ? name : prefix + "/" + name;
-        found.directory = entry->st.smb2_type == SMB2_TYPE_DIRECTORY;
-        found.size = entry->st.smb2_size;
-        if (found.directory && depth > 0)
-            inner.push_back(name);
-        entries->push_back(std::move(found));
+        more = entries->size() + here.size() >= most;
+        if (more)
+            break;
+        Found found;
+        found.name = name;
+        found.entry.path = prefix.empty() ? name : prefix + "/" + name;
+        found.entry.directory = directory;
+        found.entry.size = entry->st.smb2_size;
+        // What has a size is a file, however the server keeps it: no question.
+        found.link = entry->st.smb2_type == SMB2_TYPE_LINK && entry->st.smb2_size == 0;
+        here.push_back(std::move(found));
     }
     smb2_closedir(smb2_, dir);
+    if (more && whole)
+    {
+        *error = folder.empty() ? std::string("too many files") : folder + ": too many files";
+        return false;
+    }
+    std::vector<std::string> inner;
+    std::string why; // of what is left out, which is no error of the list
+    for (Found &found : here)
+    {
+        // A folder that is somewhere else on the PC (a junction), or that
+        // OneDrive keeps, is listed as a link: neither folder nor file. Its
+        // games were not found.
+        if (found.link &&
+            !follow(folder.empty() ? found.name : folder + "/" + found.name, &found.entry, &why))
+        {
+            if (whole || gone_)
+            {
+                *error = why;
+                return false;
+            }
+            continue; // it leads nowhere
+        }
+        if (found.entry.directory && depth > 0)
+            inner.push_back(found.name);
+        entries->push_back(std::move(found.entry));
+    }
     for (const std::string &name : inner)
     {
-        if (entries->size() >= most)
+        if (entries->size() >= most && !whole)
             break;
-        // A folder that cannot be read (no right to it) is left out; the
-        // rest still lists.
-        std::string ignored;
-        list(folder.empty() ? name : folder + "/" + name,
-             prefix.empty() ? name : prefix + "/" + name, depth - 1, most, entries, &ignored);
+        // A folder that cannot be read (no right to it) is left out, and the
+        // rest still lists; a copy would be without it and not know. With the
+        // server gone there is no rest: its games so far went for all of them.
+        if (!list(folder.empty() ? name : folder + "/" + name,
+                  prefix.empty() ? name : prefix + "/" + name, depth - 1, most, entries, &why,
+                  whole) &&
+            (whole || gone_))
+        {
+            *error = why;
+            return false;
+        }
     }
     return true;
 }
@@ -249,25 +312,6 @@ bool never_waits(int s)
         return true;
     int on = 1;
     return ::ioctl(s, FIONBIO, &on) == 0;
-}
-
-std::string text_of(std::uint32_t address)
-{
-    in_addr ip = {};
-    ip.s_addr = htonl(address);
-    char text[INET_ADDRSTRLEN] = {};
-    ::inet_ntop(AF_INET, &ip, text, sizeof(text));
-    return text;
-}
-
-// How many leading bits two addresses share: a machine on several networks
-// is reached at the one nearest the console's own.
-int nearness(std::uint32_t a, std::uint32_t b)
-{
-    int bits = 0;
-    while (bits < 32 && ((a ^ b) & (0x80000000u >> bits)) == 0)
-        ++bits;
-    return bits;
 }
 
 void add_server(std::vector<SmbServer> *servers, const std::string &address)
@@ -376,51 +420,49 @@ std::vector<SmbServer> smb_find_servers(const std::string &own, std::string *tra
     {
         int on = 1;
         ::setsockopt(u, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
-        unsigned char packet[50];
-        netbios_question(packet, 0x5157, "WORKGROUP", ' ', 0x00, 0x20, true);
+        constexpr std::uint16_t kGroup = 0x5157;
+        const std::string question = netbios_question(kGroup, "WORKGROUP", NetbiosAsk::workgroup);
         sockaddr_in to = {};
         to.sin_family = AF_INET;
-        to.sin_port = htons(137);
+        to.sin_port = htons(kNetbiosPort);
         to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-        ::sendto(u, packet, sizeof(packet), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
-        const auto until = std::min(deadline, Clock::now() + std::chrono::milliseconds(900));
-        for (int reads = 0; reads < 64; ++reads)
+        // Asked three times, a quarter of a second apart, as the protocol
+        // does: a broadcast is lost now and then, and nothing says so. A
+        // machine that answers each time is one machine (add_server).
+        constexpr int kQuestions = 3;
+        constexpr auto kApart = std::chrono::milliseconds(250);
+        const auto until = std::min(deadline, Clock::now() + std::chrono::milliseconds(1200));
+        auto next = Clock::now();
+        int asked = 0;
+        for (int reads = 0; reads < 192;)
         {
+            if (asked < kQuestions && Clock::now() >= next)
+            {
+                ::sendto(u, question.data(), question.size(), 0,
+                         reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+                ++asked;
+                next += kApart;
+            }
+            const bool more = asked < kQuestions && next < until;
             pollfd wait = {u, POLLIN, 0};
-            if (::poll(&wait, 1, ms_left(until)) <= 0)
+            const int ready = ::poll(&wait, 1, ms_left(more ? next : until) + (more ? 1 : 0));
+            if (ready == 0 && more)
+                continue; // nobody yet: asked again
+            if (ready <= 0)
                 break;
-            unsigned char answer[576];
+            ++reads;
+            char answer[576];
             const ssize_t got = ::recv(u, answer, sizeof(answer), 0);
             if (got < 0)
                 break;
-            // Ours and an answer: the name again, type, class, time to live,
-            // length at 54, then 6 bytes an address (2 of flags, 4 of address).
-            if (got < 62 || answer[0] != 0x51 || answer[1] != 0x57 || (answer[2] & 0x80) == 0)
-                continue;
-            // One answer is one machine with every address it has (Hyper-V's
-            // and WSL's too): it is kept once, at the nearest.
-            const int length = (answer[54] << 8) | answer[55];
-            std::uint32_t best = 0;
-            for (int at = 56; at + 6 <= 56 + length && at + 6 <= got; at += 6)
-            {
-                const std::uint32_t found = (static_cast<std::uint32_t>(answer[at + 2]) << 24) |
-                                            (static_cast<std::uint32_t>(answer[at + 3]) << 16) |
-                                            (static_cast<std::uint32_t>(answer[at + 4]) << 8) |
-                                            answer[at + 5];
-                if (found == me)
-                {
-                    best = 0; // the console's own answer
-                    break;
-                }
-                if (found != 0 && (best == 0 || nearness(found, me) > nearness(best, me)))
-                    best = found;
-            }
-            if (best != 0)
-            {
-                add_server(&servers, text_of(best));
-                ++workgroup;
-            }
+            // One answer is one machine with every address it has: it is kept
+            // once, at the nearest. The console's own name is in there too.
+            const std::uint32_t found =
+                netbios_address(kGroup, {answer, static_cast<std::size_t>(got)}, me);
+            if (found != 0 && found != me)
+                add_server(&servers, text_of(found));
         }
+        workgroup = static_cast<int>(servers.size());
     }
 
     // Windows 10 and 11 often answer no NetBIOS; every PC with network
@@ -514,17 +556,17 @@ std::vector<SmbServer> smb_find_servers(const std::string &own, std::string *tra
     int named = 0;
     if (u >= 0)
     {
+        constexpr unsigned kNames = 0x5200; // and which machine
         for (std::size_t i = 0; i < servers.size() && i < 256; ++i)
         {
-            unsigned char packet[50];
-            netbios_question(packet, static_cast<std::uint16_t>(0x5200 + i), "*", 0x00, 0x00, 0x21,
-                             false);
+            const std::string question =
+                netbios_question(static_cast<std::uint16_t>(kNames + i), "*", NetbiosAsk::names);
             sockaddr_in to = {};
             to.sin_family = AF_INET;
-            to.sin_port = htons(137);
+            to.sin_port = htons(kNetbiosPort);
             ::inet_pton(AF_INET, servers[i].address.c_str(), &to.sin_addr);
-            ::sendto(u, packet, sizeof(packet), 0, reinterpret_cast<const sockaddr *>(&to),
-                     sizeof(to));
+            ::sendto(u, question.data(), question.size(), 0,
+                     reinterpret_cast<const sockaddr *>(&to), sizeof(to));
         }
         const auto until = std::min(deadline + std::chrono::seconds(1),
                                     Clock::now() + std::chrono::milliseconds(900));
@@ -533,29 +575,20 @@ std::vector<SmbServer> smb_find_servers(const std::string &own, std::string *tra
             pollfd wait = {u, POLLIN, 0};
             if (::poll(&wait, 1, ms_left(until)) <= 0)
                 break;
-            unsigned char answer[1024];
+            char answer[1024];
             const ssize_t got = ::recv(u, answer, sizeof(answer), 0);
             if (got < 0)
                 break;
-            // The header, the name (34 bytes), type, class, time to live and
-            // length: the count of names at 56, then 18 bytes a name.
-            const std::size_t which = static_cast<std::size_t>(answer[1]);
-            if (got < 57 || (answer[2] & 0x80) == 0 || answer[0] != 0x52 || which >= servers.size())
+            const std::size_t which = got > 1 ? static_cast<unsigned char>(answer[1]) : 0;
+            if (which >= servers.size())
                 continue;
-            const int count = answer[56];
-            for (int n = 0; n < count && 57 + 18 * (n + 1) <= got; ++n)
-            {
-                const unsigned char *entry = answer + 57 + 18 * n;
-                if (entry[15] != 0x00 || (entry[16] & 0x80) != 0)
-                    continue;
-                std::string name(reinterpret_cast<const char *>(entry), 15);
-                while (!name.empty() && (name.back() == ' ' || name.back() == '\0'))
-                    name.pop_back();
-                if (servers[which].name.empty())
-                    ++named;
+            const std::string name =
+                netbios_machine_name(static_cast<std::uint16_t>(kNames + which),
+                                     {answer, static_cast<std::size_t>(got)});
+            if (!name.empty() && servers[which].name.empty())
+                ++named;
+            if (!name.empty())
                 servers[which].name = name;
-                break;
-            }
         }
     }
     if (u >= 0)
@@ -586,6 +619,7 @@ struct SmbFile::Open
     SmbConnection connection;
     smb2fh *file = nullptr;
     std::uint32_t chunk = 1u << 20;
+    std::string why; // of the last read that failed
 };
 
 SmbFile::SmbFile() = default;
@@ -627,15 +661,21 @@ long long SmbFile::read(std::uint64_t offset, void *buffer, std::size_t count)
         static_cast<std::uint32_t>(std::min<std::size_t>(count, open_->chunk));
     const int got = smb2_pread(open_->connection.get(), open_->file,
                                static_cast<std::uint8_t *>(buffer), asked, offset);
+    if (got < 0)
+        open_->why = open_->connection.said();
     return got < 0 ? -1 : got;
+}
+
+std::string SmbFile::said() const
+{
+    return open_ != nullptr ? open_->why : std::string();
 }
 
 void SmbFile::close()
 {
     if (open_ == nullptr)
         return;
-    if (open_->file != nullptr)
-        smb2_close(open_->connection.get(), open_->file);
+    open_->connection.close(open_->file);
     delete open_;
     open_ = nullptr;
     size_ = 0;
@@ -729,10 +769,12 @@ bool smb_download(const SmbLogin &login, const std::string &path, const std::str
     const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0)
     {
-        smb2_close(connection.get(), file);
+        // Before the server is told, which has errors of its own.
         *error = "cannot write " + part + " (errno " + std::to_string(errno) + ")";
+        connection.close(file);
         return false;
     }
+    ::fchmod(fd, 0666); // open to every user, as write_atomic's files are
     // As much as the server takes in one read, up to 1 MB.
     std::uint32_t chunk = smb2_get_max_read_size(connection.get());
     if (chunk == 0 || chunk > (1u << 20))
@@ -775,8 +817,10 @@ bool smb_download(const SmbLogin &login, const std::string &path, const std::str
         if (done != nullptr)
             *done = total;
     }
-    smb2_close(connection.get(), file);
-    const bool closed = ::fsync(fd) == 0 && ::close(fd) == 0;
+    connection.close(file);
+    // Both, whatever the first says: a failed fsync would leave the file open.
+    const bool synced = ::fsync(fd) == 0;
+    const bool closed = ::close(fd) == 0 && synced;
     if (why.empty() && !closed)
         why = "could not finish the file";
     if (why.empty() && ::rename(part.c_str(), local.c_str()) != 0)

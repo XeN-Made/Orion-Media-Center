@@ -5,6 +5,7 @@
 #include "platform/ps5/system.hpp"
 
 #include "core/local_host.hpp"
+#include "core/own_address.hpp"
 
 #include "platform/ps5/ca_bundle.hpp"
 
@@ -26,6 +27,7 @@
 #include <cstdarg>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <cstdint>
 #include <cstdio>
@@ -160,6 +162,32 @@ std::string system_language()
     return kCodes[value];
 }
 
+std::optional<DayClock> local_clock()
+{
+    // SCE_SYSTEM_SERVICE_PARAM_ID_TIME_FORMAT (0: 12 hours, 1: 24), _TIME_ZONE
+    // (minutes from UTC, without summer time) and _SUMMERTIME (1 while it is).
+    constexpr int kParamTimeFormat = 3;
+    constexpr int kParamTimeZone = 4;
+    constexpr int kParamSummertime = 5;
+    int format = 1;
+    int zone = 0;
+    int summer = 0;
+    const bool told = sceSystemServiceParamGetInt(kParamTimeZone, &zone) == 0 &&
+                      sceSystemServiceParamGetInt(kParamSummertime, &summer) == 0;
+    if (sceSystemServiceParamGetInt(kParamTimeFormat, &format) != 0)
+        format = 1;
+    const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+    // What it was made from, once: a clock that is an hour off shows here why.
+    static std::atomic<bool> noted{false};
+    if (!noted.exchange(true))
+        log("[HUI] clock: %s, zone %d min, summer %d, format %d, UTC %02d:%02d",
+            told ? "told" : "not told", zone, summer, format, static_cast<int>(now / 3600 % 24),
+            static_cast<int>(now / 60 % 60));
+    if (!told)
+        return std::nullopt;
+    return day_clock(now, zone, summer != 0, format == 0);
+}
+
 bool on_console()
 {
     return true;
@@ -177,7 +205,7 @@ int send_payload(const std::string &elf, int port)
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<std::uint16_t>(port));
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr.s_addr = net::own_address();
     if (::connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) != 0)
     {
         const int error = errno != 0 ? errno : ECONNREFUSED;
@@ -199,7 +227,7 @@ int send_payload(const std::string &elf, int port)
     // The loader starts the payload once the stream ends.
     ::shutdown(fd, SHUT_WR);
     ::close(fd);
-    log("[HUI] payload sent: %zu bytes to 127.0.0.1:%d", sent, port);
+    log("[HUI] payload sent: %zu bytes to %s:%d", sent, net::own_address_text().c_str(), port);
     return 0;
 }
 
@@ -421,12 +449,20 @@ struct Target
     const std::string *post = nullptr;                 // a POST's body; nullptr: a GET
     std::size_t limit = 0;
     std::size_t written = 0;
+    std::atomic<std::uint64_t> *done = nullptr; // the same, for another thread
     bool over = false;
     bool failed = false;
 
+    void count(std::size_t bytes)
+    {
+        written = bytes;
+        if (done != nullptr)
+            *done = bytes;
+    }
+
     void reset()
     {
-        written = 0;
+        count(0);
         pending.clear();
         if (body != nullptr)
             body->clear();
@@ -474,7 +510,7 @@ std::size_t target_write(char *data, std::size_t size, std::size_t count, void *
         if (target->pending.size() >= kWriteBatch && !target->flush())
             return 0;
     }
-    target->written += bytes;
+    target->count(target->written + bytes);
     return bytes;
 }
 
@@ -557,7 +593,7 @@ std::string fetch(std::string url, Target *target, long whole)
                                     : std::string(curl_easy_strerror(code));
         if (status >= 300 && status < 400 && !next.empty() && target->post == nullptr)
         {
-            url = next;
+            url = net::redirect_target(next);
             continue;
         }
         if (status != 200)
@@ -589,11 +625,12 @@ void notify(const std::string &text)
 bool http_download(const std::string &url, const std::string &path, std::size_t limit,
                    std::string *error)
 {
-    return http_download(url, {}, path, limit, error);
+    return http_download(url, {}, path, limit, nullptr, error);
 }
 
 bool http_download(const std::string &url, const std::vector<std::string> &headers,
-                   const std::string &path, std::size_t limit, std::string *error)
+                   const std::string &path, std::size_t limit, std::atomic<std::uint64_t> *done,
+                   std::string *error)
 {
     const std::string part = path + ".part";
     const int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -602,10 +639,12 @@ bool http_download(const std::string &url, const std::vector<std::string> &heade
         *error = "cannot write " + part + " (errno " + std::to_string(errno) + ")";
         return false;
     }
+    ::fchmod(fd, 0666); // open to every user, as write_atomic's files are
     Target target;
     target.fd = fd;
     target.limit = limit;
     target.headers = &headers;
+    target.done = done;
     // No limit on the whole: a game of several gigabytes on a slow line takes
     // hours (a limit of 15 minutes cut off anything over about 500 MB). A
     // transfer that stalls still ends (under 1 KB/s for 30 s, fetch()).
