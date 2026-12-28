@@ -4,6 +4,7 @@
 
 #include "orion/self_test.hpp"
 
+#include "core/own_address.hpp"
 #include "core/save_file.hpp"
 #include "library/emulators.hpp"
 #include "core/sha256.hpp"
@@ -192,7 +193,7 @@ void check_settings(const SelfTestInput &in, std::vector<CheckResult> *results)
     const LibraryPrefs prefs = load_prefs(in.state_dir);
     int labelled = 0;
     std::string wrong;
-    for (const auto &[id, label] : prefs.title_labels)
+    for (const auto &[id, label] : prefs.title_labels.all())
     {
         const bool game = label == "ps5" || label == "ps4";
         if (!game && label != "homebrew" && label != "media")
@@ -274,7 +275,7 @@ void check_network_drives(const SelfTestInput &in, std::vector<CheckResult> *res
 sys::SmbLogin console_login(const ConsoleShare &share)
 {
     sys::SmbLogin login;
-    login.server = "127.0.0.1";
+    login.server = net::own_address_text();
     login.share = "data";
     login.user = share.user;
     login.password = share.password;
@@ -306,7 +307,7 @@ void check_console_share(const SelfTestInput &in, std::vector<CheckResult> *resu
     std::string error;
     const bool listed = in.list && in.list(login, "", 0, 64, &entries, &error);
     add(results, "console-share", listed ? Outcome::pass : Outcome::fail,
-        listed ? "signed in to \\\\127.0.0.1\\data, " + std::to_string(entries.size()) +
+        listed ? "signed in to \\\\" + login.server + "\\data, " + std::to_string(entries.size()) +
                      " entries; shared: " + status.substr(status.find('\t') + 1)
                : "sharing, but a sign-in to it failed: " + error);
 }
@@ -520,7 +521,7 @@ void check_installs(const SelfTestInput &in, std::vector<CheckResult> *results)
             save::remove_tree(place);
             continue;
         }
-        std::string differs = compare_installed(result.installed, sums);
+        std::string differs = compare_installed(result.installed.back(), sums);
         if (differs.empty() && expect == "twice")
         {
             double again_speed = 0.0;
@@ -686,10 +687,12 @@ void check_pictures(const SelfTestInput &in, std::vector<CheckResult> *results)
         }
         else if (outcome.empty())
         {
+            library::decode_peak(); // from here on
             if (!library::decode_png(bytes, 1920, &frame))
                 outcome = std::string("does not decode: ") + library::png_failure();
             else
-                shape = std::to_string(frame.width) + " x " + std::to_string(frame.height);
+                shape = std::to_string(frame.width) + " x " + std::to_string(frame.height) + ", " +
+                        std::to_string(library::decode_peak() >> 20) + " MB at its peak";
         }
         const double seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();

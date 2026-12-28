@@ -139,6 +139,50 @@ ORION. What the checks cannot see is what a person has to: the system's
 installer prompts, sound, the controller's feel, and other people's
 firmware and jailbreak combinations.
 
+### Shortcuts for a program that tests ORION
+
+A program that tests ORION over and over walks through the same menus every
+time. With a file no player has, `/data/orion/test-mode.txt`, it can go
+straight to a place instead. The file is there before ORION starts; it is
+empty, or has one of these to a line:
+
+| Line | Does |
+| --- | --- |
+| `quick` | What ORION does by itself after its start (the opening message, What's new, the look for an update, play time, the console's drives, RomM, network drives) comes in a tenth of the usual time, and the start screen stands still |
+| `address 127.0.0.2` | ORION looks for the console's own services (ELF loader, FTP, ShadowMountPlus) at this address, and its own servers answer at it, in place of 127.0.0.1: several consoles on one PC. Any 127.x.x.x |
+
+While the file is there `/data/orion/dev-request.txt` is read ten times a
+second (without it, once), and takes one line more, which must end with a line
+break:
+
+```
+go <place> <token>
+```
+
+| Place | Leads to |
+| --- | --- |
+| `library` | The library, with nothing over it and the focus on its titles |
+| `tab/<name>`, `system/<name>` | That tab, by its name or its key (`tab/games`, `tab/Weekend`); a system's games by its short name or libretro's (`system/SNES`) |
+| `view/<grid, cases, list or default>` | That view, on the tab that shows |
+| `full-screen/<on or off>` | The full screen view, or out of it (its layout is `full_screen_layout` in `library.json`: `auto`, `view` or `row`) |
+| `title/<name>` | The focus on that title of the tab that shows |
+| `delete`, `remove`, `delete-ticked` | The question before the title in focus is deleted, leaves the home screen, or the ticked ones are deleted |
+| `continue` | The game in focus starts from its last save state |
+| `settings/<page>` | That page of Settings, on its first row (`settings/Box art`) |
+| `scan`, `romm-games` | *Scan for emulators* and *Browse RomM games*, pressed |
+
+Names are in any case, and those of tabs and pages are the English ones. Each
+token is honoured once. A shortcut puts the focus where the buttons would have
+taken it and presses the same button there, so what follows is what a player
+gets. What is open is closed first, as with Circle; **no question is ever
+answered**: `delete` ends at the question, with the focus on *Cancel*. ORION's
+log has a line for each: `[HUI] go settings/Box art`, or `[HUI] go title/Moss:
+could not, no such title on this tab`.
+
+They save time, and test nothing about the way there: keep a test that walks
+to each place with the buttons, and let the last round before a release use
+the usual waits.
+
 ## Rules for console runs
 
 These come from hard experience with shared development consoles:

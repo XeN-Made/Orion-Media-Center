@@ -2,6 +2,7 @@
 // Copyright (C) 2026 BlackBearReloaded
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "core/own_address.hpp"
 #include "core/save_file.hpp"
 #include "core/sha256.hpp"
 #include "orion/console_share.hpp"
@@ -180,6 +181,13 @@ TEST_F(SelfTestFixture, SignsInToTheConsolesOwnShare)
     EXPECT_EQ(seen.user, "ps5");
     EXPECT_EQ(seen.password, "secret");
     EXPECT_NE(result->detail.find("shared: data, usb0"), std::string::npos);
+
+    // Where a test program has the console at another address, there.
+    ASSERT_TRUE(hui::net::set_own_address("127.0.0.2"));
+    seen = {};
+    hui::orion::run_self_test(in);
+    ASSERT_TRUE(hui::net::set_own_address("127.0.0.1"));
+    EXPECT_EQ(seen.server, "127.0.0.2");
 }
 
 // The test games are installed off the console's own share with the
