@@ -15,11 +15,14 @@
 #include "orion/prefs.hpp"
 #include "orion/shares.hpp"
 #include "orion/theme_browser.hpp"
+#include "ui/components/dialog.hpp"
 #include "ui/components/form.hpp"
 #include "ui/components/sheet.hpp"
 #include "ui/components/sidenav.hpp"
 
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -77,6 +80,7 @@ struct TabEntry
 //   case SettingsPanel::Change::prefs: rebuild(); save_prefs(dir, prefs); break;
 //   case SettingsPanel::Change::new_tab: open_keyboard(); break;
 //   case SettingsPanel::Change::rename_tab: rename(settings.tab_id()); break;
+//   case SettingsPanel::Change::ask: dialog.open(settings.question(), feedback); break;
 //   default: break;
 //   }
 //   settings.update(dt);
@@ -133,6 +137,8 @@ class SettingsPanel
                                // GitHub for the list
         get_theme,             // a shared theme was chosen: shared_theme() says which file
         rename_label,          // "Text" on a label's page: label_id() says which
+        ask,                   // a row that takes away what another press would not bring back:
+                               // the screen asks question() first, and calls agree() on a yes
     };
 
     enum class Section : std::uint8_t
@@ -221,7 +227,10 @@ class SettingsPanel
         return label_page_;
     }
     // What the box art row says under itself: the last run, or this one.
-    void set_art_status(std::string status);
+    void set_art_status(std::string status); // empty: where the covers come from
+    // What the box art folder's row says: how far its pictures have come, or
+    // why they have not. Empty (the row is made anew): what the folder is for.
+    void set_art_move(std::string status);
     // The themes players shared (orion/theme_browser.hpp), for the page
     // "Browse themes" opens, and what to say while there are none: looking,
     // or why it could not.
@@ -279,10 +288,12 @@ class SettingsPanel
     {
         drives_ = std::move(drives);
     }
-    // ORION's own art folder, to show beside the choice that means it.
-    void set_state_dir(std::string dir)
+    // Where ORION keeps its own, and what is before the drives' paths
+    // (library::Library): the choice of a box art folder shows where that is.
+    void set_state_dir(std::string dir, std::string drives_root)
     {
         state_dir_ = std::move(dir);
+        drives_root_ = std::move(drives_root);
     }
     // The emulators and systems the Emulators rows offer; must outlive the panel.
     void set_emulator(const library::Emulator &emulator)
@@ -353,10 +364,21 @@ class SettingsPanel
     // Opens straight on one tab's page.
     void open_tab(const std::string &key, const Look &look, const LibraryPrefs &prefs,
                   ui::Feedback &feedback);
-    // Opens on Appearance's "your own picture" row: where the picture
-    // browser it opened returns to.
-    void open_at_background(const Look &look, const LibraryPrefs &prefs, ui::Feedback &feedback);
+    // Opens in the rows of a section: on its first, or on the one that asks
+    // for this (the picture browser returns to the row that opened it). False,
+    // and it stays as it is, while it has no such section.
+    bool open_at(Section section, const Look &look, const LibraryPrefs &prefs,
+                 ui::Feedback &feedback, Change row = Change::none);
+    // The section of this English name ("Box art"), whatever its letters' case.
+    static std::optional<Section> section_named(std::string_view name);
     void close(ui::Feedback &feedback);
+    // The fonts, before the first frame: how many lines a row's words take is
+    // measured as a page is laid out. Without them the first page to be opened
+    // has one line under each row in its first frame, and moves in the second.
+    void measure(const ui::Fonts &fonts)
+    {
+        form_.measure(fonts);
+    }
     bool is_open() const
     {
         return sheet_.is_open();
@@ -365,10 +387,35 @@ class SettingsPanel
     {
         return sheet_.visible();
     }
+    // For what stands beside it.
+    const ui::Sheet &sheet() const
+    {
+        return sheet_;
+    }
     // Rebuilds the rows from new values, keeping the focus where it was.
     void refresh(const Look &look, const LibraryPrefs &prefs);
 
     Change handle(const InputFrame &input, ui::Feedback &feedback, Look *look, LibraryPrefs *prefs);
+    // After Change::ask: what to ask (its second answer is the yes), and
+    // what the row does once the player has agreed. That is the change it
+    // made: none when what the question was about has gone meanwhile.
+    const ui::DialogContent &question() const
+    {
+        return question_;
+    }
+    Change agree(Look *look, LibraryPrefs *prefs);
+    // Another theme takes the place of this look, chosen outside the rows:
+    // the Theme row brings it back while Settings stays open.
+    void leave_look(const Look &look)
+    {
+        left_looks_.leave(look);
+    }
+    // After Change::type_art_folder: the folder of their own the player had
+    // before they stepped on to another place, or empty.
+    const std::string &own_art_folder() const
+    {
+        return own_art_dir_;
+    }
     // The custom tab a rename is for ("t1").
     const std::string &tab_id() const
     {
@@ -422,18 +469,29 @@ class SettingsPanel
     void browse_up(const Look &look, const LibraryPrefs &prefs);
     const library::EmulatorApp *page_app() const;
     void build_art(const LibraryPrefs &prefs);
+    std::string art_text() const; // under Find box art now
+    std::string art_folder_text(const LibraryPrefs &prefs) const;
     void build_storage(const LibraryPrefs &prefs);
     void build_sound(const LibraryPrefs &prefs);
     void build_about(const LibraryPrefs &prefs);
     void build_folder_page(const LibraryPrefs &prefs);
     Change edit_folder_page(int id, LibraryPrefs *prefs);
     void build_appearance(const Look &look, const LibraryPrefs &prefs);
+    // The rows of colours. One that no swatch has is "Custom": the colour the
+    // look had as Settings found it, else the theme's own.
+    void find_colours(const Look &look);
+    std::optional<Look> own_colours(int id, const std::string &base) const;
+    void add_colours(int id, const Look &look);
+    void forget_looks();
     void build_shared_themes(const Look &look);
     void build_nav();
     void layout();
     void show(Section section, const Look &look, const LibraryPrefs &prefs);
     void enter_rows(bool snap);
     void leave_rows();
+    // Whether a press of this row only asks (question_).
+    bool asks_first(int id, const Look &look, const LibraryPrefs &prefs);
+    Change activate(int id, Look *look, LibraryPrefs *prefs);
     Change edit_tab_page(int id, LibraryPrefs *prefs);
     Change edit_appearance(int id, Look *look, const LibraryPrefs &prefs);
     std::vector<std::string> theme_names() const;
@@ -450,8 +508,12 @@ class SettingsPanel
     std::vector<Section> sections_; // the rail's entries
     Section section_ = Section::library;
     bool in_rows_ = false;
-    std::string page_;        // the tab whose page is open; empty: the list
-    std::string current_tab_; // the library's tab behind Settings
+    ui::DialogContent question_;    // what the last row that asked first asks
+    int asked_row_ = 0;             // which that was, until the player agreed
+    LeftLooks left_looks_;          // for other themes, since Settings was opened
+    std::vector<Look> found_looks_; // as it found them, one for each theme (find_colours)
+    std::string page_;              // the tab whose page is open; empty: the list
+    std::string current_tab_;       // the library's tab behind Settings
     const ThemeLibrary *themes_ = nullptr;
     std::vector<LanguageChoice> languages_;
     std::string on_word_; // the switches' On and Off (form_.style holds pointers)
@@ -462,6 +524,7 @@ class SettingsPanel
     std::vector<Share> shares_;
     std::string share_status_;
     std::string share_page_;   // the drive whose page is open; empty: the list
+    int share_at_ = 0;         // and where it is in the list
     bool themes_page_ = false; // Appearance shows the shared themes
     std::vector<SharedTheme> shared_;
     std::string shared_status_;
@@ -473,42 +536,44 @@ class SettingsPanel
     std::string installing_;
     std::vector<LabelEntry> label_entries_;
     std::string label_page_;                       // the label whose page is open; empty: the list
+    Label found_label_;                            // that label as the page was opened
     std::vector<std::string> label_rows_;          // the list's labels, by row (kLabelRow + i)
     std::vector<std::pair<int, LabelLook>> pills_; // rows that show a label, and how
-    std::vector<std::string> tab_label_ids_;
-    std::vector<std::string> tab_parent_keys_; // the Inside row's choices, by tab key       // the
-                                               // Default label row's choices, by id
+    std::vector<std::string> tab_label_ids_;       // the Default label row's choices, by id
+    std::vector<std::string> tab_parent_keys_;     // the Inside row's choices, by tab key
     std::string state_dir_ = "/data/orion";
+    std::string drives_root_;
+    std::string own_art_dir_; // a box art folder of the player's they stepped away from
     std::string self_path_;
     int backdrops_ = 0;
     std::string emulator_page_; // the emulator whose page is open; empty: the list
-    // The folder browser, open over an emulator's page: where it is (empty:
-    // the places), and the folders in it.
     Settings *app_settings_ = nullptr;
     std::string now_playing_;
+    // The folder browser, open over an emulator's page: where it is (empty:
+    // the places), and the folders in it.
     bool browsing_ = false;
     std::string browse_path_;
     std::vector<std::string> browse_folders_;
     std::vector<std::pair<std::string, std::string>> places_;
     std::vector<Drive> drives_; // Storage: how full each drive is
-    int folder_page_ = -1; // the game folder whose page is open (in prefs.rom_folders); -1: none
-    std::string scan_status_;
-    bool grid_key_ =
-        false; // a SteamGridDB key is in keys.txt // empty until a scan reports: what a scan finds
-    std::string key_page_; // the key page address, or empty
-    QrCode key_qr_;        // that address as a QR code (empty with none)
-    QrCode logs_qr_;       // and its logs' address (About)
-    QrCode romm_qr_;       // ... opened on its RomM tab
-    QrCode smb_qr_;        // ... and on its Network drive tab
+    int folder_page_ = -1;    // the game folder whose page is open (in prefs.rom_folders); -1: none
+    std::string scan_status_; // empty until a scan reports: what a scan finds
+    bool grid_key_ = false;   // a SteamGridDB key is in keys.txt
+    std::string key_page_;    // the key page address, or empty
+    QrCode key_qr_;           // that address as a QR code (empty with none)
+    QrCode logs_qr_;          // and its logs' address (About)
+    QrCode romm_qr_;          // ... opened on its RomM tab
+    QrCode smb_qr_;           // ... and on its Network drive tab
     std::string romm_address_;
     bool romm_paired_ = false;
     std::string romm_status_;
-    std::string update_status_ = "Not checked yet";
+    std::string update_status_; // empty until a check was made
     std::string update_ready_;
     std::string version_;
     std::string title_id_ = "PPSA99062";
     std::string payload_ = "/data/homebrew/PPSA99062/assets/payloads/orion-autostart.elf";
-    std::string art_status_ = "Covers from thumbnails.libretro.com for games without one";
+    std::string art_status_; // empty until box art was looked for
+    std::string art_move_;   // empty while box art stays where it is
 };
 
 } // namespace hui::orion

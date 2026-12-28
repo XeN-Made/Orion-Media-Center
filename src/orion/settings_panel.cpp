@@ -5,13 +5,17 @@
 #include "orion/settings_panel.hpp"
 
 #include "core/i18n.hpp"
+#include "core/letters.hpp"
 #include "core/save_file.hpp"
 #include "gfx/draw_list.hpp"
 #include "library/emulators.hpp"
+#include "orion/test_mode.hpp"
 #include "orion/updates.hpp"
+#include "ui/components/progress.hpp"
 #include "ui/glyphs.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <cmath>
 #include <cstring>
 
@@ -36,6 +40,8 @@ enum : int
     kLanguage = 1,
     kSort,
     kView,
+    kFullScreen,
+    kFullLayout,
     kCasePictures,
     kCases3d,
     kReopen,
@@ -189,7 +195,6 @@ std::string folder_key(const RomFolder &folder)
 // Where box art can live (prefs.hpp), or a folder the player types.
 constexpr const char *kArtPlaces[] = {kArtPlaceNames[0], kArtPlaceNames[1], kArtPlaceNames[2],
                                       i18n::marked("Your own folder")};
-constexpr const char *const *kArtPaths = kArtPlacePaths;
 
 constexpr const char *kCoverNames[] = {i18n::marked("Fit the pictures"), i18n::marked("Square"),
                                        i18n::marked("Portrait (5:7)"),
@@ -226,14 +231,16 @@ const char *section_name(SettingsPanel::Section section)
     }
 }
 
+// The place of a key among those of a choice; one that is not there: the first.
+template <std::size_t N> int place_of(const char *const (&keys)[N], const std::string &key)
+{
+    const auto *const at = std::find(std::begin(keys), std::end(keys), key);
+    return at == std::end(keys) ? 0 : static_cast<int>(at - std::begin(keys));
+}
+
 int view_index(const std::string &key)
 {
-    for (int i = 0; i < kViewCount; ++i)
-    {
-        if (key == kViewKeys[i])
-            return i;
-    }
-    return 0;
+    return place_of(kViewKeys, key);
 }
 
 int sort_index(const std::string &key)
@@ -246,45 +253,79 @@ int sort_index(const std::string &key)
     return 0;
 }
 
-// A choice over named swatches. The current colour picks its swatch; one that
-// matches none (edited by hand in theme.json) shows as "Custom" at the end.
-int swatch_index(std::span<const Swatch> swatches, Color first, Color second, bool pair)
+// A row of Appearance that gives the look a colour, or a pair of them.
+struct ColourRow
 {
+    int id;
+    const char *label;
+    const char *description;
+    std::span<const Swatch> (*swatches)();
+    Color Look::*first;
+    Color Look::*second; // nullptr: one colour
+};
+
+constexpr ColourRow kColourRows[] = {
+    {kSky, i18n::marked("Sky"), i18n::marked("The colour of empty space"), skies, &Look::sky_top,
+     &Look::sky_bottom},
+    {kNebula, i18n::marked("Nebula"),
+     i18n::marked("The glow in the sky, and the clouds that drift through it"), nebulas,
+     &Look::nebula, &Look::nebula_far},
+    {kGlass, i18n::marked("Glass tint"), i18n::marked("The colour frosted panels are tinted with"),
+     glasses, &Look::glass, nullptr},
+    {kHighlight, i18n::marked("Highlight"), i18n::marked("The selected tab and the focused key"),
+     highlights, &Look::highlight, nullptr},
+    {kAccent, i18n::marked("Accent"), i18n::marked("Labels, counts and the text cursor"), accents,
+     &Look::accent, nullptr},
+};
+
+const ColourRow *colour_row(int id)
+{
+    const auto *const row = std::find_if(std::begin(kColourRows), std::end(kColourRows),
+                                         [id](const ColourRow &one) { return one.id == id; });
+    return row != std::end(kColourRows) ? row : nullptr;
+}
+
+// Which of a row's swatches a look wears, or -1: a colour none of them has, a
+// theme's own or one edited by hand in theme.json.
+int swatch_index(const ColourRow &row, const Look &look)
+{
+    const std::span<const Swatch> swatches = row.swatches();
     for (std::size_t i = 0; i < swatches.size(); ++i)
     {
-        if (same_rgb(first, Color::rgb(swatches[i].first)) &&
-            (!pair || same_rgb(second, Color::rgb(swatches[i].second))))
+        if (same_rgb(look.*row.first, Color::rgb(swatches[i].first)) &&
+            (row.second == nullptr || same_rgb(look.*row.second, Color::rgb(swatches[i].second))))
             return static_cast<int>(i);
     }
     return -1;
 }
 
-std::vector<std::string> swatch_names(std::span<const Swatch> swatches, bool custom)
+void wear(Look *look, const ColourRow &row, Color first, Color second)
 {
-    std::vector<std::string> names;
-    for (const Swatch &swatch : swatches)
-        names.push_back(tr(swatch.name));
-    if (custom)
-        names.push_back(tr("Custom"));
-    return names;
+    const float glass = look->glass.a; // how clear the glass is has a row of its own
+    look->*row.first = first;
+    look->glass.a = glass;
+    if (row.second != nullptr)
+        look->*row.second = second;
 }
 
-void add_swatches(ui::Form &form, int id, const char *label, std::span<const Swatch> swatches,
-                  Color first, Color second, bool pair, const char *description)
+void wear(Look *look, const ColourRow &row, const Look &from)
 {
-    const int index = swatch_index(swatches, first, second, pair);
-    form.add_choice(id, tr(label), swatch_names(swatches, index < 0),
-                    index < 0 ? static_cast<int>(swatches.size()) : index)
-        .description = tr(description);
+    wear(look, row, from.*row.first, row.second != nullptr ? from.*row.second : Color());
 }
 
-// The swatch a choice row points at, or nullptr for "Custom".
-const Swatch *picked(const ui::Form &form, int id, std::span<const Swatch> swatches)
+// Where a colour is among those a label can have: ORION's own comes first for
+// a built-in label's, then the palette. -1: one set by hand in library.json.
+int label_colour_index(std::uint32_t colour, bool custom)
 {
-    const int index = form.choice_index(id);
-    return index >= 0 && index < static_cast<int>(swatches.size())
-               ? &swatches[static_cast<std::size_t>(index)]
-               : nullptr;
+    if (!custom && colour == kOwnColour)
+        return 0;
+    const std::span<const Swatch> colours = label_colours();
+    for (std::size_t i = 0; i < colours.size(); ++i)
+    {
+        if (colour == colours[i].first)
+            return static_cast<int>(i) + (custom ? 0 : 1);
+    }
+    return -1;
 }
 
 } // namespace
@@ -305,7 +346,7 @@ SettingsPanel::SettingsPanel()
     sheet_.content = [this](ui::Canvas &canvas, const gfx::Rect &, float opacity)
     { draw_content(canvas, opacity); };
 
-    nav_.style.expanded_width = 320.0f;
+    nav_.style.expanded_width = 340.0f;
     nav_.style.row_height = 66.0f;
     nav_.style.text_size = 26.0f;
     nav_.style.icon_size = 0.0f; // words only
@@ -318,6 +359,7 @@ SettingsPanel::SettingsPanel()
     form_.style.label_size = 25.0f;
     form_.style.value_size = 24.0f;
     form_.style.description_size = 20.0f;
+    form_.style.description_lines = 5;  // whole in every language and face
     form_.style.control_width = 420.0f; // room for theme names
     // The drive rows draw a bar of how full the drive is beside "free of".
     form_.style.trailing_marked = true;
@@ -338,8 +380,7 @@ void SettingsPanel::draw_trailing(ui::Canvas &canvas, const gfx::Rect &control,
         const ui::FontRef &font = canvas.fonts.semibold;
         constexpr float kSize = 17.0f;
         constexpr float kTracking = 1.8f;
-        const float width = font.font->measure(look.text, kSize) +
-                            kTracking * static_cast<float>(look.text.size()) + 26.0f;
+        const float width = font.font->measure(look.text, kSize, kTracking) + kTracking + 26.0f;
         const gfx::Rect pill{control.x + control.w - width, control.y + control.h * 0.5f - 16.0f,
                              width, 32.0f};
         canvas.list.rounded_rect(pill, 16.0f, Color::rgb(look.fill));
@@ -392,6 +433,7 @@ void SettingsPanel::open(const Look &look, const LibraryPrefs &prefs, ui::Feedba
 {
     page_.clear();
     in_rows_ = false;
+    forget_looks();
     build_nav();
     show(sections_.front(), look, prefs);
     sheet_.open(feedback);
@@ -403,6 +445,7 @@ void SettingsPanel::open(const Look &look, const LibraryPrefs &prefs, ui::Feedba
 void SettingsPanel::open_tab(const std::string &key, const Look &look, const LibraryPrefs &prefs,
                              ui::Feedback &feedback)
 {
+    forget_looks();
     build_nav();
     show(Section::tabs, look, prefs);
     page_ = tab_entry(key) != nullptr ? key : std::string();
@@ -413,16 +456,44 @@ void SettingsPanel::open_tab(const std::string &key, const Look &look, const Lib
     enter_rows(true);
 }
 
-void SettingsPanel::open_at_background(const Look &look, const LibraryPrefs &prefs,
-                                       ui::Feedback &feedback)
+bool SettingsPanel::open_at(Section section, const Look &look, const LibraryPrefs &prefs,
+                            ui::Feedback &feedback, Change row)
 {
     build_nav();
-    show(Section::appearance, look, prefs);
+    if (std::find(sections_.begin(), sections_.end(), section) == sections_.end())
+        return false;
+    // Back from the picture browser the player goes on where they were.
+    if (row != Change::choose_background)
+        forget_looks();
+    show(section, look, prefs);
     sheet_.open(feedback);
     layout();
     nav_.enter();
     enter_rows(true);
-    form_.focus_row(kOwnBackground);
+    if (row == Change::choose_background)
+        form_.focus_row(kOwnBackground);
+    else if (row == Change::scan_emulators)
+        form_.focus_row(kScanEmulators);
+    else if (row == Change::romm_browse)
+        form_.focus_row(kRommBrowse);
+    return true;
+}
+
+void SettingsPanel::forget_looks()
+{
+    left_looks_.forget();
+    found_looks_.clear();
+}
+
+std::optional<SettingsPanel::Section> SettingsPanel::section_named(std::string_view name)
+{
+    for (int i = 0; i <= static_cast<int>(Section::about); ++i)
+    {
+        const auto section = static_cast<Section>(i);
+        if (same_name(section_name(section), name))
+            return section;
+    }
+    return std::nullopt;
 }
 
 void SettingsPanel::close(ui::Feedback &feedback)
@@ -432,10 +503,17 @@ void SettingsPanel::close(ui::Feedback &feedback)
 
 void SettingsPanel::refresh(const Look &look, const LibraryPrefs &prefs)
 {
-    const int focus = form_.focus();
+    const ui::Form::Place place = form_.place();
+    const bool on_drive = !share_page_.empty();
     build(look, prefs);
     layout();
-    form_.set_focus(std::clamp(focus, 0, std::max(form_.row_count() - 1, 0)));
+    form_.restore(place);
+    if (on_drive && share_page_.empty())
+    {
+        // The drive is gone, and its page with it: the list, where it was.
+        form_.focus_row(kAddShare);
+        form_.focus_row(kShareRow + std::min(share_at_, static_cast<int>(shares_.size()) - 1));
+    }
 }
 
 void SettingsPanel::build_nav()
@@ -487,7 +565,7 @@ void SettingsPanel::layout()
     constexpr float kHints = 70.0f; // the button hints under everything
     nav_.set_bounds({area.x, area.y, 0.0f, area.h - kHints});
     // The rail of sections gives its room up as the sheet narrows.
-    const float left = area.x + (nav_.style.expanded_width + 56.0f) * wide_;
+    const float left = area.x + (nav_.style.expanded_width + 36.0f) * wide_;
     const float width = std::min(area.x + area.w - left, 1180.0f);
     form_.style.control_width = 340.0f + 80.0f * wide_;
     // Box art, RomM and About keep room under their rows for a code.
@@ -629,6 +707,7 @@ void SettingsPanel::build_network()
         share_page_.clear();
     if (!share_page_.empty())
     {
+        share_at_ = static_cast<int>(open - shares_.begin());
         form_.add_header(tr("Network drives") + "  ·  " + share_address(*open));
         form_.add_value(kShareAddress, tr("Address"), share_address(*open));
         form_.add_value(kShareUser, tr("User"), open->user.empty() ? tr("Guest") : open->user);
@@ -741,6 +820,14 @@ void SettingsPanel::build_library(const LibraryPrefs &prefs)
         .add_choice(kView, tr("View"), i18n::tr_range(kViewNames, kViewNames + kViewCount),
                     view_index(prefs.view))
         .description = tr("Grid of covers, big cases three to a screen, or a list");
+    form_.add_toggle(kFullScreen, tr("Full screen"), prefs.full_screen).description =
+        tr("Only your tabs and your games, without the bars. The touchpad turns it on and off");
+    form_
+        .add_choice(kFullLayout, tr("Full screen layout"),
+                    i18n::tr_range(kFullLayoutNames, kFullLayoutNames + kFullLayoutCount),
+                    place_of(kFullLayoutKeys, prefs.full_screen_layout))
+        .description = tr("Automatic: an emulator's games in one row, like on the console's home "
+                          "screen; every other tab in its own view");
     form_.add_toggle(kCasePictures, tr("Case pictures"), prefs.case_pictures).description =
         tr("Cases view puts each cover in a picture of its console's case; off draws a plain one");
     form_.add_toggle(kCases3d, tr("3D cases"), prefs.cases_3d).description =
@@ -808,7 +895,8 @@ void SettingsPanel::build_about(const LibraryPrefs &prefs)
     if (!update_ready_.empty())
         form_.add_action(kInstallUpdate, trf("Install ORION {0}", {update_ready_})).description =
             tr("ORION closes, updates itself and opens again");
-    form_.add_action(kUpdateNow, tr("Check now")).description = update_status_;
+    form_.add_action(kUpdateNow, tr("Check now")).description =
+        update_status_.empty() ? tr("Not checked yet") : update_status_;
     form_.add_toggle(kCheckUpdates, tr("Check for updates"), prefs.check_updates).description =
         tr("Each time ORION opens, it asks GitHub whether a newer ORION is out");
     form_.add_toggle(kAutoUpdate, tr("Download updates by themselves"), prefs.auto_update)
@@ -829,6 +917,7 @@ void SettingsPanel::build_tabs(const LibraryPrefs &prefs)
     {
         const TabEntry &tab = tabs_[i];
         ui::FormRow &row = form_.add_action(kTabRow + static_cast<int>(i), tab.name);
+        row.key = "tab:" + tab.key;
         row.chevron = true;
         // What is special about it, at a glance.
         std::vector<std::string> notes;
@@ -1051,6 +1140,7 @@ void SettingsPanel::build_labels(const LibraryPrefs &prefs)
         const int row_id = kLabelRow + static_cast<int>(i);
         const LabelLook look = label_look(id, prefs);
         ui::FormRow &row = form_.add_action(row_id, entry != nullptr ? entry->name : look.text);
+        row.key = "label:" + id;
         row.chevron = true;
         row.own_control = true;
         row.description = entry != nullptr ? tr("ORION's label: its text and colours")
@@ -1077,34 +1167,26 @@ void SettingsPanel::build_label_page(const LibraryPrefs &prefs)
     text.description =
         custom ? tr("What the label says") : tr("What the label says; empty gives it ORION's back");
     // A colour row: the palette, ORION's own first for a built-in label, and
-    // "Custom" for a colour set by hand in library.json.
-    const std::span<const Swatch> colours = label_colours();
-    const auto add_colour =
-        [&](int id, const std::string &label, std::uint32_t chosen, const std::string &description)
+    // "Custom" for a colour set by hand in library.json, now or as the page
+    // was opened.
+    const Label worn = own != nullptr ? *own : Label();
+    const auto add_colour = [&](int id, const std::string &label, std::uint32_t Label::*colour,
+                                const std::string &description)
     {
         std::vector<std::string> names;
         if (!custom)
             names.push_back(tr("ORION's"));
-        int index = -1;
-        for (std::size_t i = 0; i < colours.size(); ++i)
-        {
-            names.push_back(tr(colours[i].name));
-            if (chosen == colours[i].first)
-                index = static_cast<int>(names.size()) - 1;
-        }
-        if (!custom && chosen == kOwnColour)
-            index = 0;
-        if (index < 0)
-        {
+        for (const Swatch &swatch : label_colours())
+            names.push_back(tr(swatch.name));
+        const int last = static_cast<int>(names.size());
+        const int index = label_colour_index(worn.*colour, custom);
+        if (index < 0 || label_colour_index(found_label_.*colour, custom) < 0)
             names.push_back(tr("Custom"));
-            index = static_cast<int>(names.size()) - 1;
-        }
-        form_.add_choice(id, label, std::move(names), index).description = description;
+        form_.add_choice(id, label, std::move(names), index < 0 ? last : index).description =
+            description;
     };
-    add_colour(kLabelFill, tr("Label colour"), own != nullptr ? own->fill : kOwnColour,
-               tr("The colour of the label itself"));
-    add_colour(kLabelInk, tr("Text colour"), own != nullptr ? own->ink : kOwnColour,
-               tr("The colour of what it says"));
+    add_colour(kLabelFill, tr("Label colour"), &Label::fill, tr("The colour of the label itself"));
+    add_colour(kLabelInk, tr("Text colour"), &Label::ink, tr("The colour of what it says"));
     if (custom)
     {
         ui::FormRow &remove = form_.add_action(kLabelDelete, tr("Delete label"));
@@ -1131,17 +1213,17 @@ SettingsPanel::Change SettingsPanel::edit_label_page(int id, LibraryPrefs *prefs
     case kLabelFill:
     case kLabelInk:
     {
-        // ORION's own is the first choice of a built-in label's; "Custom"
-        // (past the palette) leaves the colour as it was.
+        // ORION's own is the first choice of a built-in label's. "Custom",
+        // past the palette, is the colour its page was opened with.
         const std::span<const Swatch> colours = label_colours();
         const int index = form_.choice_index(id) - (custom ? 0 : 1);
-        std::uint32_t &colour = id == kLabelFill ? label.fill : label.ink;
-        if (index == -1 && !custom)
-            colour = kOwnColour;
-        else if (index >= 0 && index < static_cast<int>(colours.size()))
-            colour = colours[static_cast<std::size_t>(index)].first;
+        std::uint32_t Label::*const colour = id == kLabelFill ? &Label::fill : &Label::ink;
+        if (index < 0)
+            label.*colour = kOwnColour;
+        else if (index < static_cast<int>(colours.size()))
+            label.*colour = colours[static_cast<std::size_t>(index)].first;
         else
-            return Change::none;
+            label.*colour = found_label_.*colour;
         prefs->set_label(label);
         return Change::prefs;
     }
@@ -1150,6 +1232,8 @@ SettingsPanel::Change SettingsPanel::edit_label_page(int id, LibraryPrefs *prefs
         label.fill = kOwnColour;
         label.ink = kOwnColour;
         prefs->set_label(label);
+        // This row goes, and the one over it changes a colour when pressed.
+        form_.focus_row(kLabelText);
         return Change::prefs;
     case kLabelDelete:
         prefs->remove_label(label_page_);
@@ -1170,14 +1254,13 @@ void SettingsPanel::build_emulators(const LibraryPrefs &prefs)
 {
     form_.add_header(tr("Emulators"));
     form_.add_action(kScanEmulators, tr("Scan for emulators")).description =
-        scan_status_.empty()
-            ? trf("Finds {0}, and their games",
-                  {"RetroArch, Porpoise, PS5SX2, PSwanStation, ProsperoEden, PS5-ECAM"})
-            : scan_status_;
+        scan_status_.empty() ? tr("Finds the emulators on this console, and their games")
+                             : scan_status_;
     for (std::size_t i = 0; emulator_ != nullptr && i < emulator_->apps.size(); ++i)
     {
         const library::EmulatorApp &app = emulator_->apps[i];
         ui::FormRow &row = form_.add_action(kEmulatorRow + static_cast<int>(i), app.name);
+        row.key = "app:" + app.key;
         row.chevron = true;
         row.text = i18n::plural(app.games, "{0} game", "{0} games");
         std::string plays;
@@ -1212,10 +1295,11 @@ void SettingsPanel::build_emulators(const LibraryPrefs &prefs)
     {
         const library::System &system = emulator_->systems[i];
         const std::string games = i18n::plural(system.games, "{0} game", "{0} games");
-        form_
-            .add_toggle(kSystemRow + static_cast<int>(i), system.short_name + "  (" + games + ")",
-                        prefs.system_enabled(system.name))
-            .description = trf("{0}: on shows its tab", {system.name});
+        ui::FormRow &shown = form_.add_toggle(kSystemRow + static_cast<int>(i),
+                                              system.short_name + "  (" + games + ")",
+                                              prefs.system_enabled(system.name));
+        shown.key = "sys:" + system.name;
+        shown.description = trf("{0}: on shows its tab", {system.name});
         if (system.cores.size() < 2)
             continue;
         std::vector<std::string> names;
@@ -1232,10 +1316,11 @@ void SettingsPanel::build_emulators(const LibraryPrefs &prefs)
             if (system.cores[c] == prefs.system_core(system.name))
                 chosen = static_cast<int>(c);
         }
-        form_
-            .add_choice(kCoreRow + static_cast<int>(i), trf("{0} core", {system.short_name}),
-                        std::move(names), chosen)
-            .description = trf("The RetroArch core {0} games start with", {system.short_name});
+        ui::FormRow &core =
+            form_.add_choice(kCoreRow + static_cast<int>(i), trf("{0} core", {system.short_name}),
+                             std::move(names), chosen);
+        core.key = "core:" + system.name;
+        core.description = trf("The RetroArch core {0} games start with", {system.short_name});
     }
 }
 
@@ -1244,7 +1329,7 @@ void SettingsPanel::build_art(const LibraryPrefs &prefs)
     form_.add_header(tr("Box art"));
     form_.add_toggle(kArtAuto, tr("Find box art by itself"), prefs.auto_art).description =
         tr("When ORION starts, new games get covers from the internet");
-    form_.add_action(kArtNow, tr("Find box art now")).description = art_status_;
+    form_.add_action(kArtNow, tr("Find box art now")).description = art_text();
     form_.add_toggle(kCaseBacks, tr("Case backs and spines"), prefs.case_backs).description =
         tr("3D cases get their real back and spine from the internet where one is kept");
     if (prefs.case_backs)
@@ -1266,8 +1351,10 @@ void SettingsPanel::build_art(const LibraryPrefs &prefs)
                     prefs.square_covers ? 1 : 0)
         .description = tr("Square suits tabs with square icons. Find other art… on a title "
                           "replaces a cover it already has");
-    form_.add_value(kStateInfo, tr("Box art folder"), art_folder(prefs, state_dir_)).description =
-        tr("Chosen under Storage");
+    form_
+        .add_value(kStateInfo, tr("Box art folder"),
+                   chosen_art_folder(prefs, state_dir_, drives_root_))
+        .description = tr("Chosen under Storage");
 }
 
 void SettingsPanel::build_emulator_page(const library::EmulatorApp &app, const LibraryPrefs &prefs)
@@ -1313,10 +1400,11 @@ void SettingsPanel::browse(std::string path, const Look &look, const LibraryPref
     {
         for (const save::DirectoryEntry &entry : save::list_directory(browse_path_))
         {
-            if (entry.directory && entry.name.front() != '.' && browse_folders_.size() < 300)
+            if (entry.directory && entry.name.front() != '.' &&
+                !save::is_computers_own(entry.name) && browse_folders_.size() < 300)
                 browse_folders_.push_back(entry.name);
         }
-        std::sort(browse_folders_.begin(), browse_folders_.end());
+        sort_names(&browse_folders_);
     }
     build(look, prefs);
     layout();
@@ -1450,19 +1538,15 @@ void SettingsPanel::build_storage(const LibraryPrefs &prefs)
     form_.add_header(tr("Folders"));
     form_
         .add_choice(kArtFolder, tr("Box art folder"), i18n::tr_range(kArtPlaces, kArtPlaces + 4),
-                    art_place(prefs.art_dir))
-        .description =
-        trf("Looked in first, and where downloads go: {0}. Moving it copies what is there",
-            {art_folder(prefs, state_dir_)});
+                    art_place(prefs.art_dir, drives_root_))
+        .description = art_folder_text(prefs);
     const std::string backdrops = state_dir_ + "/backdrops";
     form_
         .add_value(kBackdropsInfo, tr("Game background copies"),
                    i18n::plural(backdrops_, "{0} picture", "{0} pictures"))
-        .description = trf(
-        "{0}: the console's pictures for games that ship none, through the FTP server on port 2121",
-        {backdrops});
+        .description = trf("{0}: the console's pictures for games that ship none", {backdrops});
     form_.add_action(kBackdropsAgain, tr("Copy them again")).description =
-        tr("Asks the FTP server for every missing picture once more");
+        tr("Asks the console for every missing picture once more");
     form_.add_value(kThemesInfo, tr("Your themes"), state_dir_ + "/themes").description =
         tr("Theme files you save, and ones you add by hand");
     form_.add_value(kStateInfo + 100, tr("Settings and play records"), state_dir_).description =
@@ -1569,6 +1653,52 @@ void SettingsPanel::build_shared_themes(const Look &look)
     form_.add_value(kThemesShare, tr("Share yours"), tr("On GitHub")).description = kThemesPage;
 }
 
+void SettingsPanel::find_colours(const Look &look)
+{
+    const auto found = std::find_if(found_looks_.begin(), found_looks_.end(),
+                                    [&look](const Look &one) { return one.base == look.base; });
+    if (found == found_looks_.end())
+    {
+        found_looks_.push_back(look);
+        return;
+    }
+    for (const ColourRow &row : kColourRows)
+    {
+        if (swatch_index(row, look) < 0)
+            wear(&*found, row, look);
+    }
+}
+
+std::optional<Look> SettingsPanel::own_colours(int id, const std::string &base) const
+{
+    const ColourRow &row = *colour_row(id);
+    for (const Look &found : found_looks_)
+    {
+        if (found.base == base && swatch_index(row, found) < 0)
+            return found;
+    }
+    if (const ThemeFile *theme = themes_ != nullptr ? themes_->find(base) : nullptr)
+    {
+        if (const Look own = look_of(*theme); swatch_index(row, own) < 0)
+            return own;
+    }
+    return std::nullopt;
+}
+
+void SettingsPanel::add_colours(int id, const Look &look)
+{
+    const ColourRow &row = *colour_row(id);
+    std::vector<std::string> names;
+    for (const Swatch &swatch : row.swatches())
+        names.push_back(tr(swatch.name));
+    const int custom = static_cast<int>(names.size());
+    const int worn = swatch_index(row, look);
+    if (worn < 0 || own_colours(id, look.base))
+        names.push_back(tr("Custom"));
+    form_.add_choice(id, tr(row.label), std::move(names), worn < 0 ? custom : worn).description =
+        tr(row.description);
+}
+
 void SettingsPanel::build_appearance(const Look &look, const LibraryPrefs &prefs)
 {
     if (themes_page_)
@@ -1576,6 +1706,7 @@ void SettingsPanel::build_appearance(const Look &look, const LibraryPrefs &prefs
         build_shared_themes(look);
         return;
     }
+    find_colours(look);
     form_.add_header(tr("Appearance"));
     std::vector<std::string> style_names = theme_names();
     int base = 0;
@@ -1619,23 +1750,18 @@ void SettingsPanel::build_appearance(const Look &look, const LibraryPrefs &prefs
     }
     form_.add_choice(kBackground, tr("Background"), std::move(background_names), background)
         .description = tr("What moves behind the glass");
-    add_swatches(form_, kSky, i18n::marked("Sky"), skies(), look.sky_top, look.sky_bottom, true,
-                 i18n::marked("The colour of empty space"));
-    add_swatches(form_, kNebula, i18n::marked("Nebula"), nebulas(), look.nebula, look.nebula_far,
-                 true, i18n::marked("The glow in the sky, and the clouds that drift through it"));
+    add_colours(kSky, look);
+    add_colours(kNebula, look);
     form_.add_slider(kClouds, tr("Clouds"), look.clouds * 100.0f, 0.0f, 200.0f, 10.0f).unit = " %";
     form_.add_toggle(kMotion, tr("Motion"), look.motion).description =
         tr("The sky drifts slowly; off holds it still");
     form_.add_toggle(kChristmas, tr("Christmas look"), prefs.christmas).description =
         tr("From December 1 to January 6: snow over the sky and a wreath on the start screen");
-    add_swatches(form_, kGlass, i18n::marked("Glass tint"), glasses(), look.glass, look.glass,
-                 false, i18n::marked("The colour frosted panels are tinted with"));
+    add_colours(kGlass, look);
     form_.add_slider(kOpacity, tr("Glass opacity"), look.glass.a * 100.0f, 0.0f, 100.0f, 5.0f)
         .unit = " %";
-    add_swatches(form_, kHighlight, i18n::marked("Highlight"), highlights(), look.highlight,
-                 look.highlight, false, i18n::marked("The selected tab and the focused key"));
-    add_swatches(form_, kAccent, i18n::marked("Accent"), accents(), look.accent, look.accent, false,
-                 i18n::marked("Labels, counts and the text cursor"));
+    add_colours(kHighlight, look);
+    add_colours(kAccent, look);
     form_.add_slider(kCorners, tr("Cover corners"), look.corners, 0.0f, 40.0f, 2.0f).unit = " px";
     form_
         .add_choice(kTabBar, tr("Tab bar"), {tr("Plain"), tr("Pills")},
@@ -1695,8 +1821,33 @@ void SettingsPanel::set_art_status(std::string status)
     if (section_ == Section::art)
     {
         if (ui::FormRow *row = form_.row(kArtNow))
-            row->description = art_status_;
+            row->description = art_text();
     }
+}
+
+void SettingsPanel::set_art_move(std::string status)
+{
+    if (status == art_move_)
+        return;
+    art_move_ = std::move(status);
+    if (section_ == Section::storage && !art_move_.empty())
+    {
+        if (ui::FormRow *row = form_.row(kArtFolder))
+            row->description = art_move_;
+    }
+}
+
+std::string SettingsPanel::art_folder_text(const LibraryPrefs &prefs) const
+{
+    if (!art_move_.empty())
+        return art_move_;
+    return trf("Looked in first, and where downloads go: {0}. Moving it copies what is there",
+               {chosen_art_folder(prefs, state_dir_, drives_root_)});
+}
+
+std::string SettingsPanel::art_text() const
+{
+    return art_status_.empty() ? tr("Covers from the internet for games without one") : art_status_;
 }
 
 const TabEntry *SettingsPanel::tab_entry(const std::string &key) const
@@ -1772,8 +1923,10 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
         return Change::none;
     }
 
-    // In the rows: back (or left where it means nothing) goes out a level.
-    const bool left_out = input.nav == Direction::left && !form_.uses_horizontal();
+    // In the rows: back (or left where it means nothing) goes out a level,
+    // one for each press, however long it is held.
+    const bool left_out =
+        input.nav == Direction::left && !input.nav_repeat && !form_.uses_horizontal();
     if (input.is_pressed(Action::back) || left_out)
     {
         feedback.play(audio::Cue::back);
@@ -1857,184 +2010,7 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
     const ui::Event event = form_.handle(input, feedback);
     const int id = form_.changed_id();
     if (event == ui::Event::activated)
-    {
-        if (id == kSaveTheme)
-            return Change::save_theme;
-        if (id == kBrowseThemes)
-        {
-            themes_page_ = true;
-            build(*look, *prefs);
-            layout();
-            form_.set_focus(0);
-            form_.enter();
-            return Change::browse_themes;
-        }
-        if (id == kThemesAgain)
-            return Change::browse_themes;
-        if (themes_page_ && id >= kSharedRow && id - kSharedRow < static_cast<int>(shared_.size()))
-        {
-            shared_file_ = shared_[static_cast<std::size_t>(id - kSharedRow)].file;
-            return Change::get_theme;
-        }
-        if (id == kOwnBackground)
-            return Change::choose_background;
-        if (id == kClearBackground)
-            return Change::clear_background;
-        if (id == kRestore && themes_ != nullptr)
-        {
-            *look = default_look(*themes_);
-            prefs->picture_effect = kPictureEffects[0];
-            refresh(*look, *prefs);
-            return Change::restore_look;
-        }
-        if (id == kNewTab)
-            return Change::new_tab;
-        if (id == kNewLabel)
-            return Change::new_label;
-        if (section_ == Section::labels && label_page_.empty() && id >= kLabelRow &&
-            id - kLabelRow < static_cast<int>(label_rows_.size()))
-        {
-            label_page_ = label_rows_[static_cast<std::size_t>(id - kLabelRow)];
-            build(*look, *prefs);
-            layout();
-            form_.set_focus(0);
-            form_.enter();
-            return Change::none;
-        }
-        if (section_ == Section::labels && !label_page_.empty())
-        {
-            const Change change = edit_label_page(id, prefs);
-            if (change == Change::prefs && label_page_.empty())
-            {
-                build(*look, *prefs); // deleted: back to the list
-                layout();
-            }
-            return change;
-        }
-        if (id == kArtNow)
-            return Change::fetch_art;
-        if (id == kCaseBacksAgain)
-            return Change::fetch_backs;
-        if (id == kGridKey)
-            return Change::type_grid_key;
-        if (id == kAddRomFolder)
-        {
-            browse("", *look, *prefs);
-            return Change::none;
-        }
-        if (browsing_)
-        {
-            if (id == kBrowseUse)
-            {
-                browsing_ = false;
-                build(*look, *prefs);
-                layout();
-                form_.focus_row(kAddRomFolder);
-                return Change::add_folder;
-            }
-            if (id == kBrowseUp)
-            {
-                browse_up(*look, *prefs);
-                return Change::none;
-            }
-            if (id == kBrowseType)
-            {
-                browsing_ = false;
-                build(*look, *prefs);
-                layout();
-                form_.focus_row(kAddRomFolder);
-                return Change::add_rom_folder;
-            }
-            const int index = id - kBrowseRow;
-            if (browse_path_.empty() && index >= 0 && index < static_cast<int>(places_.size()))
-                browse(places_[static_cast<std::size_t>(index)].second, *look, *prefs);
-            else if (index >= 0 && index < static_cast<int>(browse_folders_.size()))
-                browse(browse_path_ + "/" + browse_folders_[static_cast<std::size_t>(index)], *look,
-                       *prefs);
-            return Change::none;
-        }
-        if (id == kBackdropsAgain)
-            return Change::copy_backdrops;
-        if (id == kNextSong)
-            return Change::skip_song;
-        if (id == kRunSetup)
-            return Change::run_setup;
-        if (id == kUpdateNow)
-            return Change::check_updates;
-        if (id == kWhatsNew)
-            return Change::whats_new;
-        if (id == kInstallUpdate)
-            return Change::install_update;
-        if (id == kScanEmulators)
-            return Change::scan_emulators;
-        if (id == kRommServer)
-            return Change::type_romm_url;
-        if (id == kRommPair)
-            return Change::type_romm_code;
-        if (id == kRommSync)
-            return Change::romm_sync;
-        if (id == kRommBrowse)
-            return Change::romm_browse;
-        if (id == kAddShare)
-            return Change::add_share;
-        if (id == kScanShares)
-            return Change::scan_shares;
-        if (id == kShareRemove && !share_page_.empty())
-            return Change::remove_share;
-        if (id == kFindShares)
-            return Change::find_shares;
-        if (id == kShareInstall && !share_page_.empty())
-            return Change::install_game;
-        if (id == kStopInstall)
-            return Change::stop_install;
-        if (id == kConsoleShareUser)
-            return Change::type_console_user;
-        if (id == kConsoleSharePassword)
-            return Change::type_console_password;
-        if (section_ == Section::network && id >= kShareRow &&
-            id - kShareRow < static_cast<int>(shares_.size()))
-        {
-            share_page_ = shares_[static_cast<std::size_t>(id - kShareRow)].id;
-            build(*look, *prefs);
-            layout();
-            form_.set_focus(0);
-            form_.enter();
-            return Change::none;
-        }
-        if (emulator_ != nullptr && id >= kEmulatorRow &&
-            id - kEmulatorRow < static_cast<int>(emulator_->apps.size()))
-        {
-            emulator_page_ = emulator_->apps[static_cast<std::size_t>(id - kEmulatorRow)].key;
-            build(*look, *prefs);
-            layout();
-            form_.set_focus(0);
-            form_.enter();
-            return Change::none;
-        }
-        if (id >= kRomFolderRow && id - kRomFolderRow < static_cast<int>(prefs->rom_folders.size()))
-        {
-            folder_page_ = id - kRomFolderRow;
-            build(*look, *prefs);
-            layout();
-            form_.set_focus(0);
-            form_.enter();
-            return Change::none;
-        }
-        if (folder_page_ >= 0)
-            return edit_folder_page(id, prefs);
-        if (id >= kTabRow && id - kTabRow < static_cast<int>(tabs_.size()))
-        {
-            page_ = tabs_[static_cast<std::size_t>(id - kTabRow)].key;
-            build(*look, *prefs);
-            layout();
-            form_.set_focus(0);
-            form_.enter();
-            return Change::none;
-        }
-        if (!page_.empty())
-            return edit_tab_page(id, prefs);
-        return Change::none;
-    }
+        return asks_first(id, *look, *prefs) ? Change::ask : activate(id, look, prefs);
     if (event != ui::Event::changed)
         return Change::none;
 
@@ -2099,8 +2075,7 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
         return Change::prefs;
     case kCaseBacks:
         prefs->case_backs = form_.toggle_value(kCaseBacks);
-        build(*look, *prefs); // the action under it comes and goes
-        layout();
+        refresh(*look, *prefs); // the action under it comes and goes
         return Change::prefs;
     case kGridShape:
         prefs->square_covers = form_.choice_index(kGridShape) == 1;
@@ -2148,6 +2123,13 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
     case kGroupSystems:
         prefs->group_systems = form_.toggle_value(kGroupSystems);
         return Change::prefs;
+    case kFullScreen:
+        prefs->full_screen = form_.toggle_value(kFullScreen);
+        return Change::prefs;
+    case kFullLayout:
+        prefs->full_screen_layout =
+            kFullLayoutKeys[std::clamp(form_.choice_index(kFullLayout), 0, kFullLayoutCount - 1)];
+        return Change::prefs;
     case kContinueRow:
         prefs->continue_row = form_.toggle_value(kContinueRow);
         return Change::prefs;
@@ -2182,14 +2164,12 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
     case kArtFolder:
     {
         const int place = form_.choice_index(kArtFolder);
-        if (place >= 3)
+        if (place >= kArtPlaceCount)
             return Change::type_art_folder;
-        prefs->art_dir = kArtPaths[std::max(place, 0)];
-        if (ui::FormRow *row = form_.row(kArtFolder))
-            row->description =
-                trf("Looked in first, and where downloads go: {0}. Moving it copies what is there",
-                    {art_folder(*prefs, state_dir_)});
-        return Change::art_folder;
+        if (art_place(prefs->art_dir, drives_root_) == kArtPlaceCount)
+            own_art_dir_ = prefs->art_dir;
+        prefs->art_dir = art_place_dir(place, drives_root_);
+        return Change::art_folder; // the row says where when the page is made anew
     }
     default:
     {
@@ -2207,6 +2187,310 @@ SettingsPanel::Change SettingsPanel::handle(const InputFrame &input, ui::Feedbac
         return edit_appearance(id, look, *prefs);
     }
     }
+}
+
+// A tab the player has filled, the look they made, a copy that has run for an
+// hour: no other press brings those back, so the first one only asks.
+bool SettingsPanel::asks_first(int id, const Look &look, const LibraryPrefs &prefs)
+{
+    const ui::FormRow *row = form_.row(id);
+    if (row == nullptr)
+        return false;
+    std::string name; // of what goes
+    std::string title;
+    std::string body = row->description + ".";
+    std::string no = tr("Cancel");
+    std::string yes = row->label;
+    switch (id)
+    {
+    case kPageDelete:
+        if (const TabEntry *tab = tab_entry(page_))
+            name = tab->name;
+        title = trf("Delete {0}?", {name});
+        break;
+    case kLabelDelete:
+        name = label_look(label_page_, prefs).text;
+        title = trf("Delete {0}?", {name});
+        break;
+    case kFolderRemove:
+        if (folder_page_ >= 0 && folder_page_ < static_cast<int>(prefs.rom_folders.size()))
+            name = prefs.rom_folders[static_cast<std::size_t>(folder_page_)].path;
+        title = trf("Remove {0}?", {name});
+        break;
+    case kShareRemove:
+        for (const Share &share : shares_)
+        {
+            if (share.id == share_page_)
+                name = share_address(share);
+        }
+        title = trf("Remove {0}?", {name});
+        break;
+    case kStopInstall:
+        name = installing_;
+        title = trf("Stop installing {0}?", {name});
+        no = tr("Keep installing");
+        yes = tr("Stop installing");
+        break;
+    case kRestore:
+    {
+        const bool changed = themes_ != nullptr && !same_look(look, default_look(*themes_));
+        if (!changed && !own_background_)
+            return false; // it is ORION's look already
+        const std::string keep = tr("Save as new theme");
+        title = tr("Restore the ORION look?");
+        body = !changed ? tr("Your background picture goes.")
+               : own_background_
+                   ? trf("The look you have now goes, and your background picture. “{0}” keeps "
+                         "the look for later.",
+                         {keep})
+                   : trf("The look you have now goes. “{0}” keeps it for later.", {keep});
+        break;
+    }
+    default:
+        return false;
+    }
+    question_ = ui::DialogContent();
+    question_.icon = ui::StatusKind::warning;
+    question_.title = std::move(title);
+    question_.title_name = std::move(name);
+    question_.body = std::move(body);
+    question_.buttons = {{std::move(no)}, {std::move(yes), ui::ButtonKind::primary, true}};
+    asked_row_ = id;
+    return true;
+}
+
+SettingsPanel::Change SettingsPanel::agree(Look *look, LibraryPrefs *prefs)
+{
+    // What was asked about may have gone by itself while the question was
+    // open (an install that came to its end, and the next one began).
+    const int id = std::exchange(asked_row_, 0);
+    const std::string asked = question_.title;
+    if (id == 0 || !asks_first(id, *look, *prefs) || question_.title != asked)
+        return Change::none;
+    asked_row_ = 0;
+    return activate(id, look, prefs);
+}
+
+// What a press of a row does.
+SettingsPanel::Change SettingsPanel::activate(int id, Look *look, LibraryPrefs *prefs)
+{
+    if (id == kSaveTheme)
+        return Change::save_theme;
+    if (id == kBrowseThemes)
+    {
+        themes_page_ = true;
+        build(*look, *prefs);
+        layout();
+        form_.set_focus(0);
+        form_.enter();
+        return Change::browse_themes;
+    }
+    if (id == kThemesAgain)
+        return Change::browse_themes;
+    if (themes_page_ && id >= kSharedRow && id - kSharedRow < static_cast<int>(shared_.size()))
+    {
+        shared_file_ = shared_[static_cast<std::size_t>(id - kSharedRow)].file;
+        return Change::get_theme;
+    }
+    if (id == kOwnBackground)
+        return Change::choose_background;
+    if (id == kClearBackground)
+    {
+        // This row goes with the picture. Left where it was, the cursor
+        // would stand on Save as new theme, or on Restore.
+        form_.focus_row(kOwnBackground);
+        return Change::clear_background;
+    }
+    if (id == kRestore && themes_ != nullptr)
+    {
+        *look = default_look(*themes_);
+        prefs->picture_effect = kPictureEffects[0];
+        refresh(*look, *prefs);
+        return Change::restore_look;
+    }
+    if (id == kNewTab)
+        return Change::new_tab;
+    if (id == kNewLabel)
+        return Change::new_label;
+    if (section_ == Section::labels && label_page_.empty() && id >= kLabelRow &&
+        id - kLabelRow < static_cast<int>(label_rows_.size()))
+    {
+        label_page_ = label_rows_[static_cast<std::size_t>(id - kLabelRow)];
+        const Label *own = prefs->label(label_page_);
+        found_label_ = own != nullptr ? *own : Label();
+        build(*look, *prefs);
+        layout();
+        form_.set_focus(0);
+        form_.enter();
+        return Change::none;
+    }
+    if (section_ == Section::labels && !label_page_.empty())
+    {
+        const auto was = std::find(label_rows_.begin(), label_rows_.end(), label_page_);
+        const int at = static_cast<int>(was - label_rows_.begin());
+        const Change change = edit_label_page(id, prefs);
+        if (change == Change::prefs && label_page_.empty())
+        {
+            build(*look, *prefs); // deleted: the list again, where it was
+            layout();
+            form_.focus_row(kLabelRow + std::min(at, static_cast<int>(label_rows_.size()) - 1));
+        }
+        return change;
+    }
+    if (id == kArtNow)
+        return Change::fetch_art;
+    if (id == kCaseBacksAgain)
+        return Change::fetch_backs;
+    if (id == kGridKey)
+        return Change::type_grid_key;
+    if (id == kAddRomFolder)
+    {
+        browse("", *look, *prefs);
+        return Change::none;
+    }
+    if (browsing_)
+    {
+        if (id == kBrowseUse)
+        {
+            browsing_ = false;
+            build(*look, *prefs);
+            layout();
+            form_.focus_row(kAddRomFolder);
+            return Change::add_folder;
+        }
+        if (id == kBrowseUp)
+        {
+            browse_up(*look, *prefs);
+            return Change::none;
+        }
+        if (id == kBrowseType)
+        {
+            browsing_ = false;
+            build(*look, *prefs);
+            layout();
+            form_.focus_row(kAddRomFolder);
+            return Change::add_rom_folder;
+        }
+        const int index = id - kBrowseRow;
+        if (browse_path_.empty() && index >= 0 && index < static_cast<int>(places_.size()))
+            browse(places_[static_cast<std::size_t>(index)].second, *look, *prefs);
+        else if (index >= 0 && index < static_cast<int>(browse_folders_.size()))
+            browse(browse_path_ + "/" + browse_folders_[static_cast<std::size_t>(index)], *look,
+                   *prefs);
+        return Change::none;
+    }
+    if (id == kBackdropsAgain)
+        return Change::copy_backdrops;
+    if (id == kNextSong)
+        return Change::skip_song;
+    if (id == kRunSetup)
+        return Change::run_setup;
+    if (id == kUpdateNow)
+        return Change::check_updates;
+    if (id == kWhatsNew)
+        return Change::whats_new;
+    if (id == kInstallUpdate)
+        return Change::install_update;
+    if (id == kScanEmulators)
+        return Change::scan_emulators;
+    if (id == kRommServer)
+        return Change::type_romm_url;
+    if (id == kRommPair)
+        return Change::type_romm_code;
+    if (id == kRommSync)
+        return Change::romm_sync;
+    if (id == kRommBrowse)
+        return Change::romm_browse;
+    if (id == kAddShare)
+        return Change::add_share;
+    if (id == kScanShares)
+        return Change::scan_shares;
+    if (id == kShareRemove && !share_page_.empty())
+        return Change::remove_share;
+    if (id == kFindShares)
+        return Change::find_shares;
+    if (id == kShareInstall && !share_page_.empty())
+        return Change::install_game;
+    if (id == kStopInstall)
+        return Change::stop_install;
+    if (id == kConsoleShareUser)
+        return Change::type_console_user;
+    if (id == kConsoleSharePassword)
+        return Change::type_console_password;
+    if (section_ == Section::network && id >= kShareRow &&
+        id - kShareRow < static_cast<int>(shares_.size()))
+    {
+        share_page_ = shares_[static_cast<std::size_t>(id - kShareRow)].id;
+        build(*look, *prefs);
+        layout();
+        form_.set_focus(0);
+        form_.enter();
+        return Change::none;
+    }
+    if (emulator_ != nullptr && id >= kEmulatorRow &&
+        id - kEmulatorRow < static_cast<int>(emulator_->apps.size()))
+    {
+        emulator_page_ = emulator_->apps[static_cast<std::size_t>(id - kEmulatorRow)].key;
+        build(*look, *prefs);
+        layout();
+        form_.set_focus(0);
+        form_.enter();
+        return Change::none;
+    }
+    if (id >= kRomFolderRow && id - kRomFolderRow < static_cast<int>(prefs->rom_folders.size()))
+    {
+        folder_page_ = id - kRomFolderRow;
+        build(*look, *prefs);
+        layout();
+        form_.set_focus(0);
+        form_.enter();
+        return Change::none;
+    }
+    if (folder_page_ >= 0)
+    {
+        const int was = folder_page_;
+        const Change change = edit_folder_page(id, prefs);
+        if (folder_page_ < 0)
+        {
+            // Removed: the emulator's page, at the folder that took its place,
+            // or the one before. The other emulators' are not on it.
+            build(*look, *prefs);
+            layout();
+            form_.focus_row(kAddRomFolder);
+            int at = -1;
+            for (int i = 0; i < static_cast<int>(prefs->rom_folders.size()) && at < was; ++i)
+            {
+                if (form_.row(kRomFolderRow + i) != nullptr)
+                    at = i;
+            }
+            form_.focus_row(kRomFolderRow + at);
+        }
+        return change;
+    }
+    if (id >= kTabRow && id - kTabRow < static_cast<int>(tabs_.size()))
+    {
+        page_ = tabs_[static_cast<std::size_t>(id - kTabRow)].key;
+        build(*look, *prefs);
+        layout();
+        form_.set_focus(0);
+        form_.enter();
+        return Change::none;
+    }
+    if (!page_.empty())
+    {
+        const auto was = std::find_if(tabs_.begin(), tabs_.end(),
+                                      [&](const TabEntry &tab) { return tab.key == page_; });
+        const int at = static_cast<int>(was - tabs_.begin());
+        const Change change = edit_tab_page(id, prefs);
+        if (page_.empty())
+        {
+            build(*look, *prefs); // deleted: the list again, where it was
+            layout();
+            form_.focus_row(kTabRow + at);
+        }
+        return change;
+    }
+    return Change::none;
 }
 
 SettingsPanel::Change SettingsPanel::edit_tab_page(int id, LibraryPrefs *prefs)
@@ -2311,8 +2595,8 @@ SettingsPanel::Change SettingsPanel::edit_appearance(int id, Look *look, const L
             return Change::none;
         const int index =
             std::clamp(form_.choice_index(kBase), 0, static_cast<int>(themes_->size()) - 1);
-        *look = look_of(themes_->at(static_cast<std::size_t>(index)));
-        refresh(*look, prefs); // every appearance row starts over
+        *look = left_looks_.turn_to(*look, themes_->at(static_cast<std::size_t>(index)));
+        refresh(*look, prefs); // every appearance row starts over, or is as it was left
         return Change::look;
     }
     case kBackground:
@@ -2322,39 +2606,28 @@ SettingsPanel::Change SettingsPanel::edit_appearance(int id, Look *look, const L
                                .mode;
         return Change::look;
     case kSky:
-        if (const Swatch *swatch = picked(form_, kSky, skies()))
-        {
-            look->sky_top = Color::rgb(swatch->first);
-            look->sky_bottom = Color::rgb(swatch->second);
-        }
-        return Change::look;
     case kNebula:
-        if (const Swatch *swatch = picked(form_, kNebula, nebulas()))
-        {
-            look->nebula = Color::rgb(swatch->first);
-            look->nebula_far = Color::rgb(swatch->second);
-        }
+    case kGlass:
+    case kHighlight:
+    case kAccent:
+    {
+        const ColourRow &row = *colour_row(id);
+        const std::span<const Swatch> swatches = row.swatches();
+        const auto index = static_cast<std::size_t>(std::max(0, form_.choice_index(id)));
+        if (index < swatches.size())
+            wear(look, row, Color::rgb(swatches[index].first), Color::rgb(swatches[index].second));
+        else if (const std::optional<Look> own = own_colours(id, look->base))
+            wear(look, row, *own);
         return Change::look;
+    }
     case kClouds:
         look->clouds = form_.slider_value(kClouds) / 100.0f;
         return Change::look;
     case kMotion:
         look->motion = form_.toggle_value(kMotion);
         return Change::look;
-    case kGlass:
-        if (const Swatch *swatch = picked(form_, kGlass, glasses()))
-            look->glass = Color::rgb(swatch->first, look->glass.a);
-        return Change::look;
     case kOpacity:
         look->glass.a = form_.slider_value(kOpacity) / 100.0f;
-        return Change::look;
-    case kHighlight:
-        if (const Swatch *swatch = picked(form_, kHighlight, highlights()))
-            look->highlight = Color::rgb(swatch->first);
-        return Change::look;
-    case kAccent:
-        if (const Swatch *swatch = picked(form_, kAccent, accents()))
-            look->accent = Color::rgb(swatch->first);
         return Change::look;
     case kCorners:
         look->corners = form_.slider_value(kCorners);
@@ -2420,10 +2693,7 @@ void SettingsPanel::draw_content(ui::Canvas &canvas, float opacity) const
     draw_key_code(canvas);
     // What the buttons do here, under the rows.
     const ui::Theme &theme = form_.style.theme;
-    ui::GlyphStyle glyphs = ui::GlyphStyle::dark();
-    glyphs.body = theme.text.with_alpha(0.14f);
-    glyphs.edge = theme.text.with_alpha(0.0f);
-    glyphs.ink = theme.text;
+    ui::GlyphStyle glyphs = ui::GlyphStyle::frosted(theme.text, ui::solid_surface(theme));
     glyphs.label = theme.text_muted;
     // Hints hold pointers: their words live until the hints are drawn.
     const std::string sections = tr("Sections");
@@ -2495,7 +2765,9 @@ void SettingsPanel::draw_key_code(ui::Canvas &canvas) const
         : network ? tr("Its address (\\\\nas\\games), user name and password")
                   : tr("RomM shows a pairing code under your profile, Client tokens");
     paint.label(heading, left, card.y + 52.0f, 28.0f, theme.text);
-    paint.label(logs ? key_page_ + "/logs" : key_page_, left, card.y + 100.0f, 25.0f, theme.accent);
+    // Read off the screen and typed elsewhere: as clear as small text has to be.
+    paint.label(logs ? key_page_ + "/logs" : key_page_, left, card.y + 100.0f, 25.0f,
+                ui::readable(theme.accent, ui::solid_surface(theme), 4.5f));
     paint.label(note, left, card.y + 150.0f, 21.0f, theme.text_muted);
     paint.label(tr("The phone or PC must be on the same network as the console"), left,
                 card.y + 186.0f, 21.0f, theme.text_muted);
