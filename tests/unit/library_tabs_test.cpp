@@ -4,6 +4,7 @@
 
 #include "library_scenes.hpp"
 
+#include "core/i18n.hpp"
 #include "core/save_file.hpp"
 #include "library/favourites.hpp"
 #include "library/library.hpp"
@@ -48,6 +49,64 @@ class LibraryTabs : public hui::testing::LibraryScenes
         }
     }
 };
+
+// With tabs of the player's own, or in a language with longer words, the row is
+// soon a little too wide. It closes up then: by a few pixels it scrolled only to
+// cut its first tab.
+TEST_F(LibraryTabs, TheTabsCloseUpBeforeOneIsCut)
+{
+    int closer = 0;
+    // The first tab stands whole, moved in by no more than each tab gives, or
+    // the row is wider than all of them together could make up for.
+    const auto check = [&](hui::app::Concept &design, const std::string &first, float top, float x,
+                           float gives, int count)
+    {
+        said(design);
+        float at = -1000.0f; // gone
+        for (std::size_t i = 0; i < frame_.overlay.kept_text().size(); ++i)
+        {
+            const hui::gfx::Point &place = frame_.overlay.kept_text_at()[i];
+            if (frame_.overlay.kept_text()[i] == first && place.y > top && place.y < top + 50.0f)
+                at = place.x;
+        }
+        EXPECT_LE(at, x + 0.1f);
+        EXPECT_TRUE(at > x - gives - 0.1f || at < x - 2.0f * gives * static_cast<float>(count))
+            << at;
+        closer += at < x - 0.5f && at > x - gives - 0.1f ? 1 : 0;
+    };
+    for (const char *code : {"en", "de", "es", "hu", "pt-BR", "sv"})
+    {
+        LibraryPrefs prefs;
+        prefs.language = code;
+        for (int own = 1; own <= 4; ++own)
+        {
+            SCOPED_TRACE(std::string(code) + " " + std::to_string(own));
+            prefs.last_tab = "tab:" + prefs.add_tab("Couch " + std::to_string(own)).id;
+            auto design = show(prefs);
+            send(*design, idle(), 1.0f);
+            check(*design, hui::i18n::tr("All"), 215.0f, 192.0f, 9.0f, 6 + own);
+        }
+    }
+    EXPECT_GE(closer, 6) << "at least once in every language";
+    hui::i18n::use(nullptr);
+
+    // The systems under it, the last of them chosen.
+    closer = 0;
+    for (int systems = 6; systems <= 16; ++systems)
+    {
+        SCOPED_TRACE(systems);
+        const std::string number = std::to_string(systems);
+        another(("Game " + number).c_str(), ("System " + number).c_str(), ("SYS " + number).c_str(),
+                ("rom-0000000001" + std::string(number.size() < 2 ? "0" : "") + number).c_str());
+        auto design = show();
+        to_emulators(*design);
+        for (int i = 1; i < systems; ++i)
+            send(*design, press(Action::jump_next), 0.0f);
+        send(*design, idle(), 1.0f);
+        check(*design, "GBA", 265.0f, 188.0f, 7.0f, systems);
+    }
+    EXPECT_GE(closer, 1);
+}
 
 TEST_F(LibraryTabs, EachTabSaysHowManyTitlesItHolds)
 {
@@ -152,6 +211,50 @@ TEST_F(LibraryTabs, ATabCountsTheTabsInsideItAndEachTitleOnce)
     EXPECT_EQ(on_row(*design, "All"), 3);
     EXPECT_EQ(on_row(*design, "Inner"), 2);
     EXPECT_EQ(on_bar(*design, "Mine"), 3);
+}
+
+// A tab of the player's own says how titles come to it while it has none, and
+// by the button that does it: it said Cross, which starts the title.
+TEST_F(LibraryTabs, AnEmptyTabSaysHowTitlesComeToIt)
+{
+    hui::orion::LibraryPrefs prefs;
+    const std::string mine = "tab:" + prefs.add_tab("Couch").id;
+    prefs.last_tab = mine;
+    auto design = show(prefs);
+    EXPECT_TRUE(says(*design, "Press Options on any title and choose where to move it."))
+        << screen(*design);
+    // The buttons along the bottom are those that do something there.
+    const auto named = [&](const char *word)
+    {
+        for (std::size_t i = 0; i < frame_.overlay.kept_text().size(); ++i)
+        {
+            if (frame_.overlay.kept_text()[i] == word &&
+                frame_.overlay.kept_text_at()[i].y > 980.0f)
+                return true;
+        }
+        return false;
+    };
+    const auto bar = [&]()
+    {
+        said(*design);
+        std::string words;
+        for (const char *word :
+             {"System", "Shelf", "Launch", "Turn", "Favourite", "Search", "More", "Settings"})
+            words += named(word) ? std::string(words.empty() ? "" : " ") + word : "";
+        return words;
+    };
+    EXPECT_EQ(bar(), "Shelf Search Settings");
+    for (int i = 0; i < 6; ++i)
+        send(*design, press(Action::page_prev)); // to All
+    EXPECT_EQ(bar(), "Shelf Launch Favourite Search More Settings");
+    const std::string moved = in_focus(*design);
+    choose(*design, "Move to tab…");
+    pick(*design, "Couch");
+    EXPECT_NE(saved().placement(moved), nullptr);
+    to_emulators(*design);
+    EXPECT_EQ(bar(), "System Shelf Launch Favourite Search More Settings");
+    send(*design, press(Action::page_next));
+    EXPECT_EQ(bar(), "Shelf Launch Favourite Search More Settings") << "it has a title now";
 }
 
 TEST_F(LibraryTabs, SystemsOnTheBarCountTheirGames)

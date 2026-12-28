@@ -303,6 +303,150 @@ TEST_F(LibraryDesign, TheSetupMakesLabelsHidesTabsAndPlacesGames)
     EXPECT_TRUE(hui::orion::load_prefs(dir).setup_done);
 }
 
+// A label switched off in the setup goes as the step is left. Until then
+// another press brings it back as it was, colours, games and all, and its row
+// stays: the next press is not the next label's.
+TEST_F(LibraryDesign, ALabelSwitchedOffInTheSetupGoesWithItsStep)
+{
+    const std::string dir = ::testing::TempDir() + "orion-design-setup-labels";
+    ASSERT_TRUE(hui::save::ensure_directory(dir));
+    hui::orion::LibraryPrefs prefs;
+    for (const char *text : {"CO-OP", "RARE", "EPIC"})
+        prefs.add_label(text, 0x123456, 0xfedcba);
+    prefs.set_title_label("PPSA90103", prefs.labels[0].id);
+    prefs.set_title_label("PPSA90104", prefs.labels[1].id);
+    ASSERT_TRUE(hui::orion::save_prefs(dir, prefs));
+    library_.state_dir = dir;
+    library_.offer_setup = true;
+    auto design = with_fixture();
+    send(*design, hui::InputFrame());
+    for (int i = 0; i < 3; ++i)
+        send(*design, press(hui::Action::page_next)); // Look, Emulators, Labels
+    const auto now = [&] { return hui::orion::load_prefs(dir); };
+    const auto names = [&]
+    {
+        std::string all;
+        for (const hui::orion::Label &label : now().labels)
+            all += label.text + " ";
+        return all;
+    };
+    // CO-OP, one of the ready-made: off and on again.
+    for (int i = 0; i < 2; ++i)
+    {
+        send(*design, press(hui::Action::confirm));
+        EXPECT_EQ(names(), "CO-OP RARE EPIC ");
+        EXPECT_EQ(now().title_labels.size(), 2u);
+    }
+    EXPECT_EQ(now().labels[0].fill, 0x123456u);
+    // RARE, one of the player's own, under the ready-made: off, on, off.
+    for (int i = 0; i < 30 && !says(*design, "Yours; off takes it off every game"); ++i)
+    {
+        send(*design, nav(Direction::down), 0.0f);
+        send(*design, hui::InputFrame(), 1.0f);
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        send(*design, press(hui::Action::confirm));
+        EXPECT_EQ(names(), "CO-OP RARE EPIC ");
+    }
+    // Back a step: it goes, and the games that wore it wear ORION's again.
+    send(*design, press(hui::Action::page_prev));
+    EXPECT_EQ(names(), "CO-OP EPIC ");
+    EXPECT_EQ(now().title_labels.size(), 1u);
+    // On a step, with the ready-made one off.
+    send(*design, press(hui::Action::page_next));
+    send(*design, press(hui::Action::confirm));
+    EXPECT_EQ(names(), "CO-OP EPIC ");
+    send(*design, press(hui::Action::page_next));
+    EXPECT_EQ(names(), "EPIC ");
+    EXPECT_TRUE(now().title_labels.empty());
+    // And there again it can be had anew.
+    send(*design, press(hui::Action::page_prev));
+    send(*design, press(hui::Action::confirm));
+    EXPECT_EQ(names(), "EPIC CO-OP ");
+    std::filesystem::remove_all(dir);
+}
+
+// The setup's Look step: a step through the themes costs no look, and one
+// press more after Use the sky offers another picture.
+TEST_F(LibraryDesign, TheSetupKeepsTheLookThePlayerMade)
+{
+    const std::string dir = ::testing::TempDir() + "orion-design-setup-look";
+    std::filesystem::remove_all(dir);
+    ASSERT_TRUE(hui::save::ensure_directory(dir));
+    library_.themes_dir = std::string(HUI_SOURCE_DIR) + "/assets/themes";
+    library_.state_dir = dir;
+    library_.offer_setup = true;
+    const std::string theme = dir + "/theme.json";
+    ASSERT_TRUE(hui::save::write_atomic(theme, "{\"base\": \"orion\", \"clouds\": 30}\n").empty());
+    std::filesystem::copy_file(std::string(HUI_SOURCE_DIR) +
+                                   "/tests/fixtures/library/homebrew/PPSA90108/sce_sys/icon0.png",
+                               dir + "/background.png");
+    auto design = with_fixture();
+    send(*design, hui::InputFrame());
+    send(*design, press(hui::Action::page_next)); // Look: its first row is the theme
+    const auto clouds = [&]
+    {
+        std::string text;
+        hui::save::read_file(theme, &text, 1u << 16);
+        return text.find("\"clouds\": 30") != std::string::npos;
+    };
+    send(*design, nav(Direction::right));
+    EXPECT_FALSE(clouds());
+    send(*design, nav(Direction::left));
+    EXPECT_TRUE(clouds());
+    for (int i = 0; i < 30 && !says(*design, "The galaxy behind the library again"); ++i)
+    {
+        send(*design, nav(Direction::down), 0.0f);
+        send(*design, hui::InputFrame(), 1.0f);
+    }
+    send(*design, press(hui::Action::confirm));
+    EXPECT_FALSE(std::filesystem::exists(dir + "/background.png"));
+    EXPECT_TRUE(says(*design, "The sky is back"));
+    send(*design, press(hui::Action::confirm));
+    EXPECT_TRUE(played(Cue::modal_open));
+    EXPECT_TRUE(clouds());
+    std::filesystem::remove_all(dir);
+}
+
+// Left on a row that has no use for it goes back a step. It is one step
+// however long it is held, and the step it comes to is left as it was.
+TEST_F(LibraryDesign, LeftHeldInTheSetupGoesBackOneStep)
+{
+    const std::string dir = ::testing::TempDir() + "orion-design-setup-held";
+    ASSERT_TRUE(hui::save::ensure_directory(dir));
+    std::remove((dir + "/library.json").c_str());
+    library_.state_dir = dir;
+    library_.offer_setup = true;
+    auto design = with_fixture();
+    send(*design, hui::InputFrame());
+    hui::InputFrame held = nav(Direction::left);
+    held.nav_repeat = true;
+    const auto back_from = [&](int step)
+    {
+        for (int i = 0; i < step; ++i)
+            send(*design, press(hui::Action::page_next));
+        for (int i = 0; i < 20; ++i)
+            send(*design, nav(Direction::down)); // Continue
+        send(*design, nav(Direction::left));
+        EXPECT_TRUE(played(Cue::back)) << step;
+        for (int i = 0; i < 4; ++i)
+        {
+            send(*design, held);
+            EXPECT_TRUE(feedback_.cues.empty()) << step;
+        }
+    };
+    // From Autoboot to Library, whose first row is a switch that is on.
+    back_from(7);
+    EXPECT_TRUE(hui::orion::load_prefs(dir).return_on_close);
+    EXPECT_TRUE(says(*design, "Return to ORION after a game"));
+    // From Labels to Emulators, where Left would go on to Look.
+    for (int i = 0; i < 6; ++i)
+        send(*design, press(hui::Action::page_prev));
+    back_from(3);
+    EXPECT_TRUE(says(*design, "Scan for emulators"));
+}
+
 // With something played, the All tab has a Continue playing row between the
 // covers and the sort picker: up from the first row reaches it, up again the
 // picker, and down comes back the same way.
@@ -476,6 +620,17 @@ TEST_F(LibraryDesign, TellsWhatAScanFoundOnceTheAppHasDoneIt)
     send(*design, press(hui::Action::back));
     EXPECT_TRUE(says(*design, looking));
     EXPECT_TRUE(says(*design, "Renamed"));
+    // The panel that counts down to closing ORION lies on that line, which
+    // goes for it and comes back.
+    hui::InputFrame held = press(hui::Action::back);
+    send(*design, held, 0.0f);
+    held.pressed = 0;
+    for (int frame = 0; frame < 30; ++frame)
+        send(*design, held, 0.0f);
+    EXPECT_TRUE(says(*design, "Keep holding to close ORION"));
+    EXPECT_FALSE(says(*design, looking));
+    send(*design, idle());
+    EXPECT_TRUE(says(*design, looking));
 
     // The games are in, and the app has no search left: now it is told.
     hui::library::EmulatorApp app;
@@ -911,7 +1066,7 @@ TEST_F(LibraryDesign, AHiddenTitleLeavesItsShelvesForTheHiddenTab)
     send(*design, press(hui::Action::confirm));
     const hui::orion::LibraryPrefs saved = hui::orion::load_prefs(dir);
     ASSERT_EQ(saved.hidden_titles.size(), 1u);
-    const std::string hidden = saved.hidden_titles.front();
+    const std::string hidden = saved.hidden_titles.ids().front();
     // All has six titles now: five steps right, then the edge.
     for (int i = 0; i < 5; ++i)
     {
@@ -996,7 +1151,7 @@ TEST_F(LibraryDesign, DeletingAGameFileWantsCrossHeld)
 
 // What the player reads before a disc goes: that its files are erased and
 // that it cannot be undone, then the sheet and its tracks. ORION's dialog has
-// nine lines for it; in the six a dialog comes with, the third track was the
+// the lines for it; in the six a dialog comes with, the third track was the
 // last thing shown, cut, and nothing said there were more.
 TEST_F(LibraryDesign, ADiscsDeleteQuestionShowsTheWarningThenItsTracks)
 {
@@ -1038,7 +1193,7 @@ TEST_F(LibraryDesign, ADiscsDeleteQuestionShowsTheWarningThenItsTracks)
         path += lines[at++];
     EXPECT_EQ(path, sheet_path);
     // Then its tracks, five and a line that says there are more; where the
-    // path left the nine lines no room for all that, the last one says so.
+    // path left the dialog no room for all that, its last line says so.
     std::vector<std::string> wanted(lines.begin(), lines.begin() + static_cast<long>(at));
     for (int track = 1; track <= 5; ++track)
         wanted.push_back("Doomed (Track " + std::to_string(track) + ").bin");
@@ -1221,7 +1376,7 @@ TEST_F(LibraryDesign, AHelperRemovalIsAppliedWhenOrionOpens)
     auto again = hui::concepts::make_library(context_);
     const hui::orion::LibraryPrefs prefs = hui::orion::load_prefs(dir);
     ASSERT_EQ(prefs.hidden_titles.size(), 1u);
-    EXPECT_EQ(prefs.hidden_titles.front(), "PPSA90103");
+    EXPECT_EQ(prefs.hidden_titles.ids().front(), "PPSA90103");
 
     // A failure changes nothing.
     ASSERT_TRUE(hui::save::write_atomic(dir + "/remove-result.txt",

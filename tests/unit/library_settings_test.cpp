@@ -12,6 +12,8 @@
 #include "orion/romm.hpp"
 #include "orion/shares.hpp"
 #include "orion/steamgriddb.hpp"
+#include "reading.hpp"
+#include "ui/components/component.hpp"
 
 #include <gtest/gtest.h>
 
@@ -68,8 +70,12 @@ class LibrarySettings : public hui::testing::LibraryScenes
 TEST_F(LibrarySettings, TheLibrarysSwitchesAreKeptAsTheyChange)
 {
     auto design = show();
-    press_setting(*design, "Cases view puts each cover");
+    press_setting(*design, "Only your tabs and your games");
     EXPECT_TRUE(played(Cue::toggle));
+    EXPECT_TRUE(saved().full_screen);
+    send(*design, press(Action::confirm));
+    EXPECT_FALSE(saved().full_screen);
+    press_setting(*design, "Cases view puts each cover");
     EXPECT_FALSE(saved().case_pictures);
     press_setting(*design, "Cases view shows each case with its depth");
     EXPECT_FALSE(saved().cases_3d);
@@ -95,6 +101,63 @@ TEST_F(LibrarySettings, TheLibrarysSwitchesAreKeptAsTheyChange)
 
 // Emulators, System and About: more switches of the same kind, and the
 // rows that open something else.
+// Some sections end in facts, a folder or a log, that the focus cannot be
+// on: down goes on to them, and up comes back.
+TEST_F(LibrarySettings, TheFactsASectionEndsWithAreSeen)
+{
+    ASSERT_TRUE(hui::orion::write_service_key(dir_, hui::orion::kRommUrl, "http://nas").empty());
+    ASSERT_TRUE(hui::orion::write_service_key(dir_, hui::orion::kRommToken, "tok").empty());
+    auto design = show({});
+    std::vector<std::string> ends = {"Downloaded games", "Your music", "Settings and play records",
+                                     "Update log"};
+    send(*design, press(Action::r3));
+    send(*design, nav(Direction::right), 0.0f);
+    for (int section = 0; section < 14; ++section)
+    {
+        for (int row = 0; row < 80; ++row)
+        {
+            send(*design, nav(Direction::down), 0.0f);
+            if (!played(Cue::focus))
+                break;
+        }
+        send(*design, idle(), 0.8f);
+        said(*design);
+        for (const hui::testing::Reading &one :
+             hui::testing::FrameReader(frame_, hui::gfx::Color::rgb(0x02040b)).read())
+        {
+            const bool whole = one.ink.a > 0.9f && one.box.y > one.clip.y &&
+                               one.box.y + one.box.h < one.clip.y + one.clip.h;
+            if (whole)
+                std::erase(ends, one.text);
+        }
+        send(*design, press(Action::page_next), 0.0f);
+        if (played(Cue::error))
+            break; // that was the last section
+    }
+    EXPECT_TRUE(ends.empty()) << ends.front();
+}
+
+// A game joins the library while its systems are listed in Settings: the row
+// in focus stays the one of its system, and Cross answers for that one. The
+// rows stood as they were, each by its place in a list that had changed.
+TEST_F(LibrarySettings, ASystemThatJoinsLeavesTheCursorOnItsRow)
+{
+    auto design = show({});
+    to_setting(*design, "Nintendo - Super Nintendo Entertainment System: on shows its tab");
+    hui::library::System joined;
+    joined.name = "Atari - 2600";
+    joined.short_name = "2600";
+    joined.games = 1;
+    library_.emulator.systems.insert(library_.emulator.systems.begin(), joined);
+    ++library_.generation;
+    send(*design, idle());
+    EXPECT_TRUE(says(*design, "2600  (1 game)")) << screen(*design);
+    send(*design, press(Action::confirm));
+    EXPECT_FALSE(saved().system_enabled("Nintendo - Super Nintendo Entertainment System"));
+    EXPECT_TRUE(saved().system_enabled("Nintendo - Game Boy Advance"));
+    EXPECT_TRUE(saved().system_enabled("Atari - 2600"));
+}
+
 TEST_F(LibrarySettings, TheOtherSwitchesAreKeptToo)
 {
     auto design = show();
@@ -218,6 +281,56 @@ TEST_F(LibrarySettings, TheSetupAndTheUpdateCheckStartFromSettings)
     expect_drawable(*design);
     hui::orion::LibraryPrefs prefs = saved();
     EXPECT_FALSE(prefs.setup_done);
+}
+
+// Right goes from the list of sections to the rows beside it. Held a little
+// longer than a tap, it went on in there and changed the first setting.
+TEST_F(LibrarySettings, RightHeldIntoTheRowsChangesNothing)
+{
+    auto design = show();
+    const std::string prefs = read("library.json");
+    send(*design, press(Action::r3));
+    hui::InputFrame held = nav(Direction::right);
+    held.nav_repeat = true;
+    int sections = 0;
+    for (; sections < 20; ++sections)
+    {
+        send(*design, nav(Direction::right), 1.0f); // the page has come to rest
+        const std::string was = screen(*design);
+        for (int i = 0; i < 4; ++i)
+            send(*design, held, 0.11f);
+        EXPECT_EQ(screen(*design), was);
+        send(*design, press(Action::back)); // to the list again
+        send(*design, nav(Direction::down));
+        if (!played(Cue::focus))
+            break; // the last section
+    }
+    EXPECT_GT(sections, 5);
+    send(*design, press(Action::back)); // which saves what was changed
+    EXPECT_FALSE(in_settings(*design));
+    EXPECT_EQ(read("library.json"), prefs);
+}
+
+// Left goes out a level where a row has no use for it. Held, it went on
+// through every level there was.
+TEST_F(LibrarySettings, LeftHeldGoesOutOneLevel)
+{
+    hui::orion::LibraryPrefs prefs;
+    prefs.add_label("mine", 0xffc94a, 0x08101c);
+    auto design = show(prefs);
+    press_setting(*design, "Your label: its text and colours");
+    EXPECT_TRUE(shows(*design, "What the label says")) << screen(*design);
+    send(*design, nav(Direction::left)); // to the labels
+    EXPECT_TRUE(played(Cue::back));
+    hui::InputFrame held = nav(Direction::left);
+    held.nav_repeat = true;
+    for (int i = 0; i < 4; ++i)
+    {
+        send(*design, held);
+        EXPECT_TRUE(feedback_.cues.empty());
+    }
+    send(*design, nav(Direction::left)); // to the sections
+    EXPECT_TRUE(played(Cue::back));
 }
 
 // The key SteamGridDB gives a player is typed here, kept in keys.txt and
@@ -408,6 +521,7 @@ TEST_F(LibrarySettings, AKeptNetworkDriveIsLookedOnAndRemoved)
     context_.rescan_requested = false;
     down_to_setting(*design, "Its games leave the library");
     send(*design, press(Action::confirm));
+    agree(*design);
     EXPECT_TRUE(played(Cue::saved));
     EXPECT_TRUE(says(*design, "Network drive removed")) << screen(*design);
     EXPECT_TRUE(context_.rescan_requested);
@@ -444,11 +558,15 @@ TEST_F(LibrarySettings, TheConsolesDrivesAreSharedOnceThereIsAPassword)
     type(*design, "kit");
     done(*design);
     EXPECT_EQ(hui::orion::read_console_share(dir_).user, "kit");
-    // Typed away, it is ORION's again.
-    send(*design, press(Action::confirm));
-    erase(*design, 3);
-    done(*design);
-    EXPECT_EQ(hui::orion::read_console_share(dir_).user, "ps5");
+    // Typed away, it is ORION's again; blanks are no name.
+    for (const char *typed : {"", "  "})
+    {
+        send(*design, press(Action::confirm));
+        erase(*design, 3);
+        type(*design, typed);
+        done(*design);
+        EXPECT_EQ(hui::orion::read_console_share(dir_).user, "ps5");
+    }
 
     // Off again: said, and kept.
     send(*design, nav(Direction::up));
@@ -465,7 +583,7 @@ TEST_F(LibrarySettings, TheConsolesDrivesAreSharedOnceThereIsAPassword)
 TEST_F(LibrarySettings, BoxArtIsAskedForAndTheRunIsReported)
 {
     auto design = show();
-    to_setting(*design, "Covers from thumbnails.libretro.com");
+    to_setting(*design, "Covers from the internet");
     send(*design, press(Action::confirm), 0.0f);
     EXPECT_TRUE(played(Cue::select));
     // The five games without a cover, and the console's titles for the
@@ -500,7 +618,7 @@ TEST_F(LibrarySettings, TheConsolesBackgroundsAreCopiedAgainOnRequest)
     put(folder + "/OLD.none", "none");
     {
         auto design = show();
-        press_setting(*design, "Asks the FTP server for every missing picture once more");
+        press_setting(*design, "Asks the console for every missing picture once more");
         EXPECT_TRUE(played(Cue::select));
         EXPECT_TRUE(says(*design, "Copying the game backgrounds again (2 cleared)"))
             << screen(*design);
@@ -532,7 +650,25 @@ TEST_F(LibrarySettings, TheBoxArtFolderMovesOrIsRefused)
     // Your own folder: typed.
     send(*design, nav(Direction::right));
     EXPECT_TRUE(played(Cue::modal_open));
-    erase(*design, 19); // /mnt/ext0/ORION/art
+    erase(*design, 19);              // /mnt/ext0/ORION/art
+    type(*design, "/mnt/usb1/art/"); // a slash at its end is no fault
+    done(*design);
+    EXPECT_EQ(saved().art_dir, "/mnt/usb1/art");
+    // One step off it and back: it is there to be taken again, and a player
+    // who thinks better of it stays where they were.
+    send(*design, nav(Direction::left));
+    EXPECT_EQ(saved().art_dir, "/mnt/ext0/ORION/art");
+    send(*design, nav(Direction::right));
+    EXPECT_TRUE(says(*design, "/mnt/usb1/art")) << screen(*design);
+    send(*design, press(Action::back), 1.0f);
+    EXPECT_EQ(saved().art_dir, "/mnt/ext0/ORION/art");
+    EXPECT_FALSE(says(*design, "Your own folder")) << screen(*design);
+    send(*design, nav(Direction::right));
+    done(*design);
+    EXPECT_EQ(saved().art_dir, "/mnt/usb1/art");
+    send(*design, nav(Direction::left));
+    send(*design, nav(Direction::right));
+    erase(*design, 13); // /mnt/usb1/art
     type(*design, "nowhere");
     done(*design);
     EXPECT_TRUE(played(Cue::error));
@@ -567,18 +703,45 @@ TEST_F(LibrarySettings, TheLookIsChangedKeptAndRestored)
     EXPECT_TRUE(played(Cue::saved));
     EXPECT_TRUE(says(*design, "Saved the theme “dusk”")) << screen(*design);
     EXPECT_TRUE(there(dir_ + "/themes/dusk.json"));
-    // No name given: it is "My theme".
+    // No name given, or one nobody can see: it is "My theme".
     press_setting(*design, "Keeps this look as a theme file");
+    type(*design, "  ");
     done(*design);
     EXPECT_TRUE(says(*design, "Saved the theme “My theme”")) << screen(*design);
     EXPECT_TRUE(there(dir_ + "/themes/my-theme.json"));
+    // Another one without a name stands beside it, not in its place.
+    press_setting(*design, "Keeps this look as a theme file");
+    done(*design);
+    EXPECT_TRUE(says(*design, "Saved the theme “My theme 2”")) << screen(*design);
+    EXPECT_TRUE(there(dir_ + "/themes/my-theme.json"));
+    EXPECT_TRUE(there(dir_ + "/themes/my-theme-2.json"));
 
     press_setting(*design, "Back to the galaxy glass ORION starts with");
+    agree(*design);
     EXPECT_TRUE(played(Cue::saved));
     EXPECT_TRUE(says(*design, "The sky is back")) << screen(*design);
     // ORION's look again: the same one change gives the same look as before.
     next_setting(*design, "What moves behind the glass");
     EXPECT_EQ(read(theme), moved);
+}
+
+// Files of the player's that cannot be used are named in a file of their
+// own, which goes once they were put right.
+TEST_F(LibrarySettings, WhatWasSkippedIsReportedUntilItIsPutRight)
+{
+    put(dir_ + "/themes/broken.theme", "[palette\n");
+    put(dir_ + "/lang/xx.lang", "not a line of it");
+    {
+        auto design = show();
+        EXPECT_NE(read(dir_ + "/themes.txt").find("/themes/broken.theme: "), std::string::npos);
+        EXPECT_NE(read(dir_ + "/languages.txt").find("/lang/xx.lang: "), std::string::npos);
+    }
+    hui::i18n::use(nullptr);
+    put(dir_ + "/themes/broken.theme", "name = Broken\n");
+    std::filesystem::remove(dir_ + "/lang/xx.lang");
+    auto design = show();
+    EXPECT_FALSE(there(dir_ + "/themes.txt"));
+    EXPECT_FALSE(there(dir_ + "/languages.txt"));
 }
 
 // Background picture opens the picture browser in Settings' place: a file
@@ -682,6 +845,28 @@ TEST_F(LibrarySettings, TabsAreMadeNamedAndPlaced)
     EXPECT_EQ(saved().tab_name("homebrew"), "tools");
 }
 
+// A new tab can go inside any of many: past a page of them More… shows the
+// next ones, with the focus on the first.
+TEST_F(LibrarySettings, ANewTabGoesInsideOneOfMany)
+{
+    hui::orion::LibraryPrefs prefs;
+    for (int i = 1; i <= 10; ++i)
+        prefs.add_tab("Shelf " + std::to_string(i));
+    auto design = show(prefs);
+    press_setting(*design, "A shelf of your own");
+    type(*design, "indie");
+    done(*design);
+    pick(*design, "More…");
+    EXPECT_EQ(menu_text(*design),
+              "Where does indie go? | On the tab bar | Back… | Inside Shelf 5 | Inside Shelf 6 | "
+              "Inside Shelf 7 | Inside Shelf 8 | Inside Shelf 9 | Inside Shelf 10");
+    send(*design, press(Action::confirm));
+    EXPECT_TRUE(played(Cue::place));
+    prefs = saved();
+    ASSERT_EQ(prefs.tabs.size(), 11u);
+    EXPECT_EQ(prefs.tab_parent("tab:" + prefs.tabs[10].id), "tab:" + prefs.tabs[4].id);
+}
+
 // A label of the player's is made, renamed and deleted in Settings; one of
 // ORION's takes other words, and its own back when they are typed away.
 TEST_F(LibrarySettings, LabelsAreMadeRenamedAndDeleted)
@@ -705,6 +890,7 @@ TEST_F(LibrarySettings, LabelsAreMadeRenamedAndDeleted)
     EXPECT_EQ(saved().labels[0].text, "gold");
     down_to_setting(*design, "Games wearing it go back to ORION's label");
     send(*design, press(Action::confirm));
+    agree(*design);
     EXPECT_TRUE(saved().labels.empty()) << screen(*design);
 
     // One of ORION's: other words, then its own again.
@@ -731,7 +917,7 @@ TEST_F(LibrarySettings, AGameFolderThatIsNotThereIsRefused)
     library_.emulator.apps.push_back(retroarch);
     auto design = show();
     // RetroArch's row is the one under Scan for emulators; Cross opens its page.
-    to_setting(*design, "Finds RetroArch, Porpoise");
+    to_setting(*design, "Finds the emulators on this");
     send(*design, nav(Direction::down));
     send(*design, press(Action::confirm));
     down_to_setting(*design, "A system's folder (roms/gba)");
@@ -746,6 +932,62 @@ TEST_F(LibrarySettings, AGameFolderThatIsNotThereIsRefused)
     EXPECT_TRUE(says(*design, "No folder at nowhere (it goes under /data or /mnt)"))
         << screen(*design);
     EXPECT_TRUE(saved().rom_folders.empty());
+}
+
+// The picture browser lists folders, then files, each by name whatever its
+// capitals and accents; not the bin of the PC a drive was in.
+TEST_F(LibrarySettings, ThePictureBrowserListsByName)
+{
+    const std::string art = dir_ + "/custom-art";
+    for (const char *folder :
+         {"zebra", "Ära", "Birch", "$RECYCLE.BIN", "System Volume Information"})
+        std::filesystem::create_directories(art + "/" + folder);
+    for (const char *file : {"zoo.png", "Élan.png", "ember.png", "Fable.png"})
+        put(art + "/" + file, "a picture");
+    auto design = show();
+    press_setting(*design, "A PNG, JPEG or WebP of your own");
+    pick(*design, "Your pictures");
+    std::vector<std::string> rows;
+    for (const MenuRow &row : menu_rows(*design))
+        rows.push_back(row.label);
+    const std::vector<std::string> listed = {"Ära/",      "Birch/",    "zebra/", "Élan.png",
+                                             "ember.png", "Fable.png", "zoo.png"};
+    ASSERT_GE(rows.size(), listed.size()) << screen(*design);
+    EXPECT_EQ(std::vector<std::string>(rows.end() - 7, rows.end()), listed) << screen(*design);
+}
+
+// The places the folder browser starts from have names of ORION's: in the
+// language chosen since it opened.
+TEST_F(LibrarySettings, ThePlacesOfTheFolderBrowserAreInTheLanguageChosen)
+{
+    using hui::i18n::tr;
+    hui::library::EmulatorApp retroarch;
+    retroarch.key = "retroarch";
+    retroarch.name = "RetroArch";
+    retroarch.root = dir_ + "/retroarch";
+    library_.emulator.apps.push_back(retroarch);
+    auto design = show();
+    const auto browse = [&]()
+    {
+        // RetroArch's row is the one under Scan for emulators; Cross opens its page.
+        to_setting(*design, hui::ui::first_letters(
+                                tr("Finds the emulators on this console, and their games"), 30));
+        send(*design, nav(Direction::down));
+        send(*design, press(Action::confirm));
+        down_to_setting(*design, hui::ui::first_letters(
+                                     tr("A system's folder (roms/gba) or a folder of them (roms), "
+                                        "under /data or /mnt"),
+                                     30));
+        send(*design, press(Action::confirm));
+    };
+    browse();
+    EXPECT_TRUE(says(*design, "This folder (PC preview)")) << screen(*design);
+    send(*design, press(Action::back));
+    send(*design, press(Action::back));
+    speak(*design, "de");
+    browse();
+    EXPECT_NE(tr("This folder (PC preview)"), "This folder (PC preview)");
+    EXPECT_TRUE(says(*design, tr("This folder (PC preview)"))) << screen(*design);
 }
 
 // Themes players shared. Their list is asked of ORION's GitHub; a PC gives

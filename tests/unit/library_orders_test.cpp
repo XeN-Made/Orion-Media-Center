@@ -90,6 +90,42 @@ TEST_F(LibraryOrders, ByNameEitherWay)
         (Names{"Amber Vault", "Brass Meridian", "Cinder Atlas", "Dusk Harbour", "Ember Run"}));
 }
 
+// The setup's Your games has the console's titles in the order the library
+// lists them in: a name in small letters came after all the others there.
+TEST_F(LibraryOrders, TheSetupsGamesAreInTheLibrarysOrder)
+{
+    const Names names = {"Çiel Ouvert", "dusk Garden", "Élan Row", "Zephyr Cinema"};
+    game("Pocket Cinema").name = names[3];
+    game("Lantern Row").name = names[2];
+    game("Glyph Garden").name = names[1];
+    game("Ciel Ouvert").name = names[0];
+    library_.offer_setup = true;
+    design_ = show({});
+    for (int i = 0; i < 5; ++i) // Welcome, Look, Emulators, Labels, Tabs
+        send(*design_, press(Action::page_next));
+    const std::string listed = screen(*design_);
+    std::size_t at = listed.find("YOUR GAMES");
+    for (const std::string &name : names)
+    {
+        ASSERT_NE(at, std::string::npos) << name << " is not there or not in its place\n" << listed;
+        at = listed.find(name, at);
+    }
+    EXPECT_NE(at, std::string::npos) << listed;
+}
+
+// A capital or an accent changes nothing about where a name stands: by its
+// bytes "Élan" came after every other.
+TEST_F(LibraryOrders, AnAccentedLetterStandsWithItsPlainOne)
+{
+    game("Cinder Atlas").name = "Çinder Atlas";
+    game("Brass Meridian").name = "brass meridian";
+    game("Ember Run").name = "Élan Run";
+    const Names five = {"Çinder Atlas", "Amber Vault", "Élan Run", "brass meridian",
+                        "Dusk Harbour"};
+    EXPECT_EQ(starred(five, by("name")),
+              (Names{"Amber Vault", "brass meridian", "Çinder Atlas", "Dusk Harbour", "Élan Run"}));
+}
+
 // The newest first; a title whose date is not known comes after those that
 // have one.
 TEST_F(LibraryOrders, TheNewestFirst)
