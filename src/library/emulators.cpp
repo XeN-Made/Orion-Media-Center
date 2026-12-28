@@ -5,9 +5,13 @@
 #include "library/emulators.hpp"
 
 #include "core/i18n.hpp"
+#include "core/letters.hpp"
 #include "core/save_file.hpp"
 #include "core/zip.hpp"
 #include "library/art_match.hpp"
+#include "library/drive_games.hpp"
+#include "library/file_names.hpp"
+#include "library/game_files.hpp"
 #include "library/json.hpp"
 
 #include <algorithm>
@@ -16,8 +20,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -41,6 +47,9 @@ struct ShortName
     const char *database;
     const char *name;
     const char *esde; // ES-DE's folder for it (downloaded_media/<esde>/covers)
+    // Other names its folder goes by, a space between two: ES-DE's for the
+    // same machine in another part of the world, and RomM's.
+    const char *also = "";
 };
 constexpr ShortName kShortNames[] = {
     {"Nintendo - Game Boy Advance", "GBA", "gba"},
@@ -49,53 +58,47 @@ constexpr ShortName kShortNames[] = {
     {"Nintendo - Nintendo DS", "DS", "nds"},
     {"Nintendo - Nintendo 3DS", "3DS", "n3ds"},
     {"Nintendo - Nintendo 64", "N64", "n64"},
-    {"Nintendo - Nintendo Entertainment System", "NES", "nes"},
+    {"Nintendo - Nintendo Entertainment System", "NES", "nes", "famicom"},
     {"Nintendo - Family Computer Disk System", "FDS", "fds"},
-    {"Nintendo - Super Nintendo Entertainment System", "SNES", "snes"},
-    {"Nintendo - GameCube", "NGC", "gc"},
+    {"Nintendo - Super Nintendo Entertainment System", "SNES", "snes", "sfc snesna sfam"},
+    {"Nintendo - GameCube", "NGC", "gc", "gamecube"},
     {"Nintendo - Wii", "Wii", "wii"},
     {"Nintendo - Wii U", "Wii U", "wiiu"},
     {"Nintendo - Switch", "Switch", "switch"},
+    {"Nintendo - Switch 2", "Switch 2", "switch2", "switch-2 nintendo-switch-2"},
     {"Nintendo - Virtual Boy", "Virtual Boy", "virtualboy"},
     {"Nintendo - Pokemon Mini", "Pokemon Mini", "pokemini"},
-    {"Sony - PlayStation", "PS1", "psx"},
+    {"Sony - PlayStation", "PS1", "psx", "ps"},
     {"Sony - PlayStation 2", "PS2", "ps2"},
     {"Sony - PlayStation Portable", "PSP", "psp"},
     {"Sony - PlayStation 3", "PS3", "ps3"},
     {"Sony - PlayStation Vita", "PS Vita", "psvita"},
     {"Microsoft - Xbox", "Xbox", "xbox"},
     {"Microsoft - Xbox 360", "Xbox 360", "xbox360"},
-    {"Sega - Mega Drive - Genesis", "Genesis", "genesis"},
-    {"Sega - Master System - Mark III", "Master System", "mastersystem"},
-    {"Sega - Mega-CD - Sega CD", "Sega CD", "segacd"},
-    {"Sega - Dreamcast", "Dreamcast", "dreamcast"},
+    {"Sega - Mega Drive - Genesis", "Genesis", "genesis",
+     "megadrive megadrivejp genesis-slash-megadrive"},
+    {"Sega - Master System - Mark III", "Master System", "mastersystem", "mark3 sms"},
+    {"Sega - Mega-CD - Sega CD", "Sega CD", "segacd", "megacd megacdjp"},
+    {"Sega - Dreamcast", "Dreamcast", "dreamcast", "dc"},
     {"Sega - Game Gear", "Game Gear", "gamegear"},
-    {"Sega - Saturn", "Saturn", "saturn"},
-    {"Sega - 32X", "32X", "sega32x"},
+    {"Sega - Saturn", "Saturn", "saturn", "saturnjp"},
+    {"Sega - 32X", "32X", "sega32x", "sega32xjp sega32xna sega32"},
     {"Sega - Naomi", "Naomi", "naomi"},
-    {"Sega - SG-1000", "SG-1000", "sg-1000"},
-    {"NEC - PC Engine - TurboGrafx 16", "PC Engine", "pcengine"},
+    {"Sega - SG-1000", "SG-1000", "sg-1000", "sg1000"},
+    {"NEC - PC Engine - TurboGrafx 16", "PC Engine", "pcengine", "tg16 turbografx16--1"},
+    {"NEC - PC Engine CD - TurboGrafx-CD", "TurboGrafx-CD", "pcenginecd", "tg-cd turbografxcd"},
     {"NEC - PC Engine SuperGrafx", "SuperGrafx", "supergrafx"},
     {"NEC - PC-FX", "PC-FX", "pcfx"},
-    {"SNK - Neo Geo Pocket Color", "NGPC", "ngpc"},
-    {"SNK - Neo Geo Pocket", "NGP", "ngp"},
-    {"SNK - Neo Geo CD", "Neo Geo CD", "neogeocd"},
+    {"SNK - Neo Geo Pocket Color", "NGPC", "ngpc", "neo-geo-pocket-color"},
+    {"SNK - Neo Geo Pocket", "NGP", "ngp", "neo-geo-pocket"},
+    {"SNK - Neo Geo CD", "Neo Geo CD", "neogeocd", "neogeocdjp neo-geo-cd"},
     {"FBNeo - Arcade Games", "Arcade", "fbneo"},
     {"The 3DO Company - 3DO", "3DO", "3do"},
-    {"Bandai - WonderSwan Color", "WonderSwan C", "wonderswancolor"},
+    {"Bandai - WonderSwan Color", "WonderSwan C", "wonderswancolor", "wonderswan-color"},
     {"Bandai - WonderSwan", "WonderSwan", "wonderswan"},
     {"Commodore - 64", "C64", "c64"},
     {"Commodore - Amiga", "Amiga", "amiga"},
 };
-
-std::string trim(std::string_view text)
-{
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0)
-        text.remove_prefix(1);
-    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0)
-        text.remove_suffix(1);
-    return std::string(text);
-}
 
 std::vector<std::string> split(std::string_view text, char separator, bool lower)
 {
@@ -119,21 +122,25 @@ std::vector<std::string> split(std::string_view text, char separator, bool lower
     return parts;
 }
 
-std::string extension_of(std::string_view file)
+// Every folder a system's games and pictures go by: ES-DE's name first.
+std::vector<std::string> folder_names(const ShortName &entry)
 {
-    const std::size_t dot = file.rfind('.');
-    if (dot == std::string_view::npos || dot + 1 >= file.size())
-        return "";
-    std::string ext(file.substr(dot + 1));
-    for (char &c : ext)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return ext;
+    std::vector<std::string> names = split(entry.also, ' ', false);
+    names.insert(names.begin(), entry.esde);
+    return names;
 }
 
 bool is_folder(const std::string &path)
 {
     struct stat info = {};
     return ::stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+std::string without_last_slash(std::string folder)
+{
+    while (folder.size() > 1 && folder.back() == '/')
+        folder.pop_back();
+    return folder;
 }
 
 namespace
@@ -145,6 +152,10 @@ namespace
 class FolderIndex
 {
   public:
+    // drives: where the console mounts its drives.
+    explicit FolderIndex(std::string drives = "/mnt") : drives_(std::move(drives))
+    {
+    }
     // Whether the folder holding file exists, and whether file is in it.
     bool folder_of(const std::string &file)
     {
@@ -152,14 +163,48 @@ class FolderIndex
     }
     bool has(const std::string &file)
     {
-        const Folder &listed = folder(parent(file));
-        return listed.exists && listed.files.count(file.substr(file.rfind('/') + 1)) != 0;
+        const std::string path = parent(file);
+        Folder &asked = folder(path);
+        if (asked.exists && !asked.listed)
+        {
+            asked.listed = true;
+            for (save::DirectoryEntry &entry : save::list_directory(path))
+            {
+                if (!entry.directory)
+                    asked.files.insert(std::move(entry.name));
+            }
+        }
+        return asked.files.count(file.substr(file.rfind('/') + 1)) != 0;
+    }
+    // Whether a game's file is missing from a folder that is there. One that
+    // is a folder goes with it: the folder that was in is asked then, or a
+    // deleted game would count as one on a drive that is not plugged in. A
+    // stat is only for a name that is not in the folder: a drive may ignore
+    // case.
+    bool gone(const std::string &file)
+    {
+        struct stat info = {};
+        const std::string own = game_folder(file);
+        const bool missing = own.empty() ? folder_of(file) && !has(file) : folder_of(own);
+        return missing && ::stat(file.c_str(), &info) != 0;
+    }
+    // Where file is at another slot than its own, the first that has it; empty
+    // when none has.
+    std::string at_another_slot(const std::string &file)
+    {
+        for (std::string &place : at_other_slots(file, drives_))
+        {
+            if (has(place))
+                return std::move(place);
+        }
+        return {};
     }
 
   private:
     struct Folder
     {
         bool exists = false;
+        bool listed = false; // once a file in it was asked about
         std::unordered_set<std::string> files;
     };
     static std::string parent(const std::string &file)
@@ -167,35 +212,20 @@ class FolderIndex
         const std::size_t slash = file.rfind('/');
         return slash == std::string::npos || slash == 0 ? std::string() : file.substr(0, slash);
     }
-    const Folder &folder(const std::string &path)
+    Folder &folder(const std::string &path)
     {
         const auto known = folders_.find(path);
         if (known != folders_.end())
             return known->second;
         Folder &made = folders_[path];
-        made.exists = !path.empty() && is_folder(path);
-        if (made.exists)
-        {
-            for (save::DirectoryEntry &entry : save::list_directory(path))
-            {
-                if (!entry.directory)
-                    made.files.insert(std::move(entry.name));
-            }
-        }
+        made.exists = !path.empty() && folder_is_there(path, drives_);
         return made;
     }
+    std::string drives_;
     std::unordered_map<std::string, Folder> folders_;
 };
 
 } // namespace
-
-std::string lower(std::string_view text)
-{
-    std::string out(text);
-    for (char &c : out)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
 
 bool takes(const Core &core, const std::string &ext)
 {
@@ -206,7 +236,8 @@ bool takes(const Core &core, const std::string &ext)
 
 bool is_retroarch(const Title &title)
 {
-    std::string name = title.name;
+    // By its own name, whatever the player calls it.
+    std::string name = title.own_name.empty() ? title.name : title.own_name;
     for (char &c : name)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (name.find("retroarch") == std::string::npos || title.source != Source::folder)
@@ -251,34 +282,6 @@ bool read_core_info(std::string_view text, const std::string &file, Core *core)
         out.name = file;
     *core = std::move(out);
     return true;
-}
-
-std::string rom_display_name(std::string_view file)
-{
-    const std::size_t dot = file.rfind('.');
-    std::string name(dot == std::string_view::npos ? file : file.substr(0, dot));
-    // Trailing tags of No-Intro and GoodTools names: "(USA)", "(En,Ja)", "[!]".
-    for (;;)
-    {
-        while (!name.empty() && name.back() == ' ')
-            name.pop_back();
-        if (name.empty() || (name.back() != ')' && name.back() != ']'))
-            break;
-        const char open = name.back() == ')' ? '(' : '[';
-        const std::size_t at = name.rfind(open);
-        if (at == std::string::npos || at == 0)
-            break;
-        name.erase(at);
-    }
-    while (!name.empty() && name.back() == ' ')
-        name.pop_back();
-    // A release number in front, as scene sets name DS games: "3055 - ".
-    if (name.size() > 7 && std::isdigit(static_cast<unsigned char>(name[0])) != 0 &&
-        std::isdigit(static_cast<unsigned char>(name[1])) != 0 &&
-        std::isdigit(static_cast<unsigned char>(name[2])) != 0 &&
-        std::isdigit(static_cast<unsigned char>(name[3])) != 0 && name.compare(4, 3, " - ") == 0)
-        name.erase(0, 7);
-    return name.empty() ? std::string(file) : name;
 }
 
 std::string short_system_name(std::string_view database)
@@ -326,6 +329,26 @@ std::string thumbnail_name(std::string_view stem)
     return name;
 }
 
+std::vector<std::string> esde_media(const std::string &root, const Title &rom,
+                                    std::string_view kind)
+{
+    std::vector<std::string> files;
+    const auto known =
+        std::find_if(std::begin(kShortNames), std::end(kShortNames),
+                     [&](const ShortName &entry) { return rom.system == entry.database; });
+    if (known == std::end(kShortNames))
+        return files;
+    const std::string stem = art_stem(rom.rom);
+    for (const std::string &folder : folder_names(*known))
+    {
+        const std::string file =
+            root + "/es-de/ES-DE/downloaded_media/" + folder + "/" + std::string(kind) + "/" + stem;
+        files.push_back(file + ".png");
+        files.push_back(file + ".jpg");
+    }
+    return files;
+}
+
 int attach_rom_art(std::vector<Title> &roms, const std::string &root, const std::string &art_dir)
 {
     FolderIndex index;
@@ -336,7 +359,6 @@ int attach_rom_art(std::vector<Title> &roms, const std::string &root, const std:
         if (!rom.is_rom() || !rom.icon.empty())
             continue;
         const std::string stem = art_stem(rom.rom);
-        const std::string es = esde_system_name(rom.system);
         std::vector<std::string> candidates;
         if (!art_dir.empty())
             candidates.push_back(art_dir + "/" + rom.system + "/" + stem + ".png");
@@ -350,9 +372,8 @@ int attach_rom_art(std::vector<Title> &roms, const std::string &root, const std:
                                  ".png");
             candidates.push_back(root + "/library/" + rom.system + inner + stem + ".png");
         }
-        if (!es.empty())
-            candidates.push_back(root + "/es-de/ES-DE/downloaded_media/" + es + "/covers/" + stem +
-                                 ".png");
+        for (std::string &picture : esde_media(root, rom, "covers"))
+            candidates.push_back(std::move(picture));
         for (const std::string &candidate : candidates)
         {
             if (is_file(candidate))
@@ -387,10 +408,6 @@ std::string rom_id(std::string_view path)
     return text;
 }
 
-// The games in one folder of one system, added to its System (made when it
-// has none yet). dir is the folder as ORION sees it, seen as RetroArch does
-// (its own content is /app0/content/... to it; anything else is the same
-// path). Games already listed (the same file) are skipped.
 // The System of a shelf (shelf_system), made when there is none yet, with
 // every core that plays a system on it.
 static std::vector<System>::iterator system_for(Emulator &emulator, const std::string &game_system)
@@ -414,39 +431,77 @@ static std::vector<System>::iterator system_for(Emulator &emulator, const std::s
     return emulator.systems.end() - 1;
 }
 
+namespace
+{
+
+// The endings of the files that are games in a system's folder: what a core
+// for its shelf takes, there or on a network drive. Every file is one while
+// there is no core for it, which may come later.
+struct GameEndings
+{
+    GameEndings(const Emulator &emulator, const std::string &game_system)
+    {
+        const std::string shelf = shelf_system(game_system);
+        for (const Core &core : emulator.cores)
+        {
+            if (std::none_of(core.databases.begin(), core.databases.end(),
+                             [&](const std::string &database)
+                             { return shelf_system(database) == shelf; }))
+                continue;
+            any = false;
+            taken.insert(core.extensions.begin(), core.extensions.end());
+        }
+    }
+    bool of(const std::string &file) const
+    {
+        // A zipped game is every core's: RetroArch unpacks it for a core that
+        // does not open archives itself.
+        const std::string ext = extension_of(file);
+        return !ext.empty() && (any || ext == "zip" || ext == "7z" || taken.count(ext) != 0);
+    }
+
+    bool any = true;
+    std::unordered_set<std::string> taken;
+};
+
+} // namespace
+
+// The games in one folder of one system, added to its System (made when it
+// has none yet). dir is the folder as ORION sees it, seen as RetroArch does
+// (its own content is /app0/content/... to it; anything else is the same
+// path). Games already listed (the same file) are skipped.
 static int add_system_folder(Emulator &emulator, const std::string &name, const std::string &dir,
                              const std::string &seen, std::vector<Title> *roms)
 {
     auto at = system_for(emulator, name);
     System &system = *at;
+    const GameEndings games(emulator, name);
     std::vector<Title> found;
-    for (const save::DirectoryEntry &entry : save::list_directory(dir))
+    const std::vector<save::DirectoryEntry> entries = save::list_directory(dir);
+    std::unordered_set<std::string> folders;
+    for (const save::DirectoryEntry &entry : entries)
+    {
+        if (entry.directory)
+            folders.insert(entry.name);
+    }
+    for (const save::DirectoryEntry &entry : entries)
     {
         if (entry.directory || entry.name.front() == '.' ||
             system.games + static_cast<int>(found.size()) >= static_cast<int>(kMaxRomsPerSystem))
             continue;
-        // With a core for the system, only what a core takes is a game;
-        // without one, every file is listed (the core may come later). A
-        // zipped game is every core's: RetroArch unpacks it for a core that
-        // does not open archives itself.
-        const std::string ext = extension_of(entry.name);
-        const bool taken =
-            system.cores.empty() || ext == "zip" || ext == "7z" ||
-            std::any_of(emulator.cores.begin(), emulator.cores.end(),
-                        [&](const Core &core)
-                        {
-                            return takes(core, ext) &&
-                                   std::find(system.cores.begin(), system.cores.end(), core.file) !=
-                                       system.cores.end();
-                        });
-        if (!taken || ext.empty())
+        // A game that is a folder on its server is one whatever its system's
+        // cores take: they are given a file of it, not the list.
+        std::shared_ptr<const GameSet> set;
+        if (extension_of(entry.name) == "m3u" && folders.count(set_folder(entry.name)) != 0)
+            set = read_set(dir + "/" + entry.name);
+        if (set == nullptr && !games.of(entry.name))
             continue;
         Title rom;
         rom.rom = seen + "/" + entry.name;
         rom.id = rom_id(rom.rom);
         if (std::any_of(roms->begin(), roms->end(), [&](const Title &t) { return t.id == rom.id; }))
             continue;
-        rom.name = rom_display_name(entry.name);
+        rom.name = rom_display_name(entry.name, name);
         rom.system = name;
         const EmulatorApp *retroarch = emulator.app("retroarch");
         rom.launcher = retroarch != nullptr ? retroarch->title_id : std::string();
@@ -454,6 +509,7 @@ static int add_system_folder(Emulator &emulator, const std::string &name, const 
         rom.platform = Platform::unknown;
         rom.source = Source::image;
         rom.path = dir + "/" + entry.name;
+        rom.set = std::move(set);
         found.push_back(std::move(rom));
     }
     std::sort(found.begin(), found.end(),
@@ -524,30 +580,42 @@ Emulator scan_retroarch(const Title &retroarch, std::vector<Title> *roms)
     return emulator;
 }
 
+// Asked for every game of a server, thousands at a time and between two
+// frames when its list opens: nothing is copied to compare it.
 std::string system_of_folder(std::string_view name, const Emulator &emulator)
 {
-    std::string folded(name);
-    for (char &c : folded)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto is = [name](std::string_view other)
+    {
+        return name.size() == other.size() &&
+               std::equal(name.begin(), name.end(), other.begin(),
+                          [](char a, char b)
+                          {
+                              return std::tolower(static_cast<unsigned char>(a)) ==
+                                     std::tolower(static_cast<unsigned char>(b));
+                          });
+    };
+    const auto among = [&is](std::string_view names)
+    {
+        while (!names.empty())
+        {
+            const std::size_t end = std::min(names.find(' '), names.size());
+            if (is(names.substr(0, end)))
+                return true;
+            names.remove_prefix(std::min(end + 1, names.size()));
+        }
+        return false;
+    };
     for (const ShortName &entry : kShortNames)
     {
-        std::string database(entry.database);
-        std::string short_name(entry.name);
-        for (char &c : database)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        for (char &c : short_name)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (folded == database || folded == entry.esde || folded == short_name)
+        if (is(entry.database) || is(entry.esde) || is(entry.name) || among(entry.also))
             return entry.database;
     }
     // A system a core plays that the table does not know, by its full name.
-    for (const std::string &system : known_systems(emulator))
+    for (const Core &core : emulator.cores)
     {
-        std::string database = system;
-        for (char &c : database)
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (folded == database)
-            return system;
+        const auto known = std::find_if(core.databases.begin(), core.databases.end(), is);
+        if (known != core.databases.end())
+            return *known;
     }
     return "";
 }
@@ -571,9 +639,7 @@ std::vector<std::string> known_systems(const Emulator &emulator)
 int scan_rom_folder(Emulator &emulator, const std::string &path, const std::string &system,
                     std::vector<Title> *roms)
 {
-    std::string folder = path;
-    while (folder.size() > 1 && folder.back() == '/')
-        folder.pop_back();
+    const std::string folder = without_last_slash(path);
     const std::size_t slash = folder.rfind('/');
     const std::string name = slash == std::string::npos ? folder : folder.substr(slash + 1);
     const std::string own = !system.empty() ? system : system_of_folder(name, emulator);
@@ -606,6 +672,8 @@ constexpr KnownEmulator kKnownEmulators[] = {
     {"ps5sx2", "PS5SX2", i18n::marked("PS2")},
     {"psswanstation", "PSwanStation", i18n::marked("PS1")},
     {"eden", "ProsperoEden", i18n::marked("Switch")},
+    {"mariachii", "Mariachii", i18n::marked("Switch 2")},
+    {"eglantine", "EglantinePS5", i18n::marked("Switch, Switch 2")},
     {"ecam", "PS5-ECAM", i18n::marked("Wii U, 3DS, DS, Switch")},
     {"ps5x360", "PS5X360", i18n::marked("Xbox 360")},
     {"ps5sx3", "PS5SX3", i18n::marked("PS3")},
@@ -619,6 +687,7 @@ constexpr const char *kWiiU = "Nintendo - Wii U";
 constexpr const char *k3ds = "Nintendo - Nintendo 3DS";
 constexpr const char *kDs = "Nintendo - Nintendo DS";
 constexpr const char *kSwitch = "Nintendo - Switch";
+constexpr const char *kSwitch2 = "Nintendo - Switch 2";
 constexpr const char *kXbox360 = "Microsoft - Xbox 360";
 // PS5-ECAM's sides, as its library.json and its covers folders name them.
 struct EcamSide
@@ -642,6 +711,16 @@ std::uint32_t big32(std::string_view bytes, std::size_t at)
            static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 1])) << 16 |
            static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 2])) << 8 |
            static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 3]));
+}
+
+std::uint32_t little32(std::string_view bytes, std::size_t at)
+{
+    if (at + 4 > bytes.size())
+        return 0;
+    return static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at])) |
+           static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 1])) << 8 |
+           static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 2])) << 16 |
+           static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 3])) << 24;
 }
 
 // The header GameCube and Wii discs start with: the game's ID, a magic word
@@ -701,38 +780,60 @@ std::string read_at(std::FILE *in, long long offset, std::size_t size)
     return bytes;
 }
 
-// SYSTEM.CNF's first sector, from a raw disc image: the volume descriptor
-// (sector 16) says where the root folder is, and that where the file is.
-// A sector is 2048 bytes of data, alone or inside 2352 raw ones, the data
-// 24 bytes in (mode 2, every PlayStation disc) or 16 (mode 1).
-std::string ps1_system_cnf(std::FILE *in)
+// Where a file or a folder is on a disc image, and how its sectors lie there.
+struct OnDisc
 {
-    struct Layout
+    long long sector = 0; // bytes of the image a sector takes
+    long long data = 0;   // of those, the ones before its 2048 bytes of data
+    std::uint32_t place = 0;
+    std::uint32_t size = 0;
+};
+
+std::string read_sector(std::FILE *in, const OnDisc &disc, std::uint32_t sector)
+{
+    return read_at(in, static_cast<long long>(sector) * disc.sector + disc.data, 2048);
+}
+
+// The sectors one takes: one at least, and no more than this many, whatever a
+// damaged disc says.
+std::uint32_t sectors_of(const OnDisc &one, std::uint32_t most)
+{
+    return std::clamp(one.size / 2048 + (one.size % 2048 != 0 ? 1u : 0u), 1u, most);
+}
+
+// Looks for one by its path on the disc ("PS3_GAME/PARAM.SFO") in its file
+// system (ISO 9660): the volume descriptor (sector 16) says where the root
+// folder is, and each folder where what is in it is. A sector is 2048 bytes of
+// data, alone or inside 2352 raw ones, the data 24 bytes in (mode 2, every
+// PlayStation disc) or 16 (mode 1).
+bool find_on_disc(std::FILE *in, std::string_view path, OnDisc *found)
+{
+    std::string volume;
+    for (const OnDisc layout : {OnDisc{2352, 24}, OnDisc{2048, 0}, OnDisc{2352, 16}})
     {
-        long long sector;
-        long long data;
-    };
-    for (const Layout layout : {Layout{2352, 24}, Layout{2048, 0}, Layout{2352, 16}})
+        volume = read_sector(in, layout, 16);
+        *found = layout;
+        if (volume.size() >= 190 && volume.compare(1, 5, "CD001") == 0)
+            break;
+        volume.clear();
+    }
+    if (volume.empty())
+        return false;
+    // A record says the place of what it names at +2, and the size at +10. The
+    // root folder's is at 156.
+    found->place = little32(volume, 158);
+    found->size = little32(volume, 166);
+    while (!path.empty())
     {
-        const auto sector = [&](std::uint32_t lba)
-        { return read_at(in, static_cast<long long>(lba) * layout.sector + layout.data, 2048); };
-        const std::string volume = sector(16);
-        if (volume.size() < 190 || volume.compare(1, 5, "CD001") != 0)
-            continue;
-        const auto le32 = [](const std::string &bytes, std::size_t at)
+        const std::size_t end = std::min(path.find('/'), path.size());
+        const std::string wanted = lower(path.substr(0, end));
+        path.remove_prefix(std::min(end + 1, path.size()));
+        const std::uint32_t first = found->place;
+        const std::uint32_t sectors = sectors_of(*found, 8); // some 300 names
+        bool here = false;
+        for (std::uint32_t i = 0; i < sectors && !here; ++i)
         {
-            std::uint32_t value = 0;
-            for (std::size_t i = 0; i < 4; ++i)
-                value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + i]))
-                         << (8 * i);
-            return value;
-        };
-        // The root folder's record is at 156: its place at +2, its size at +10.
-        const std::uint32_t root = le32(volume, 158);
-        const std::uint32_t sectors = std::min<std::uint32_t>((le32(volume, 166) + 2047) / 2048, 8);
-        for (std::uint32_t i = 0; i < sectors; ++i)
-        {
-            const std::string folder = sector(root + i);
+            const std::string folder = read_sector(in, *found, first + i);
             std::size_t at = 0;
             while (at + 34 <= folder.size())
             {
@@ -742,15 +843,36 @@ std::string ps1_system_cnf(std::FILE *in)
                 const auto name_length = static_cast<unsigned char>(folder[at + 32]);
                 if (length < 34 || at + length > folder.size() || 33u + name_length > length)
                     break;
-                const std::string_view name(folder.data() + at + 33, name_length);
-                if (name == "SYSTEM.CNF;1" || name == "SYSTEM.CNF")
-                    return sector(le32(folder, at + 2));
+                // "SYSTEM.CNF;1": which version of the file it is comes last.
+                std::string_view name(folder.data() + at + 33, name_length);
+                name = name.substr(0, name.find(';'));
+                if (lower(name) == wanted)
+                {
+                    found->place = little32(folder, at + 2);
+                    found->size = little32(folder, at + 10);
+                    here = true;
+                    break;
+                }
                 at += length;
             }
         }
-        return "";
+        if (!here)
+            return false;
     }
-    return "";
+    return true;
+}
+
+// A small file on a disc image, in whole sectors. Empty where it is not there.
+std::string file_on_disc(std::FILE *in, std::string_view path)
+{
+    OnDisc file;
+    std::string bytes;
+    if (!find_on_disc(in, path, &file))
+        return bytes;
+    const std::uint32_t sectors = sectors_of(file, kMaxInfo / 2048);
+    for (std::uint32_t i = 0; i < sectors; ++i)
+        bytes += read_sector(in, file, file.place + i);
+    return bytes;
 }
 
 bool porpoise_takes(const std::string &ext)
@@ -795,6 +917,12 @@ bool ecam_takes(const std::string &system, const std::string &ext)
     return ecam_system(ext) == system || (system == kDs && ext == "zip");
 }
 
+bool ecam_plays(const std::string &system)
+{
+    return std::any_of(std::begin(kEcamSides), std::end(kEcamSides),
+                       [&system](const EcamSide &side) { return system == side.system; });
+}
+
 bool ps2_takes(const std::string &ext)
 {
     for (const char *known : {"iso", "chd", "cso", "zso"})
@@ -822,10 +950,25 @@ bool eden_takes(const std::string &ext)
     return ext == "xci" || ext == "nsp" || ext == "nro";
 }
 
+// The 16-digit title ID a Switch dump has in its name, in brackets; empty where
+// it has none.
+std::string_view switch_id(std::string_view name)
+{
+    for (std::size_t at = name.find('['); at != std::string_view::npos; at = name.find('[', at + 1))
+    {
+        if (at + 17 >= name.size() || name[at + 17] != ']')
+            continue;
+        const std::string_view id = name.substr(at + 1, 16);
+        if (std::all_of(id.begin(), id.end(),
+                        [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; }))
+            return id;
+    }
+    return {};
+}
+
 // A Switch update or add-on kept beside the games (it is installed into the
-// emulator, not played). Dumps name them by their 16-digit title ID, which
-// ends in 000 only for a game itself ([0100ABCD12345800] is its update), or
-// by a tag.
+// emulator, not played). Dumps name them by their title ID, which ends in 000
+// only for a game itself ([0100ABCD12345800] is its update), or by a tag.
 bool switch_add_on(std::string_view file)
 {
     const std::string name = lower(file);
@@ -835,16 +978,42 @@ bool switch_add_on(std::string_view file)
         if (name.find(tag) != std::string::npos)
             return true;
     }
-    for (std::size_t at = name.find('['); at != std::string::npos; at = name.find('[', at + 1))
+    const std::string_view id = switch_id(name);
+    return !id.empty() && id.substr(13) != "000";
+}
+
+// The emulators of the Switch's and the Switch 2's games alone.
+bool plays_switch(std::string_view key)
+{
+    return key == "eden" || key == "eglantine" || key == "mariachii";
+}
+
+// The system that a file in a folder of one of those is a game of; empty for
+// what that one does not take. A .nup is always the Switch 2's; of the other
+// dumps the title ID tells (its games' begin with 0400, the Switch's with 0100).
+std::string switch_system(std::string_view key, std::string_view file)
+{
+    const std::string ext = extension_of(file);
+    if (key == "mariachii")
+        return ext == "nup" || ext == "nro" ? kSwitch2 : "";
+    if (key == "eglantine" &&
+        (ext == "nup" || (eden_takes(ext) && switch_id(file).substr(0, 4) == "0400")))
+        return kSwitch2;
+    return eden_takes(ext) ? kSwitch : "";
+}
+
+// The program an unpacked Switch game starts from, empty where the folder is
+// none. A game with updates may be kept as base/ and updates/.
+std::string unpacked_program(const std::string &folder)
+{
+    for (const char *inner : {"/exefs/main", "/base/exefs/main"})
     {
-        if (at + 17 >= name.size() || name[at + 17] != ']')
-            continue;
-        const std::string_view id = std::string_view(name).substr(at + 1, 16);
-        if (std::all_of(id.begin(), id.end(),
-                        [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; }))
-            return id.substr(13) != "000";
+        struct stat info = {};
+        std::string program = folder + inner;
+        if (::stat(program.c_str(), &info) == 0 && S_ISREG(info.st_mode))
+            return program;
     }
-    return false;
+    return "";
 }
 
 // A folder of Switch updates or add-ons, by its name.
@@ -867,16 +1036,6 @@ constexpr std::size_t kXexHead = 64u << 10;
 // is not one.
 constexpr std::uint32_t kMaxXboxFolder = 1u << 20;
 constexpr long long kXboxSector = 2048;
-
-std::uint32_t little32(std::string_view bytes, std::size_t at)
-{
-    if (at + 4 > bytes.size())
-        return 0;
-    return static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at])) |
-           static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 1])) << 8 |
-           static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 2])) << 16 |
-           static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + 3])) << 24;
-}
 
 // size bytes at offset (a disc is several gigabytes: a 64-bit offset).
 bool read_at(std::FILE *in, long long offset, std::size_t size, std::string *out)
@@ -958,35 +1117,140 @@ bool later_disc(const std::string &file)
            name[at + 6] <= '9';
 }
 
-// A file on a drive slot ("/mnt/usb0/gbc/x.gbc") without its slot
-// ("/gbc/x.gbc"); empty for anything else. The same drive is mounted at
-// another slot from one start to the next, and a playlist made at each lists
-// its games once per slot.
-std::string drive_tail(const std::string &path)
+// The archives a playlist lists more than one game of, by their paths.
+std::unordered_set<std::string> archives_of_several(const json::Value &items)
 {
-    for (const char *slot : {"/mnt/usb", "/mnt/ext"})
+    std::unordered_map<std::string, std::string> first; // archive: the first of its games
+    std::unordered_set<std::string> several;
+    for (const json::Value &item : items.elements())
     {
-        const std::size_t length = std::string_view(slot).size();
-        if (path.compare(0, length, slot) != 0)
+        const std::string path = item["path"].string_or("");
+        const std::size_t end = archive_end(path);
+        if (end == std::string::npos)
             continue;
-        const std::size_t slash = path.find('/', length);
-        return slash == std::string::npos ? std::string() : path.substr(slash);
+        const auto [at, fresh] = first.try_emplace(path.substr(0, end), path);
+        if (!fresh && at->second != path)
+            several.insert(at->first);
     }
-    return {};
+    return several;
 }
 
-// The folders an emulator looks in by itself, as ORION sees them.
-std::vector<std::string> own_folders(const std::string &key, const std::string &root)
+// The lines of a small file, trimmed, but for the empty ones.
+std::vector<std::string> lines_of(const std::string &file)
 {
+    std::string text;
+    if (!save::read_file(file, &text, kMaxInfo))
+        return {};
+    return split(text, '\n', false);
+}
+
+// The folder of every slot a drive can be at.
+std::vector<std::string> all_drives(const std::string &mounts)
+{
+    std::vector<std::string> drives = at_other_slots(mounts + "/usb0/ORION", mounts);
+    for (std::string &drive : drives)
+        drive.erase(drive.rfind('/'));
+    drives.insert(drives.begin(), mounts + "/usb0");
+    return drives;
+}
+
+// Where PS5SX3 keeps its games, its settings and its logs, as it works that
+// out itself: a folder beside its program, unless a file there says another.
+// Of one on a drive that is at another slot by now the mark it left there tells.
+std::string ps5sx3_data(const std::string &title, const std::string &mounts)
+{
+    const std::string beside = title + "/rpcs3";
+    if (const std::vector<std::string> root = lines_of(title + "/rpcs3-root.txt");
+        !root.empty() && root.front().front() == '/')
+        return without_last_slash(
+            root.front().rfind("/app0/", 0) == 0 ? title + root.front().substr(5) : root.front());
+    // It was moved to a drive: only in the title's usual place does it look.
+    const bool usual = title.ends_with("/data/homebrew/PPSA99303");
+    std::string place;
+    std::string mark;
+    if (usual)
+    {
+        for (const std::string &line : lines_of(title + "/rpcs3-location.txt"))
+        {
+            if (line.rfind("where=/", 0) == 0)
+                place = without_last_slash(line.substr(6));
+            else if (line.rfind("id=", 0) == 0)
+                mark = line;
+        }
+    }
+    if (!place.empty())
+    {
+        if (is_folder(place))
+            return place;
+        for (const std::string &other : at_other_slots(place, mounts))
+        {
+            const std::vector<std::string> marks = lines_of(other + "/../ps5sx3-data.txt");
+            if (!mark.empty() && std::find(marks.begin(), marks.end(), mark) != marks.end())
+                return other;
+        }
+        return beside; // its drive is not plugged in
+    }
+    // Its first versions kept everything in /data/rpcs3. It stays there where
+    // it runs from any other folder than its usual one. Where it has run there
+    // are its logs.
+    const std::string old = "/data/rpcs3";
+    for (const char *inner : {"/logs", ""})
+    {
+        for (const std::string &folder : {usual ? beside : old, usual ? old : beside})
+        {
+            if (is_folder(folder + inner))
+                return folder;
+        }
+    }
+    return beside;
+}
+
+// The folders PS5SX3 looks in for games, in its own order and as it spells them
+// itself: it takes a game to start from one of these alone (start_note). The
+// last ones are those it lists, which has the player's in it.
+std::vector<std::string> ps5sx3_folders(const std::string &data, const std::string &mounts)
+{
+    std::vector<std::string> folders = {data + "/games", data + "/iso"};
+    std::vector<std::string> tops = all_drives(mounts);
+    tops.insert(tops.begin(), "/data");
+    for (const std::string &top : tops)
+    {
+        for (const char *name : {"/PS3ISO", "/GAMES", "/ps3", "/PS3"})
+            folders.push_back(top + name);
+    }
+    for (const std::string &line : lines_of(data + "/config/disc-game-folders.txt"))
+    {
+        if (line.rfind("folder=", 0) == 0 && line.size() > 7)
+            folders.push_back(without_last_slash(line.substr(7)));
+    }
+    return folders;
+}
+
+// The folders an emulator looks in by itself, as ORION sees them. mounts:
+// where the console has its drives ("/mnt").
+std::vector<std::string> own_folders(const EmulatorApp &app, const std::string &mounts)
+{
+    const std::string &key = app.key;
+    const std::string &root = app.root;
+    if (key == "mariachii")
+    {
+        std::vector<std::string> folders = {std::string(kMariachiiData) + "/roms"};
+        for (const std::string &drive : all_drives(mounts))
+            folders.push_back(drive + "/mariachii/roms");
+        return folders;
+    }
     if (key == "psswanstation")
     {
-        // Its games folder, and with its "USB drives" setting on, a folder of
-        // PS1 games at the top of a drive.
-        std::vector<std::string> folders = {root + "/games"};
-        for (const char *drive : {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/ext0"})
+        // Its games folder, those of SwanStationPS5 (another port of the same
+        // emulator, with the same command line), and a folder of PS1 games at
+        // the top of a drive ("USB drives" in its settings).
+        std::vector<std::string> folders = {root + "/games", std::string(kSwanPs5Data) + "/games",
+                                            "/data/PSXS5/games"};
+        for (const std::string &drive : all_drives(mounts))
         {
-            for (const char *name : {"psx", "PSX", "ps1", "PS1", "playstation", "PlayStation"})
-                folders.push_back(std::string(drive) + "/" + name);
+            for (const char *name :
+                 {"/psx", "/PSX", "/ps1", "/PS1", "/playstation", "/PlayStation"})
+                folders.push_back(drive + name);
         }
         return folders;
     }
@@ -997,31 +1261,33 @@ std::vector<std::string> own_folders(const std::string &key, const std::string &
     {
         // Its own default locations: a folder per game, or disc images.
         std::vector<std::string> folders = {root + "/assets/roms", "/data/xbox360"};
-        for (const char *drive :
-             {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/ext0", "/mnt/ext1"})
-            folders.push_back(std::string(drive) + "/xbox360");
+        for (const char *drive : {"/usb0/", "/usb1/", "/usb2/", "/usb3/", "/ext0/", "/ext1/"})
+            folders.push_back(mounts + drive + "xbox360");
         return folders;
     }
     if (key == "ps5sx3")
     {
-        // Its games folder (where it copies discs to) and the PS3 folder it
-        // looks for at the top of a drive.
-        std::vector<std::string> folders = {root + "/rpcs3/games"};
-        for (const char *drive :
-             {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/ext0", "/mnt/ext1"})
+        // Its games folder (where it copies discs to), then the PS3 folder at
+        // the top of a drive: by this name first, which is not PS5SX3's order,
+        // as the games there have always been listed from (a star and a play
+        // time are kept by a game's path). Then all the others.
+        std::vector<std::string> folders = {app.data + "/games"};
+        for (const char *drive : {"/usb0/", "/usb1/", "/usb2/", "/usb3/", "/ext0/", "/ext1/"})
         {
             for (const char *name : {"PS3", "ps3"})
-                folders.push_back(std::string(drive) + "/" + name);
+                folders.push_back(mounts + drive + name);
         }
+        const std::vector<std::string> all = ps5sx3_folders(app.data, mounts);
+        folders.insert(folders.end(), all.begin(), all.end());
         return folders;
     }
     if (key != "ps5sx2")
         return {};
     std::vector<std::string> folders = {"/data/PCSX2/games", "/data/PCSX2"};
-    for (const char *drive : {"/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3", "/mnt/ext0"})
+    for (const std::string &drive : all_drives(mounts))
     {
-        folders.push_back(std::string(drive) + "/PS2");
-        folders.push_back(std::string(drive) + "/PCSX2/games");
+        for (const char *name : {"/PS2", "/PCSX2/games", "/PS5SX2/games"})
+            folders.push_back(drive + name);
     }
     return folders;
 }
@@ -1054,6 +1320,39 @@ int place_games(Emulator &emulator, std::vector<Title> &found, std::vector<Title
     return added;
 }
 
+// The same, with the games counted for the emulators that start them.
+void place_found(Emulator &emulator, std::vector<Title> &found, std::vector<Title> *roms)
+{
+    const std::size_t before = roms->size();
+    place_games(emulator, found, roms);
+    for (std::size_t i = before; i < roms->size(); ++i)
+    {
+        for (EmulatorApp &app : emulator.apps)
+        {
+            if (app.title_id == (*roms)[i].launcher)
+                ++app.games;
+        }
+    }
+}
+
+// Whether a game in an emulator's own list is still one: not when it is gone
+// from a folder that is there. When it is at another slot, *elsewhere is its
+// file there, and *swapped tells at the end which it is: deleted, or on a drive
+// that another took the place of (none given: such a game counts as deleted).
+bool still_listed(FolderIndex &folders, const std::string &path, SwappedDrives *swapped,
+                  std::string *elsewhere)
+{
+    if (folders.gone(path))
+    {
+        if (swapped != nullptr)
+            *elsewhere = folders.at_another_slot(path);
+        return !elsewhere->empty();
+    }
+    if (swapped != nullptr && folders.folder_of(path))
+        swapped->there(path);
+    return true;
+}
+
 // One folder's games for PS5-ECAM (system: the side whose folder it is, or
 // empty to tell from each file). A Wii U game kept as its NUS files is a
 // folder holding title.tmd, which is what PS5-ECAM starts.
@@ -1078,7 +1377,7 @@ int add_ecam_folder(Emulator &emulator, std::size_t app_index, const std::string
         if (!listed.insert(rom.id).second)
             return;
         rom.system = own;
-        rom.name = rom_display_name(name);
+        rom.name = rom_display_name(name, own);
         rom.launcher = app.title_id;
         rom.category = Category::game;
         rom.platform = Platform::unknown;
@@ -1110,62 +1409,177 @@ int add_ecam_folder(Emulator &emulator, std::size_t app_index, const std::string
     return added;
 }
 
-// One folder's discs for Porpoise or PS5SX2 (system: the player's choice, or
-// empty to tell from each disc). Games already listed are skipped.
-// One folder's games for PSwanStation (PS1) or ProsperoEden (Switch), with
-// the covers each keeps: PSwanStation's covers/<file name>.png or .jpg (in its
-// folder or in kSwanData), ProsperoEden's by title (eden_covers).
-int add_file_folder(Emulator &emulator, std::size_t app_index, const std::string &dir,
+// A game of an emulator's own folders. name: what it is called by, a file's
+// name, or a folder's with a "." after it (so that all of that is kept).
+Title game_title(const EmulatorApp &app, const std::string &path, const std::string &system,
+                 std::string_view name)
+{
+    Title rom;
+    rom.rom = seen_by(app, path);
+    rom.id = rom_id(rom.rom);
+    rom.system = system;
+    rom.name = rom_display_name(name, system);
+    rom.launcher = app.title_id;
+    rom.category = Category::game;
+    rom.platform = Platform::unknown;
+    rom.source = Source::image;
+    rom.path = path;
+    return rom;
+}
+
+// One folder's games for PSwanStation, with the covers it keeps:
+// covers/<file name>.png or .jpg, in its folder or its data folder.
+int add_swan_folder(Emulator &emulator, std::size_t app_index, const std::string &dir,
                     const std::string &system, std::vector<Title> *roms)
 {
-    const EmulatorApp &app = emulator.apps[app_index];
-    const bool swan = app.key == "psswanstation";
-    const std::string own = swan ? kPs1 : kSwitch;
-    if (!system.empty() && system != own)
+    if (!system.empty() && system != kPs1)
         return 0;
+    const EmulatorApp &app = emulator.apps[app_index];
     std::unordered_set<std::string> listed;
     for (const Title &rom : *roms)
         listed.insert(rom.id);
-    const std::unordered_map<std::string, std::string> covers =
-        swan ? std::unordered_map<std::string, std::string>() : eden_covers(kEdenData);
     FolderIndex pictures;
     std::vector<Title> found;
     for (const save::DirectoryEntry &entry : save::list_directory(dir))
     {
-        const std::string ext = extension_of(entry.name);
-        if (entry.directory || entry.name.front() == '.' ||
-            !(swan ? swan_takes(ext) && !later_disc(entry.name)
-                   : eden_takes(ext) && !switch_add_on(entry.name)))
+        if (entry.directory || entry.name.front() == '.' || !swan_takes(extension_of(entry.name)) ||
+            later_disc(entry.name))
             continue;
-        const std::string path = dir + "/" + entry.name;
-        Title rom;
-        rom.rom = seen_by(app, path);
-        rom.id = rom_id(rom.rom);
+        Title rom = game_title(app, dir + "/" + entry.name, kPs1, entry.name);
         if (!listed.insert(rom.id).second)
             continue;
-        rom.system = own;
-        rom.name = rom_display_name(entry.name);
-        if (swan)
+        const std::string stem(stem_of(entry.name));
+        for (const std::string &folder : {app.root + "/covers", std::string(kSwanData) + "/covers",
+                                          std::string(kSwanPs5Data) + "/covers"})
         {
-            const std::string stem = entry.name.substr(0, entry.name.rfind('.'));
-            for (const std::string &folder :
-                 {app.root + "/covers", std::string(kSwanData) + "/covers"})
+            for (const char *kind : {".png", ".jpg"})
             {
-                for (const char *kind : {".png", ".jpg"})
-                {
-                    if (rom.icon.empty() && pictures.has(folder + "/" + stem + kind))
-                        rom.icon = folder + "/" + stem + kind;
-                }
+                if (rom.icon.empty() && pictures.has(folder + "/" + stem + kind))
+                    rom.icon = folder + "/" + stem + kind;
             }
         }
+        found.push_back(std::move(rom));
+    }
+    const int added = place_games(emulator, found, roms);
+    emulator.apps[app_index].games += added;
+    return added;
+}
+
+// The picture Mariachii shows for a game: in the game's own folder, where it
+// has one (folder), or in its covers folder by the game's title ID or its name.
+std::string mariachii_cover(const std::string &path, const std::string &folder,
+                            FolderIndex *pictures)
+{
+    std::vector<std::string> places;
+    if (!folder.empty())
+        places = {folder + "/cover", folder + "/icon"};
+    for (const std::string &name : {art_stem(path), std::string(file_of(folder))})
+    {
+        const std::string kept = std::string(kMariachiiData) + "/covers/";
+        std::string id(switch_id(name));
+        std::transform(id.begin(), id.end(), id.begin(), [](char c)
+                       { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); });
+        if (!id.empty())
+            places.push_back(kept + id);
+        if (!name.empty())
+            places.push_back(kept + name);
+    }
+    for (const std::string &place : places)
+    {
+        for (const char *kind : {".png", ".jpg", ".jpeg", ".tga"})
+        {
+            if (pictures->has(place + kind))
+                return place + kind;
+        }
+    }
+    return "";
+}
+
+// Of the files in a folder that Mariachii takes for one game, the one it
+// starts: the largest of its packages (the others are that one's updates and
+// add-ons, whatever they are called), else the first of its programs.
+void keep_one_game(const std::string &dir, std::vector<std::string> *files)
+{
+    const auto rank = [&dir](const std::string &file)
+    {
+        struct stat info = {};
+        const bool package = extension_of(file) == "nup";
+        const bool read = package && ::stat((dir + "/" + file).c_str(), &info) == 0;
+        return std::make_tuple(!package, read ? -static_cast<long long>(info.st_size) : 0LL, file);
+    };
+    const auto first = std::min_element(files->begin(), files->end(),
+                                        [&rank](const std::string &a, const std::string &b)
+                                        { return rank(a) < rank(b); });
+    if (first != files->end())
+        *files = {std::string(*first)};
+}
+
+// One folder's games for an emulator of the Switch or the Switch 2: files, and
+// for the Switch 2's also games kept unpacked, each a folder. Covers as the
+// emulator keeps them: ProsperoEden's and EglantinePS5's by title
+// (eden_covers), Mariachii's by name. of_one_game: a folder in Mariachii's own,
+// which is one game to it (keep_one_game).
+int add_switch_folder(Emulator &emulator, std::size_t app_index, const std::string &dir,
+                      const std::string &system, std::vector<Title> *roms, bool of_one_game)
+{
+    const EmulatorApp &app = emulator.apps[app_index];
+    const std::vector<std::string> plays = known_systems(emulator, app.key);
+    if (!system.empty() && std::find(plays.begin(), plays.end(), system) == plays.end())
+        return 0;
+    const bool mariachii = app.key == "mariachii";
+    const bool one = mariachii && of_one_game;
+    std::unordered_set<std::string> listed;
+    for (const Title &rom : *roms)
+        listed.insert(rom.id);
+    std::unordered_map<std::string, std::string> covers;
+    if (!mariachii)
+        covers = eden_covers(app.key == "eden" ? kEdenData : kEglantineData);
+    FolderIndex pictures;
+    std::vector<Title> found;
+    const auto add = [&](const std::string &path, const std::string &own, std::string_view name)
+    {
+        Title rom = game_title(app, path, own, name);
+        if (!listed.insert(rom.id).second)
+            return;
+        if (mariachii)
+            rom.icon = mariachii_cover(path, one ? dir : game_folder(path), &pictures);
         else if (const auto cover = covers.find(art_key(rom.name)); cover != covers.end())
             rom.icon = cover->second;
-        rom.launcher = app.title_id;
-        rom.category = Category::game;
-        rom.platform = Platform::unknown;
-        rom.source = Source::image;
-        rom.path = path;
         found.push_back(std::move(rom));
+    };
+    const auto add_unpacked = [&](const std::string &folder)
+    {
+        const std::string program = app.key == "eden" ? std::string() : unpacked_program(folder);
+        if (program.empty())
+            return false;
+        const std::string name = art_stem(program);
+        const std::string_view id = switch_id(name);
+        const bool first = !mariachii && (id.empty() ? system == kSwitch : id.starts_with("0100"));
+        add(program, first ? kSwitch : kSwitch2, name + ".");
+        return true;
+    };
+    std::vector<std::string> files;
+    if (!add_unpacked(dir))
+    {
+        for (const save::DirectoryEntry &entry : save::list_directory(dir))
+        {
+            if (entry.name.front() == '.' || switch_add_on(entry.name))
+                continue;
+            if (!entry.directory && !switch_system(app.key, entry.name).empty())
+                files.push_back(entry.name);
+            else if (entry.directory && !switch_add_on_folder(entry.name))
+                add_unpacked(dir + "/" + entry.name);
+        }
+    }
+    if (one)
+        keep_one_game(dir, &files);
+    for (const std::string &file : files)
+    {
+        const std::string own = switch_system(app.key, file);
+        // The folder's word for a dump whose name does not tell, and its name
+        // where it is one game.
+        add(dir + "/" + file, own == kSwitch && !system.empty() ? system : own,
+            one ? std::string(file_of(dir)) + "." : file);
     }
     const int added = place_games(emulator, found, roms);
     emulator.apps[app_index].games += added;
@@ -1258,9 +1672,10 @@ int add_x360_folder(Emulator &emulator, std::size_t app_index, const std::string
                 add(path + "/default.xex", entry.name + ".",
                     {path + "/cover.png", path + "/cover.jpg"});
             else if (const std::string found = package(path, &name); !found.empty())
-                // Its own name, unless it has none; then the folder's (a title
-                // ID folder's name is no name, but better than nothing).
-                add(found, name.empty() ? entry.name + "." : name + ".",
+                // Its own name, unless it has none that can be read; then the
+                // folder's (a title ID folder's name is no name, but better
+                // than nothing).
+                add(found, name_to_show({name, entry.name}) + ".",
                     {path + "/cover.png", path + "/cover.jpg"});
             continue;
         }
@@ -1302,7 +1717,7 @@ bool ps3_game(const EmulatorApp &app, const std::string &path, bool folder, Titl
         if (read_param_sfo(bytes, &info))
         {
             rom->serial = info.id;
-            name = info.name;
+            name = name_to_show({info.name, name});
         }
         name += "."; // so that all of it is kept as the name
         rom->rom = sfo;
@@ -1322,8 +1737,36 @@ bool ps3_game(const EmulatorApp &app, const std::string &path, bool folder, Titl
     return true;
 }
 
+// Whether a folder is one for the discs of any console, or in one: a drive's
+// "games", which PS5SX3 looks in as well. Not its own of that name.
+bool of_any_console(const EmulatorApp &app, std::string_view dir)
+{
+    const std::string own = app.data + "/games";
+    for (int i = 0; i < 2; ++i)
+    {
+        if (lower(file_of(dir)) == "games")
+            return dir != own;
+        const std::string_view above = folder_of(dir);
+        dir = above.substr(0, above.empty() ? 0 : above.size() - 1);
+    }
+    return false;
+}
+
+// Whether a disc image is a PS3's.
+bool is_ps3_disc(const std::string &file)
+{
+    std::FILE *in = std::fopen(file.c_str(), "rb");
+    if (in == nullptr)
+        return false;
+    OnDisc folder;
+    const bool found = find_on_disc(in, "PS3_GAME", &folder);
+    std::fclose(in);
+    return found;
+}
+
 // One folder's games for PS5SX3: the folder itself when it is a disc's, or
-// the disc folders and disc images in it.
+// the disc folders and disc images in it. Where another console's images may
+// be among those, each is asked what it is, as PS5SX3 does.
 int add_ps3_folder(Emulator &emulator, std::size_t app_index, const std::string &dir,
                    const std::string &system, std::vector<Title> *roms)
 {
@@ -1331,8 +1774,7 @@ int add_ps3_folder(Emulator &emulator, std::size_t app_index, const std::string 
         return 0;
     const EmulatorApp &app = emulator.apps[app_index];
     // By the path in small letters: a drive's file system takes PS3/ and
-    // ps3/ for one folder (and gives each its own inode number, so the two
-    // do not tell as one), and PS5SX3's list names it either way.
+    // ps3/ for one folder, and PS5SX3's list names it either way.
     std::unordered_set<std::string> listed;
     for (const Title &rom : *roms)
     {
@@ -1350,10 +1792,21 @@ int add_ps3_folder(Emulator &emulator, std::size_t app_index, const std::string 
         add(dir, true);
     else
     {
+        const bool any = of_any_console(app, dir);
+        std::unordered_set<std::string> others; // the discs another emulator has
+        for (const Title &rom : *roms)
+        {
+            if (any && rom.system != kPs3)
+                others.insert(rom.path);
+        }
         for (const save::DirectoryEntry &entry : save::list_directory(dir))
         {
-            if (entry.name.front() != '.')
-                add(dir + "/" + entry.name, entry.directory);
+            const std::string path = dir + "/" + entry.name;
+            if (entry.name.front() == '.' ||
+                (any && !entry.directory && extension_of(path) == "iso" &&
+                 (others.count(path) != 0 || !is_ps3_disc(path))))
+                continue;
+            add(path, entry.directory);
         }
     }
     const int added = place_games(emulator, found, roms);
@@ -1361,12 +1814,17 @@ int add_ps3_folder(Emulator &emulator, std::size_t app_index, const std::string 
     return added;
 }
 
+// One folder's games for an emulator of its own kind; for Porpoise or PS5SX2,
+// its discs (system: the player's choice, or empty to tell from each disc).
+// Games already listed are skipped. of_one_game: see add_switch_folder.
 int add_app_folder(Emulator &emulator, std::size_t app_index, const std::string &dir,
-                   const std::string &system, std::vector<Title> *roms)
+                   const std::string &system, std::vector<Title> *roms, bool of_one_game = false)
 {
     const std::string &key = emulator.apps[app_index].key;
-    if (key == "psswanstation" || key == "eden")
-        return add_file_folder(emulator, app_index, dir, system, roms);
+    if (key == "psswanstation")
+        return add_swan_folder(emulator, app_index, dir, system, roms);
+    if (plays_switch(key))
+        return add_switch_folder(emulator, app_index, dir, system, roms, of_one_game);
     if (key == "ps5sx3")
         return add_ps3_folder(emulator, app_index, dir, system, roms);
     if (key == "ps5x360")
@@ -1399,7 +1857,8 @@ int add_app_folder(Emulator &emulator, std::size_t app_index, const std::string 
         if (porpoise != nintendo)
             continue;
         rom.system = !system.empty() ? system : porpoise ? disc.system : std::string(kPs2);
-        rom.name = !disc.title.empty() ? disc.title : rom_display_name(entry.name);
+        // A disc's own name can say its release as a file's does ("(USA)").
+        rom.name = rom_display_name(!disc.title.empty() ? disc.title + "." : entry.name);
         // Porpoise keeps the covers it downloads by the disc's ID.
         if (porpoise && !disc.id.empty())
         {
@@ -1424,17 +1883,29 @@ int add_app_folder(Emulator &emulator, std::size_t app_index, const std::string 
     return added;
 }
 
+// A game whose file is called as any game's could be ("disc.cue") is called
+// what its folder is, as its box art is (art_stem).
+void name_by_folder(const Emulator &emulator, Title *rom)
+{
+    const std::string file(stem_of(file_of(rom->path)));
+    const std::string folder = art_stem(rom->path);
+    if (folder != file && lower(rom->name) == lower(file) &&
+        system_of_folder(folder, emulator).empty())
+        rom->name = rom_display_name(folder + ".", rom->system);
+}
+
 // A folder and the folders in it, one level down: a subfolder named for
-// another system (roms/gba) is not this emulator's.
+// another system (roms/gba) is not this emulator's. own: one of the folders the
+// emulator looks in by itself, not one the player added in ORION.
 int add_app_tree(Emulator &emulator, std::size_t app_index, const std::string &path,
-                 const std::string &system, std::vector<Title> *roms)
+                 const std::string &system, std::vector<Title> *roms, bool own = false)
 {
     int added = add_app_folder(emulator, app_index, path, system, roms);
     const std::vector<std::string> plays = known_systems(emulator, emulator.apps[app_index].key);
     for (const save::DirectoryEntry &entry : save::list_directory(path))
     {
         if (!entry.directory || entry.name.front() == '.' ||
-            (emulator.apps[app_index].key == "eden" && switch_add_on_folder(entry.name)))
+            (plays_switch(emulator.apps[app_index].key) && switch_add_on_folder(entry.name)))
             continue;
         std::string inner = system;
         const std::string named = system_of_folder(entry.name, emulator);
@@ -1445,32 +1916,35 @@ int add_app_tree(Emulator &emulator, std::size_t app_index, const std::string &p
             if (inner.empty())
                 inner = named;
         }
-        added += add_app_folder(emulator, app_index, path + "/" + entry.name, inner, roms);
+        const std::size_t before = roms->size();
+        added += add_app_folder(emulator, app_index, path + "/" + entry.name, inner, roms,
+                                own && named.empty());
+        for (std::size_t i = before; i < roms->size(); ++i)
+            name_by_folder(emulator, &(*roms)[i]);
     }
     return added;
 }
 
-// PS5-ECAM's games: the list it keeps (read_ecam_library), then whatever its
-// sides' folders (ps5cemu.json) hold that it has not listed yet.
 // ProsperoEden's games: the Switch folder its settings name
 // (config/prosperoeden.json, "game_files"), and its own roms folder.
+// EglantinePS5 is made from it and keeps its settings the same way; of the
+// folder they name only its roms folder holds games.
 void add_eden_games(Emulator &emulator, std::size_t index, const std::string &data,
-                    std::vector<Title> *roms)
+                    const std::string &settings, std::vector<Title> *roms)
 {
+    const bool eden = emulator.apps[index].key == "eden";
     std::vector<std::string> folders = {data + "/roms"};
     std::string text;
     json::Value root;
-    if (save::read_file(data + "/config/prosperoeden.json", &text, kMaxInfo) &&
+    if (save::read_file(data + "/config/" + settings, &text, kMaxInfo) &&
         json::parse(text, &root) && root.is_object())
     {
-        std::string files = root["game_files"].string_or("");
-        while (files.size() > 1 && files.back() == '/')
-            files.pop_back();
+        const std::string files = without_last_slash(root["game_files"].string_or(""));
         // Its data folder as the game folder holds everything it keeps (its
         // add-ons, its system files): only roms in it are games, and those
         // are listed already.
         if (!files.empty() && files != data && files != folders.front())
-            folders.insert(folders.begin(), files);
+            folders.insert(folders.begin(), eden ? files : files + "/roms");
     }
     for (const std::string &folder : folders)
     {
@@ -1479,71 +1953,37 @@ void add_eden_games(Emulator &emulator, std::size_t index, const std::string &da
         std::vector<std::string> &own = emulator.apps[index].folders;
         if (std::find(own.begin(), own.end(), folder) == own.end())
             own.push_back(folder);
-        add_app_tree(emulator, index, folder, kSwitch, roms);
+        add_app_tree(emulator, index, folder, eden ? kSwitch : "", roms);
     }
 }
 
 // PS5SX3's games: the list it keeps of the games it has seen
-// (config/games.yml, "<ID>: <folder>/" a line), then its games folder, the
-// game folders its settings name (config/disc-game-folders.txt, "folder="
-// lines) and a drive's PS3 folder.
-void add_ps5sx3_games(Emulator &emulator, std::size_t index, const std::string &data,
-                      std::vector<Title> *roms)
+// (config/games.yml, "<ID>: <folder>/" a line), then the folders it looks in.
+void add_ps5sx3_games(Emulator &emulator, std::size_t index, std::vector<Title> *roms)
 {
-    const auto lines = [](const std::string &text, const auto &each)
+    for (const std::string &line : lines_of(emulator.apps[index].data + "/config/games.yml"))
     {
-        std::size_t at = 0;
-        while (at < text.size())
-        {
-            const std::size_t end = std::min(text.find('\n', at), text.size());
-            each(trim(std::string_view(text).substr(at, end - at)));
-            at = end + 1;
-        }
-    };
-    const auto bare = [](std::string path)
-    {
-        while (path.size() > 1 && path.back() == '/')
-            path.pop_back();
-        return path;
-    };
-    std::string text;
-    if (save::read_file(data + "/config/games.yml", &text, kMaxInfo))
-    {
-        lines(text,
-              [&](const std::string &line)
-              {
-                  const std::size_t colon = line.find(": ");
-                  if (colon == std::string::npos || line.front() == '#')
-                      return;
-                  const std::string folder = bare(trim(std::string_view(line).substr(colon + 2)));
-                  if (is_folder(folder + "/PS3_GAME"))
-                      add_ps3_folder(emulator, index, folder, kPs3, roms);
-              });
+        const std::size_t colon = line.find(": ");
+        if (colon == std::string::npos || line.front() == '#')
+            continue;
+        const std::string folder =
+            without_last_slash(trim(std::string_view(line).substr(colon + 2)));
+        if (is_folder(folder + "/PS3_GAME"))
+            add_ps3_folder(emulator, index, folder, kPs3, roms);
     }
-    std::vector<std::string> folders = emulator.apps[index].folders;
-    if (save::read_file(data + "/config/disc-game-folders.txt", &text, kMaxInfo))
-    {
-        lines(text,
-              [&](const std::string &line)
-              {
-                  if (line.rfind("folder=", 0) == 0 && line.size() > 7)
-                      folders.push_back(bare(line.substr(7)));
-              });
-    }
-    emulator.apps[index].folders.clear();
-    for (const std::string &folder : distinct_folders(folders))
-    {
-        emulator.apps[index].folders.push_back(folder);
+    const std::vector<std::string> folders = emulator.apps[index].folders;
+    for (const std::string &folder : folders)
         add_app_tree(emulator, index, folder, kPs3, roms);
-    }
 }
 
+// PS5-ECAM's games: the list it keeps (read_ecam_library), then whatever its
+// sides' folders (ps5cemu.json) hold that it has not listed yet.
 void add_ecam_games(Emulator &emulator, std::size_t index, const std::string &data,
-                    std::vector<Title> *roms)
+                    std::vector<Title> *roms, const std::string &drives, SwappedDrives *swapped)
 {
     std::string text;
     if (save::read_file(data + "/library.json", &text, kMaxPlaylist))
-        read_ecam_library(emulator, text, data, roms);
+        read_ecam_library(emulator, text, data, roms, drives, swapped);
     json::Value root;
     if (!save::read_file(data + "/ps5cemu.json", &text, kMaxInfo) || !json::parse(text, &root) ||
         !root.is_object())
@@ -1573,6 +2013,71 @@ std::span<const KnownEmulator> known_emulators()
     return kKnownEmulators;
 }
 
+namespace
+{
+
+// How an emulator is told by its title.
+struct EmulatorSigns
+{
+    const char *key;
+    std::string_view names; // one of these in the title's name, any case
+    std::string_view ids;   // the title IDs its releases have
+    std::string_view about; // what a tile with such an ID is called when the player renamed it
+};
+constexpr EmulatorSigns kEmulatorSigns[] = {
+    {"porpoise", "porpoise", "PPSA99764", "cube wii nintendo"},
+    {"ps5sx2", "ps5sx2 pcsx2", "PPSA99203", "ps2 playstation sx2"},
+    {"ecam", "ps5cemu", "PPSA99360", "cemu wii 3ds playtendo nintendo switch"},
+    {"psswanstation", "swanstation", "PPSA99248", "ps1 psx playstation swan duckstation"},
+    // The original, its new ID, DarkEden and the Switch UI: they share one
+    // data folder.
+    {"eden", "prosperoeden darkeden", "PPSA99008 PPSA99016 PPSA99017 PPSA99186",
+     "eden switch nintendo yuzu"},
+    {"mariachii", "mariachii", "PPSA99021", "mariachi switch nintendo"},
+    {"eglantine", "eglantineps5", "PPSA98515", "eglantine eden switch nintendo"},
+    {"ps5x360", "ps5x360", "PPSA50011", "360 xbox"},
+};
+
+// Whether a text has one of the words, a space between two of them.
+bool has_any(std::string_view text, std::string_view words)
+{
+    while (!words.empty())
+    {
+        const std::size_t end = std::min(words.find(' '), words.size());
+        if (text.find(words.substr(0, end)) != std::string_view::npos)
+            return true;
+        words.remove_prefix(std::min(end + 1, words.size()));
+    }
+    return false;
+}
+
+// Whether a name has a word by itself: "ecam" is in the middle of "became".
+bool has_word(std::string_view name, std::string_view word)
+{
+    const auto letter = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0; };
+    for (std::size_t at = name.find(word); at != std::string_view::npos;
+         at = name.find(word, at + 1))
+    {
+        const std::size_t end = at + word.size();
+        if ((at == 0 || !letter(name[at - 1])) && (end == name.size() || !letter(name[end])))
+            return true;
+    }
+    return false;
+}
+
+// Whether a title is a build of an emulator whose name is a word like any
+// other: called that alone, or that and what it runs on ("Dolphin PS5"). A
+// game may begin with it too ("Dolphin Cove").
+bool is_build_of(std::string_view name, std::string_view emulator)
+{
+    if (name.substr(0, emulator.size()) != emulator)
+        return false;
+    const std::string rest = trim(name.substr(emulator.size()));
+    return rest.empty() || has_any(rest, "ps5 emu canary");
+}
+
+} // namespace
+
 std::string emulator_key(const Title &title)
 {
     // A folder app, or one installed as a package (RecompStore and the like
@@ -1581,39 +2086,40 @@ std::string emulator_key(const Title &title)
         return "";
     if (is_retroarch(title))
         return "retroarch";
-    // The title IDs they ship with, for a tile renamed or a build named
-    // otherwise: ProsperoEden's two (the original and its Switch UI, one data
-    // folder between them) and the others as their releases have them.
-    static constexpr std::pair<std::string_view, const char *> kShippedIds[] = {
-        {"PPSA99008", "eden"},   {"PPSA99186", "eden"},          {"PPSA99764", "porpoise"},
-        {"PPSA99203", "ps5sx2"}, {"PPSA99248", "psswanstation"}, {"PPSA99360", "ecam"},
-        {"PPSA50011", "ps5x360"}};
-    for (const auto &[id, key] : kShippedIds)
+    // By its own name, whatever the player calls it.
+    const std::string name = lower(title.own_name.empty() ? title.name : title.own_name);
+    const auto holds = [&title](const char *file)
     {
-        if (title.id == id)
-            return key;
-    }
-    const std::string name = lower(title.name);
+        struct stat info = {};
+        return ::stat((title.path + "/" + file).c_str(), &info) == 0 && S_ISREG(info.st_mode);
+    };
     // PS5SX3 shares its title ID (PPSA99303) with another RPCS3 port, which
     // keeps its games otherwise: its name or the helper only it ships tells.
-    struct stat helper = {};
-    if (name.find("ps5sx3") != std::string::npos ||
-        (::stat((title.path + "/PS5SX3Helper.elf").c_str(), &helper) == 0 &&
-         S_ISREG(helper.st_mode)))
-        return "ps5sx3";
-    if (name.find("porpoise") != std::string::npos || name.find("dolphin") != std::string::npos ||
-        is_folder(title.path + "/porpoise"))
+    // The tiles it puts on the home screen for a game are copies of it with a
+    // title ID each, and start that game alone.
+    if (name.find("ps5sx3") != std::string::npos || holds("PS5SX3Helper.elf"))
+        return holds("ps5sx3-game-tile.txt") || holds("ps5sx3-disc-tile.txt") ? "" : "ps5sx3";
+    if (is_build_of(name, "dolphin") || is_folder(title.path + "/porpoise"))
         return "porpoise";
-    if (name.find("ps5sx2") != std::string::npos || name.find("pcsx2") != std::string::npos)
-        return "ps5sx2";
-    if (name.find("ecam") != std::string::npos || name.find("ps5cemu") != std::string::npos)
+    if (has_word(name, "ecam"))
         return "ecam";
-    if (name.find("swanstation") != std::string::npos)
-        return "psswanstation";
-    if (name.find("prosperoeden") != std::string::npos)
-        return "eden";
-    if (name.find("ps5x360") != std::string::npos || name.find("xenia") != std::string::npos)
+    if (is_build_of(name, "xenia"))
         return "ps5x360";
+    for (const EmulatorSigns &signs : kEmulatorSigns)
+    {
+        if (has_any(name, signs.names))
+            return signs.key;
+    }
+    // The title IDs their releases have. Nobody hands those out: a game whose
+    // maker took one of them is no emulator, so the name has to speak of one
+    // too, where there is a name.
+    const bool unnamed = name.empty() || name == lower(title.id);
+    for (const EmulatorSigns &signs : kEmulatorSigns)
+    {
+        if (has_any(signs.ids, title.id) &&
+            (unnamed || has_any(name, signs.about) || has_any(name, "emulat")))
+            return signs.key;
+    }
     return "";
 }
 
@@ -1718,25 +2224,11 @@ bool stfs_package(std::string_view head, std::string *title_id, std::string *nam
                 break;
             if (c >= 0xD800 && c <= 0xDFFF)
                 c = '?'; // a surrogate pair: no game's name was seen to need one
-            if (c < 0x80)
-                out += static_cast<char>(c);
-            else if (c < 0x800)
-            {
-                out += static_cast<char>(0xC0 | (c >> 6));
-                out += static_cast<char>(0x80 | (c & 0x3F));
-            }
-            else
-            {
-                out += static_cast<char>(0xE0 | (c >> 12));
-                out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-                out += static_cast<char>(0x80 | (c & 0x3F));
-            }
+            append_codepoint(&out, c);
         }
         return out;
     };
-    *name = text_at(0x411);
-    if (name->empty())
-        *name = text_at(0x1691);
+    *name = name_to_show({text_at(0x411), text_at(0x1691)});
     return true;
 }
 
@@ -1769,37 +2261,128 @@ std::string cover_id(const Title &game)
 {
     if (!game.serial.empty() || game.system != kXbox360)
         return game.serial;
-    return xbox360_title_id(game.path);
+    return xbox360_title_id(first_file(game.path, game.set.get()));
 }
+
+namespace
+{
+
+// A file's name that says what is in it and not which game it is: what a
+// game kept in a folder of its own is often called there.
+bool is_shared_name(std::string_view file)
+{
+    const std::string extension = extension_of(file);
+    const std::string name = lower(stem_of(file));
+    // What its maker calls it on every disc, or beside its updates.
+    if ((name == "title" && extension == "tmd") || (name == "eboot" && extension == "pbp") ||
+        (name == "default" && (extension == "xex" || extension == "xbe")) ||
+        ((name == "base" || name == "main") && extension == "nup"))
+        return true;
+    constexpr std::string_view kNames[] = {"disc", "disk", "game", "image"};
+    constexpr std::string_view kDiscs[] = {"iso", "gdi", "cue", "chd", "cso", "bin",  "img", "ccd",
+                                           "mds", "cdi", "m3u", "rvz", "gcm", "wbfs", "nup"};
+    return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames) &&
+           std::find(std::begin(kDiscs), std::end(kDiscs), extension) != std::end(kDiscs);
+}
+
+} // namespace
 
 std::string art_stem(std::string_view rom)
 {
-    const std::size_t slash = rom.rfind('/');
-    const std::string_view file = slash == std::string_view::npos ? rom : rom.substr(slash + 1);
-    const std::size_t dot = file.rfind('.');
-    const std::string_view stem =
-        dot == std::string_view::npos || dot == 0 ? file : file.substr(0, dot);
-    const std::string name = lower(file);
-    // A PS3 disc folder's game: <game>/PS3_GAME/PARAM.SFO, kept by <game>.
-    if (constexpr std::string_view inner = "/PS3_GAME/PARAM.SFO";
-        rom.size() > inner.size() && rom.substr(rom.size() - inner.size()) == inner)
+    // The folder the game is kept in, where that one has its name.
+    std::string_view folder;
+    const auto inside = [&](std::string_view inner)
     {
-        const std::string_view game = rom.substr(0, rom.size() - inner.size());
-        const std::size_t before = game.rfind('/');
-        return std::string(before == std::string_view::npos ? game : game.substr(before + 1));
-    }
-    if ((name != "title.tmd" && name != "default.xex" && name != "game.iso") ||
-        slash == std::string_view::npos || slash == 0)
-        return std::string(stem);
-    const std::size_t before = rom.rfind('/', slash - 1);
-    return std::string(before == std::string_view::npos
-                           ? rom.substr(0, slash)
-                           : rom.substr(before + 1, slash - before - 1));
+        if (rom.size() <= inner.size() || lower(rom.substr(rom.size() - inner.size())) != inner)
+            return false;
+        folder = rom.substr(0, rom.size() - inner.size());
+        return true;
+    };
+    const std::string_view file = file_of(rom);
+    const std::string in_code = lower("/code/" + std::string(file));
+    // A PS3 disc folder's game (<game>/PS3_GAME/PARAM.SFO), an unpacked Switch 2
+    // game (<game>/exefs/main), an unpacked Wii U game
+    // (<game>/code/<whatever>.rpx), and a file called as any other is.
+    if (!inside("/ps3_game/param.sfo") && !inside("/base/exefs/main") && !inside("/exefs/main") &&
+        !(extension_of(file) == "rpx" && inside(in_code)) && is_shared_name(file))
+        folder = rom.substr(0, rom.size() - file.size() - (rom.size() > file.size() ? 1 : 0));
+    return std::string(folder.empty() ? stem_of(file) : file_of(folder));
 }
 
-std::string ps5sx2_launch_note(const std::string &game)
+std::string art_file_name(const Title &game)
 {
-    return game + "\n";
+    const std::string_view file = file_of(game.rom);
+    const std::string stem = art_stem(game.rom);
+    if (stem == stem_of(file))
+        return std::string(file);
+    // Its folder's name says the release as well ("Moon Garden (USA)"), where
+    // it is the game's name at all: a PS3 game's is often its serial, and the
+    // name shown is the one in its PARAM.SFO.
+    const std::string shown = art_key(game.name);
+    const bool folders = shown == art_key(stem) || shown == art_key(stem_of(file));
+    return (folders ? stem : game.name) + "." + extension_of(file);
+}
+
+std::string note_file(const EmulatorApp &app)
+{
+    if (app.key == "ps5sx2")
+        return "/data/PCSX2/logs/disc-launch.txt";
+    if (app.key == "mariachii")
+        return std::string(kMariachiiData) + "/launch.txt";
+    return app.key == "ps5sx3" ? app.data + "/logs/disc-launch.txt" : std::string();
+}
+
+std::string start_note(const EmulatorApp &app, const Title &game, const std::string &rom,
+                       const std::string &mounts)
+{
+    // Each of them reads its note once it sees the console's folders as they
+    // are: its own is not /app0 any more.
+    std::string file = rom.rfind("/app0/", 0) == 0 ? app.root + rom.substr(5) : rom;
+    if (file.empty() || file.find_first_of("\r\n") != std::string::npos)
+        return "";
+    if (app.key == "ps5sx2")
+        return file + "\n";
+    if (app.key == "mariachii")
+    {
+        // An unpacked game is its folder. More than 511 bytes it does not read,
+        // and by an empty note it starts the game that was played last.
+        constexpr std::string_view kProgram = "/exefs/main";
+        if (file.ends_with(kProgram))
+            file.resize(file.size() - kProgram.size());
+        return file.empty() || file.size() > 511 ? std::string() : file + "\n";
+    }
+    if (app.key != "ps5sx3" || !app.starts_games)
+        return "";
+    // A disc's folder or its image, by the name it has in one of PS5SX3's
+    // folders, the game's serial (its settings are kept by it), its title, and
+    // that folder, spelled as PS5SX3 does. None for a game that is in no such
+    // folder, or deeper in one: it takes that from its shelf alone.
+    if (const std::string folder = game_folder(file); !folder.empty())
+        file = folder;
+    else if (!file.ends_with(".iso") && !file.ends_with(".ISO"))
+        return "";
+    const std::string name(file_of(file));
+    const std::string dir = without_last_slash(std::string(folder_of(file)));
+    struct stat here = {};
+    if (name.empty() || name.find("..") != std::string::npos ||
+        name.find('\\') != std::string::npos || ::stat(dir.c_str(), &here) != 0)
+        return "";
+    for (const std::string &folder : ps5sx3_folders(app.data, mounts))
+    {
+        struct stat info = {};
+        if (path_key(folder, mounts) != path_key(dir, mounts) ||
+            ::stat(folder.c_str(), &info) != 0 || info.st_dev != here.st_dev ||
+            info.st_ino != here.st_ino)
+            continue;
+        std::string title = game.name;
+        std::replace_if(
+            title.begin(), title.end(), [](char c) { return c == '\r' || c == '\n'; }, ' ');
+        // The first of them is its own games folder, which needs no name.
+        const std::string text = name + "\n" + game.serial + "\n" + title + "\n" +
+                                 (folder == app.data + "/games" ? "" : folder) + "\n";
+        return text.size() > 1023 ? std::string() : text; // what it reads of it
+    }
+    return "";
 }
 
 std::vector<std::string> known_systems(const Emulator &emulator, std::string_view key)
@@ -1814,6 +2397,10 @@ std::vector<std::string> known_systems(const Emulator &emulator, std::string_vie
         return {kPs1};
     if (key == "eden")
         return {kSwitch};
+    if (key == "mariachii")
+        return {kSwitch2};
+    if (key == "eglantine")
+        return {kSwitch, kSwitch2};
     if (key == "ps5x360")
         return {kXbox360};
     if (key == "ps5sx3")
@@ -1859,7 +2446,7 @@ std::unordered_map<std::string, std::string> eden_covers(const std::string &data
 }
 
 int read_ecam_library(Emulator &emulator, std::string_view text, const std::string &data_dir,
-                      std::vector<Title> *roms)
+                      std::vector<Title> *roms, const std::string &drives, SwappedDrives *swapped)
 {
     std::size_t index = emulator.apps.size();
     for (std::size_t i = 0; i < emulator.apps.size(); ++i)
@@ -1877,7 +2464,7 @@ int read_ecam_library(Emulator &emulator, std::string_view text, const std::stri
     std::unordered_map<std::string, std::size_t> listed;
     for (std::size_t i = 0; i < roms->size(); ++i)
         listed.emplace((*roms)[i].id, i);
-    FolderIndex files;
+    FolderIndex files(drives);
     const auto cover_for = [&](const char *side, const json::Value &item)
     {
         const std::string covers = data_dir + "/covers";
@@ -1905,11 +2492,11 @@ int read_ecam_library(Emulator &emulator, std::string_view text, const std::stri
     {
         for (const json::Value &item : root[side.side].elements())
         {
-            std::string path = item["path"].string_or("");
-            if (path.empty() || path.size() > 1024)
+            const std::string file = item["path"].string_or("");
+            if (file.empty() || file.size() > 1024)
                 continue;
-            if (path.rfind("/app0/", 0) == 0)
-                path = app.root + path.substr(5);
+            const std::string path =
+                file.rfind("/app0/", 0) == 0 ? app.root + file.substr(5) : file;
             const std::string id = rom_id(path);
             const auto known = listed.find(id);
             if (known != listed.end())
@@ -1921,23 +2508,30 @@ int read_ecam_library(Emulator &emulator, std::string_view text, const std::stri
             listed.emplace(id, kNew);
             // As with RetroArch's lists: a game deleted since (its folder is
             // there, the file is not) is left out.
-            struct stat info = {};
-            if (files.folder_of(path) && !files.has(path) && ::stat(path.c_str(), &info) != 0)
+            std::string elsewhere;
+            if (!still_listed(files, path, swapped, &elsewhere))
                 continue;
             Title rom;
             rom.rom = path;
             rom.id = id;
             rom.path = path;
             rom.system = side.system;
-            const std::string name = item["name"].string_or("");
-            rom.name = !name.empty() ? name : rom_display_name(path.substr(path.rfind('/') + 1));
+            rom.name =
+                name_to_show({item["name"].string_or(""),
+                              rom_display_name(path.substr(path.rfind('/') + 1), side.system)});
             rom.icon = cover_for(side.side, item);
             rom.serial = item["gameId"].string_or("");
             rom.launcher = app.title_id;
             rom.category = Category::game;
             rom.platform = Platform::unknown;
             rom.source = Source::image;
-            found.push_back(std::move(rom));
+            if (elsewhere.empty())
+                found.push_back(std::move(rom));
+            else
+            {
+                move_to_slot(&rom, elsewhere);
+                swapped->elsewhere(file, std::move(rom), true);
+            }
         }
     }
     const int added = place_games(emulator, found, roms);
@@ -1945,8 +2539,38 @@ int read_ecam_library(Emulator &emulator, std::string_view text, const std::stri
     return added;
 }
 
+std::size_t archive_end(std::string_view path)
+{
+    // The last three are archives to newer versions of RetroArch only.
+    constexpr std::string_view kArchives[] = {".zip", ".7z", ".apk", ".rar", ".zst", ".bz2"};
+    for (std::size_t at = path.find('#'); at != std::string_view::npos; at = path.find('#', at + 1))
+    {
+        const std::size_t length = std::min<std::size_t>(at, 4);
+        const std::string before = lower(path.substr(at - length, length));
+        for (const std::string_view archive : kArchives)
+        {
+            if (at > archive.size() && before.ends_with(archive))
+                return at;
+        }
+    }
+    return std::string_view::npos;
+}
+
+std::string_view archive_member(std::string_view path)
+{
+    const std::size_t end = archive_end(path);
+    return end == std::string_view::npos ? std::string_view() : path.substr(end);
+}
+
+bool is_archive_mate(const Title &title, const Title &game)
+{
+    const std::string_view member = archive_member(title.rom);
+    return !member.empty() && title.path == game.path && member != archive_member(game.rom);
+}
+
 int read_retroarch_playlist(Emulator &emulator, std::string_view text, const std::string &name,
-                            std::vector<Title> *roms)
+                            std::vector<Title> *roms, const std::string &drives,
+                            SwappedDrives *swapped)
 {
     EmulatorApp *app = nullptr;
     for (EmulatorApp &candidate : emulator.apps)
@@ -1990,24 +2614,18 @@ int read_retroarch_playlist(Emulator &emulator, std::string_view text, const std
     };
     const std::string system = system_of_folder(stem(name), emulator);
     const std::string default_core = root["default_core_path"].string_or("");
-    const std::string scanned = root["scan_content_dir"].string_or("");
-    if (!scanned.empty() &&
-        std::find(app->folders.begin(), app->folders.end(), scanned) == app->folders.end())
-        app->folders.push_back(scanned);
 
     std::unordered_set<std::string> listed;
-    // The games already listed from a drive slot, by their path without it.
-    std::unordered_map<std::string, std::size_t> on_drives; // tail: index in *roms
+    DriveGames on_drives(drives); // places in *roms, and after those in found
     for (std::size_t i = 0; i < roms->size(); ++i)
     {
         const Title &rom = (*roms)[i];
         listed.insert(rom.id);
-        if (const std::string tail = drive_tail(rom.path); !tail.empty())
-            on_drives.emplace(tail, i);
+        on_drives.add(rom, i);
     }
     std::vector<Title> found;
-    std::unordered_map<std::string, std::size_t> found_on_drives; // tail: index in found
-    FolderIndex folders;
+    FolderIndex folders(drives);
+    const std::unordered_set<std::string> several = archives_of_several(root["items"]);
     // The folder RetroArch scanned to make the playlist: one of its own.
     if (const std::string scanned = root["scan_content_dir"].string_or("");
         !scanned.empty() && scanned.front() == '/' &&
@@ -2027,8 +2645,9 @@ int read_retroarch_playlist(Emulator &emulator, std::string_view text, const std
             rom.system = core_system(item["core_path"].string_or(""));
         if (rom.system.empty())
             rom.system = system;
-        // An archive's member ("game.zip#game.sfc") is RetroArch's to open.
-        const std::string file = rom.rom.substr(0, rom.rom.find('#'));
+        // The file on the drive: for a game inside an archive, which is
+        // RetroArch's to open, the archive.
+        const std::string file = rom.rom.substr(0, archive_end(rom.rom));
         // A playlist of several systems ("usb0.lpl", its cores "DETECT")
         // names none: the game's folder may ("/mnt/usb0/psp/...").
         if (rom.system.empty())
@@ -2052,47 +2671,114 @@ int read_retroarch_playlist(Emulator &emulator, std::string_view text, const std
         rom.path = file.rfind("/app0/", 0) == 0 ? app->root + file.substr(5) : file;
         // A game deleted since RetroArch listed it (its folder is there, the
         // file is not) is not listed; one on a drive not plugged in still is.
-        // The folder is listed once; a stat only for a name not in it (a
-        // drive that ignores case).
-        {
-            struct stat info = {};
-            if (folders.folder_of(rom.path) && !folders.has(rom.path) &&
-                ::stat(rom.path.c_str(), &info) != 0)
-                continue;
-        }
+        // One that is at another slot may be either: that is told at the end,
+        // by where it was listed. In RetroArch's own folder that is no slot
+        // but /app0, so it was deleted.
+        std::string elsewhere;
+        if (!still_listed(folders, rom.path, swapped, &elsewhere))
+            continue;
         const std::string label = item["label"].string_or("");
         // Labels have no extension; the dot keeps rom_display_name from
         // taking one off ("Super Mario Bros. 3").
-        rom.name = rom_display_name(label.empty() ? file.substr(file.rfind('/') + 1) : label + ".");
+        rom.name = name_to_show({label.empty() ? label : rom_display_name(label + ".", rom.system),
+                                 rom_display_name(file.substr(file.rfind('/') + 1), rom.system)});
+        name_by_folder(emulator, &rom);
+        // The label says which disc it is where the file does not ("cd2.bin").
+        if (const std::string part = later_part(label); !part.empty() && game_part(rom.rom).empty())
+            rom.name += " " + part;
         rom.launcher = app->title_id;
         rom.category = Category::game;
         rom.platform = Platform::unknown;
         rom.source = Source::image;
-        // The same game listed from another slot of the same drive: one copy,
-        // the one whose folder is there now.
-        if (const std::string tail = drive_tail(rom.path); !tail.empty())
+        const bool alone = several.count(file) == 0;
+        if (!elsewhere.empty())
         {
-            Title *other = nullptr;
-            if (const auto at = on_drives.find(tail); at != on_drives.end())
-                other = &(*roms)[at->second];
-            else if (const auto mine = found_on_drives.find(tail); mine != found_on_drives.end())
-                other = &found[mine->second];
-            if (other != nullptr)
-            {
-                if (!folders.folder_of(other->path) && folders.folder_of(rom.path))
-                {
-                    other->path = rom.path;
-                    other->rom = rom.rom;
-                }
-                continue;
-            }
-            found_on_drives.emplace(tail, found.size());
+            move_to_slot(&rom, elsewhere);
+            swapped->elsewhere(file, std::move(rom), alone);
+            continue;
         }
+        // The same drive at another slot: a game is one entry, and what is
+        // listed of its file is where the drive is now.
+        if (folders.folder_of(rom.path))
+        {
+            for (const std::size_t place : on_drives.of_file(rom))
+            {
+                Title &other = place < roms->size() ? (*roms)[place] : found[place - roms->size()];
+                if (!folders.folder_of(other.path))
+                    move_to_slot(&other, rom.path);
+            }
+        }
+        if (on_drives.lists(rom, alone))
+            continue;
+        on_drives.add(rom, roms->size() + found.size());
         found.push_back(std::move(rom));
     }
     const int added = place_games(emulator, found, roms);
     app->games += added;
     return added;
+}
+
+namespace
+{
+
+// What a core is given to start a game, file being the game's as RetroArch sees
+// it: that, or of a game that is a folder on its server the one of its files
+// that the core takes. A zipped one is every core's (RetroArch unpacks it).
+std::string file_for_core(const std::string &file, const Title &game, const Core *core)
+{
+    if (game.set == nullptr)
+        return file;
+    std::string start;
+    if (core != nullptr)
+        start = set_start(file, *game.set,
+                          [core](const std::string &ending) { return takes(*core, ending); });
+    if (start.empty())
+        start = set_start(file, *game.set, [](const std::string &ending)
+                          { return ending == "zip" || ending == "7z"; });
+    return start.empty() ? first_file(file, game.set.get()) : start;
+}
+
+} // namespace
+
+const EmulatorApp *usual_app(const Emulator &emulator, const Title &game)
+{
+    const EmulatorApp *found_by = emulator.app_of(game);
+    if (found_by != nullptr && found_by->key != "retroarch")
+        return found_by;
+    const std::string shelf = shelf_system(game.system);
+    if (found_by != nullptr &&
+        std::any_of(emulator.systems.begin(), emulator.systems.end(), [&](const System &system)
+                    { return system.name == shelf && !system.cores.empty(); }))
+        return found_by;
+    const std::vector<Player> players = players_for(emulator, game);
+    return players.empty() ? found_by : players.front().app;
+}
+
+Player usual_player(const Emulator &emulator, const Title &game, const std::string &core)
+{
+    Player player;
+    player.app = usual_app(emulator, game);
+    player.rom = game.rom;
+    if (player.app == nullptr)
+        return player;
+    if (player.app->key == "retroarch")
+    {
+        player.core = core;
+        player.key = "retroarch:" + core;
+        const auto its = std::find_if(emulator.cores.begin(), emulator.cores.end(),
+                                      [&core](const Core &one) { return one.file == core; });
+        player.rom = file_for_core(game.rom, game, its == emulator.cores.end() ? nullptr : &*its);
+        return player;
+    }
+    player.key = player.app->key;
+    if (game.set == nullptr && player.app == emulator.app_of(game))
+        return player;
+    for (Player &own : players_for(emulator, game))
+    {
+        if (own.key == player.key)
+            return std::move(own);
+    }
+    return player;
 }
 
 std::vector<Player> players_for(const Emulator &emulator, const Title &game)
@@ -2105,6 +2791,9 @@ std::vector<Player> players_for(const Emulator &emulator, const Title &game)
     const auto file_for = [&](const EmulatorApp &app)
     { return &app == found_by ? game.rom : seen_by(app, game.path); };
     const std::string ext = extension_of(game.path);
+    // What there is of a game that is a folder on its server is known once it
+    // is here: until then, every emulator that plays its system may.
+    const bool any = game.set == nullptr && is_folder_on_server(game.path, game.remote);
     if (const EmulatorApp *retroarch = emulator.app("retroarch"))
     {
         for (const Core &core : emulator.cores)
@@ -2117,36 +2806,50 @@ std::vector<Player> players_for(const Emulator &emulator, const Title &game)
             player.label = "RetroArch · " + core.name;
             player.app = retroarch;
             player.core = core.file;
-            player.rom = file_for(*retroarch);
+            player.rom = file_for_core(file_for(*retroarch), game, &core);
             players.push_back(std::move(player));
         }
     }
-    const auto standalone = [&](const char *key, const char *label, bool takes)
+    // file: the game's as the emulator sees it, where that is not what every
+    // other one would.
+    const auto standalone = [&](const char *key, const char *label, bool plays, const auto &takes,
+                                const std::string &file = {})
     {
-        const EmulatorApp *app = emulator.app(key);
-        if (app == nullptr || !takes)
+        const EmulatorApp *app = plays ? emulator.app(key) : nullptr;
+        if (app == nullptr)
             return;
         Player player;
         player.key = key;
         player.label = label;
         player.app = app;
-        player.rom = file_for(*app);
-        players.push_back(std::move(player));
+        player.rom = file.empty() ? file_for(*app) : file;
+        if (game.set != nullptr)
+            player.rom = set_start(player.rom, *game.set, takes);
+        if (game.set != nullptr ? !player.rom.empty() : any || takes(ext))
+            players.push_back(std::move(player));
     };
-    standalone("porpoise", "Porpoise",
-               (game.system == kGameCube || game.system == kWii) && porpoise_takes(ext));
-    standalone("ps5sx2", "PS5SX2", game.system == kPs2 && ps2_takes(ext));
-    standalone("psswanstation", "PSwanStation", game.system == kPs1 && swan_takes(ext));
-    standalone("eden", "ProsperoEden", game.system == kSwitch && eden_takes(ext));
-    standalone("ecam", "PS5-ECAM", ecam_takes(game.system, ext));
-    // A digital game is its package, a file with no extension.
-    standalone("ps5x360", "PS5X360",
-               game.system == kXbox360 && (ext == "iso" || ext == "xex" || ext.empty()));
+    standalone("porpoise", "Porpoise", game.system == kGameCube || game.system == kWii,
+               porpoise_takes);
     // PS5SX2 reads its launch note after its jailbreak, where /data is /data.
-    if (!players.empty() && players.back().key == "ps5sx2")
-        players.back().rom = game.path;
+    standalone("ps5sx2", "PS5SX2", game.system == kPs2, ps2_takes, game.path);
+    standalone("psswanstation", "PSwanStation", game.system == kPs1, swan_takes);
+    standalone("eden", "ProsperoEden", game.system == kSwitch, eden_takes);
+    // The program of an unpacked game is a file with no extension.
+    standalone(
+        "mariachii", "Mariachii", game.system == kSwitch2, [](const std::string &ending)
+        { return ending == "nup" || ending == "nro" || ending.empty(); }, game.path);
+    standalone("eglantine", "EglantinePS5", game.system == kSwitch || game.system == kSwitch2,
+               [](const std::string &ending)
+               { return eden_takes(ending) || ending == "nup" || ending.empty(); });
+    standalone("ecam", "PS5-ECAM", ecam_plays(game.system),
+               [&game](const std::string &ending) { return ecam_takes(game.system, ending); });
+    // A digital game is its package, a file with no extension.
+    standalone("ps5x360", "PS5X360", game.system == kXbox360, [](const std::string &ending)
+               { return ending == "iso" || ending == "xex" || ending.empty(); });
     // A disc folder's game is its PARAM.SFO here.
-    standalone("ps5sx3", "PS5SX3", game.system == kPs3 && (ext == "iso" || ext == "sfo"));
+    standalone(
+        "ps5sx3", "PS5SX3", game.system == kPs3,
+        [](const std::string &ending) { return ending == "iso" || ending == "sfo"; }, game.path);
     return players;
 }
 
@@ -2164,19 +2867,73 @@ int scan_game_folder(Emulator &emulator, const GameFolder &folder, std::vector<T
             emulator.apps[i].games += static_cast<int>(roms->size() - before);
             return added;
         }
-        std::string path = folder.path;
-        while (path.size() > 1 && path.back() == '/')
-            path.pop_back();
-        const int added = add_app_tree(emulator, i, path, folder.system, roms);
+        const int added =
+            add_app_tree(emulator, i, without_last_slash(folder.path), folder.system, roms);
         sort_systems(emulator);
         return added;
     }
     return 0;
 }
 
-Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<GameFolder> &folders,
-                        std::vector<Title> *roms)
+// One of the player's folders whose drive is at another slot than when it was
+// added, where the folder is place. Its games are listed as from the slot it
+// was added at, as a playlist's are: each is the title it was there (the
+// player's star and name for it are the title's), and follow_drives has it
+// start from where it is. What is listed from there already stays that title.
+static void scan_moved_folder(Emulator &emulator, const GameFolder &folder,
+                              const std::string &place, std::vector<Title> *roms)
 {
+    std::unordered_set<std::string> listed;
+    for (const Title &rom : *roms)
+        listed.insert(rom.id);
+    const std::size_t before = roms->size();
+    // With a copy: the tabs and the counts are for what is kept of it.
+    Emulator scratch = emulator;
+    scan_game_folder(scratch, {place, folder.system, folder.emulator}, roms);
+    const std::string added = without_last_slash(folder.path);
+    std::vector<Title> found;
+    for (std::size_t i = before; i < roms->size(); ++i)
+    {
+        Title &rom = (*roms)[i];
+        // Not one in its emulator's own folder, which is /app0 at any slot.
+        if (rom.rom == rom.path)
+        {
+            rom.path = added + rom.path.substr(place.size());
+            rom.rom = rom.path;
+            rom.id = rom_id(rom.rom);
+        }
+        if (listed.insert(rom.id).second)
+            found.push_back(std::move(rom));
+    }
+    roms->resize(before);
+    place_found(emulator, found, roms);
+}
+
+// The games that are listed where another drive is by now (SwappedDrives). They
+// come last: a game that is listed from where it is, too, stays that title.
+static void add_swapped_games(Emulator &emulator, std::vector<SwappedDrives::Game> games,
+                              std::vector<Title> *roms, const std::string &drives)
+{
+    if (games.empty())
+        return;
+    DriveGames listed(drives);
+    for (std::size_t i = 0; i < roms->size(); ++i)
+        listed.add((*roms)[i], i);
+    std::vector<Title> found;
+    for (SwappedDrives::Game &game : games)
+    {
+        if (listed.lists(game.title, game.alone))
+            continue;
+        listed.add(game.title, roms->size() + found.size());
+        found.push_back(std::move(game.title));
+    }
+    place_found(emulator, found, roms);
+}
+
+Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<GameFolder> &folders,
+                        std::vector<Title> *roms, const std::string &drives)
+{
+    SwappedDrives swapped(drives);
     Emulator emulator;
     for (const Title &title : titles)
     {
@@ -2194,7 +2951,7 @@ Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<Game
                     entry.name.rfind("content_", 0) == 0 ||
                     !save::read_file(title.path + "/playlists/" + entry.name, &text, kMaxPlaylist))
                     continue;
-                read_retroarch_playlist(emulator, text, entry.name, roms);
+                read_retroarch_playlist(emulator, text, entry.name, roms, drives, &swapped);
             }
             break;
         }
@@ -2213,37 +2970,77 @@ Emulator scan_emulators(const std::vector<Title> &titles, const std::vector<Game
             app.title_id = title.id;
             app.root = title.path;
             app.systems = known_systems(emulator, known.key);
-            // PS5SX3 has no way yet to be handed a game: it opens on its
-            // shelf, where the game is chosen.
-            app.starts_games = app.key != "retroarch" && app.key != "ps5sx3";
-            app.folders = distinct_folders(own_folders(app.key, app.root));
+            if (app.key == "ps5sx3")
+                app.data = ps5sx3_data(title.path, drives);
+            // PS5SX3 looks in its log folder for the game to start (start_note).
+            // Before its first run there is none: it opens, to set itself up.
+            app.starts_games = app.key != "ps5sx3" || is_folder(app.data + "/logs");
+            app.folders = distinct_folders(own_folders(app, drives));
             emulator.apps.push_back(std::move(app));
             const std::size_t index = emulator.apps.size() - 1;
             if (known.key == std::string_view("ps5sx3"))
             {
-                add_ps5sx3_games(emulator, index, title.path + "/rpcs3", roms);
+                add_ps5sx3_games(emulator, index, roms);
                 continue;
             }
             if (known.key == std::string_view("ecam"))
             {
-                add_ecam_games(emulator, index, kEcamData, roms);
+                add_ecam_games(emulator, index, kEcamData, roms, drives, &swapped);
                 continue;
             }
             if (known.key == std::string_view("eden"))
             {
-                add_eden_games(emulator, index, kEdenData, roms);
+                add_eden_games(emulator, index, kEdenData, "prosperoeden.json", roms);
+                continue;
+            }
+            if (known.key == std::string_view("eglantine"))
+            {
+                add_eden_games(emulator, index, kEglantineData, "eglantineps5.json", roms);
                 continue;
             }
             const std::vector<std::string> own = emulator.apps[index].folders;
             for (const std::string &folder : own)
-                add_app_tree(emulator, index, folder, "", roms);
+                add_app_tree(emulator, index, folder, "", roms, true);
         }
     }
+    // The player's folders: the ones whose drive is at another slot after the
+    // others, so that a game one of those lists from there stays that title.
+    std::vector<std::string> added;
+    added.reserve(folders.size());
     for (const GameFolder &folder : folders)
-        scan_game_folder(emulator, folder, roms);
+        added.push_back(without_last_slash(folder.path));
+    std::vector<std::pair<const GameFolder *, std::string>> moved;
+    for (std::size_t i = 0; i < folders.size(); ++i)
+    {
+        for (std::string &place : folder_places(added[i], added, drives))
+        {
+            if (place == added[i])
+                scan_game_folder(emulator, folders[i], roms);
+            else
+                moved.emplace_back(&folders[i], std::move(place));
+        }
+    }
+    for (const auto &[folder, place] : moved)
+        scan_moved_folder(emulator, *folder, place, roms);
+    emulator.places = std::move(added);
+    for (const auto &[folder, place] : moved)
+        emulator.places.push_back(place);
+    for (const EmulatorApp &app : emulator.apps)
+        emulator.places.insert(emulator.places.end(), app.folders.begin(), app.folders.end());
+    FolderIndex files(drives);
+    add_swapped_games(emulator,
+                      swapped.take([&files](const std::string &file) { return files.has(file); }),
+                      roms, drives);
     if (EmulatorApp *retroarch = emulator.apps.empty() ? nullptr : &emulator.apps.front();
         retroarch != nullptr && retroarch->key == "retroarch")
         retroarch->systems = known_systems(emulator);
+    // Settings lists the folders: one on a drive under one of its names.
+    for (EmulatorApp &app : emulator.apps)
+    {
+        std::unordered_set<std::string> listed;
+        std::erase_if(app.folders, [&](const std::string &folder)
+                      { return !listed.insert(path_key(folder, drives)).second; });
+    }
     sort_systems(emulator);
     return emulator;
 }
@@ -2302,194 +3099,20 @@ std::string read_ps1_serial(const std::string &file)
     if (in == nullptr)
         return "";
     // A .pbp keeps it in the PARAM.SFO at its start (DISC_ID).
-    const std::string text = ext == "pbp" ? read_at(in, 0, 4096) : ps1_system_cnf(in);
+    const std::string text = ext == "pbp" ? read_at(in, 0, 4096) : file_on_disc(in, "SYSTEM.CNF");
     std::fclose(in);
     return ps1_serial_in(text);
 }
 
-namespace
+std::string read_ps3_serial(const std::string &file)
 {
-
-constexpr std::size_t kSheetLimit = 64u << 10; // a sheet is a few lines of text
-
-bool is_sheet(const std::string &ext)
-{
-    return ext == "cue" || ext == "gdi" || ext == "ccd" || ext == "mds";
-}
-
-// The next word of a line, from *at on: in quotes ("Quiet Bay (Track 1).bin")
-// or bare. Empty at the line's end.
-std::string next_word(std::string_view line, std::size_t *at)
-{
-    while (*at < line.size() && (line[*at] == ' ' || line[*at] == '\t'))
-        ++*at;
-    if (*at >= line.size())
+    std::FILE *in = extension_of(file) == "iso" ? std::fopen(file.c_str(), "rb") : nullptr;
+    if (in == nullptr)
         return "";
-    if (line[*at] == '"')
-    {
-        const std::size_t open = *at + 1;
-        const std::size_t close = line.find('"', open);
-        *at = close == std::string_view::npos ? line.size() : close + 1;
-        return close == std::string_view::npos ? std::string()
-                                               : std::string(line.substr(open, close - open));
-    }
-    const std::size_t start = *at;
-    while (*at < line.size() && line[*at] != ' ' && line[*at] != '\t')
-        ++*at;
-    return std::string(line.substr(start, *at - start));
-}
-
-// A file as a sheet names it, as a name in the sheet's folder. A path on the
-// PC the sheet was made on ("C:\dumps\track 1.bin") gives its name, as the
-// emulators read it; any other name with folders is a file somewhere else,
-// and that is not the sheet's to take along: empty.
-std::string name_in_folder(std::string name)
-{
-    const bool pc = (name.size() > 2 && name[1] == ':' &&
-                     std::isalpha(static_cast<unsigned char>(name[0])) != 0) ||
-                    name.rfind("\\\\", 0) == 0;
-    const std::size_t slash = name.find_last_of("/\\");
-    if (slash != std::string::npos)
-    {
-        if (!pc)
-            return "";
-        name.erase(0, slash + 1);
-    }
-    return name == "." || name == ".." ? std::string() : name;
-}
-
-// The files a sheet names: a .cue's FILE lines (FILE "Quiet Bay.bin" BINARY),
-// a .gdi's tracks (1 0 4 2352 track01.bin 0: the fifth word).
-std::vector<std::string> sheet_files(std::string_view text, bool gdi)
-{
-    if (text.rfind("\xEF\xBB\xBF", 0) == 0)
-        text.remove_prefix(3); // the mark a Windows editor saves a sheet with
-    std::vector<std::string> names;
-    while (!text.empty())
-    {
-        const std::size_t end = text.find('\n');
-        std::string_view line = text.substr(0, end);
-        text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
-        if (!line.empty() && line.back() == '\r')
-            line.remove_suffix(1);
-        std::size_t at = 0;
-        std::string name;
-        if (gdi)
-        {
-            for (int word = 0; word < 5; ++word)
-                name = next_word(line, &at);
-        }
-        else if (lower(next_word(line, &at)) == "file")
-            name = next_word(line, &at);
-        name = name_in_folder(std::move(name));
-        if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end())
-            names.push_back(std::move(name));
-    }
-    return names;
-}
-
-// The files the sheet `name` in `folder` (ending in a slash, or empty) takes
-// along, as it names them: what a .cue or a .gdi lists, and for a .ccd or an
-// .mds the images that go by its own name.
-std::vector<std::string> sheet_claims(const std::string &folder, const std::string &name)
-{
-    const std::string ext = extension_of(name);
-    if (ext == "cue" || ext == "gdi")
-    {
-        std::string text;
-        return save::read_file(folder + name, &text, kSheetLimit) ? sheet_files(text, ext == "gdi")
-                                                                  : std::vector<std::string>();
-    }
-    const std::string stem = name.substr(0, name.size() - 3); // "Quiet Bay."
-    if (ext == "ccd")
-        return {stem + "img", stem + "sub"};
-    return {stem + "mdf"};
-}
-
-} // namespace
-
-std::vector<std::string> companion_files(const std::string &file)
-{
-    const std::size_t slash = file.rfind('/');
-    const std::string folder =
-        slash == std::string::npos ? std::string() : file.substr(0, slash + 1);
-    const std::string own = file.substr(folder.size());
-    if (!is_sheet(extension_of(own)))
-        return {};
-    // The folder's files by their names in lower case: a sheet made on
-    // Windows may spell a name in another case than the file has, and some
-    // drives do not tell case apart at all.
-    const std::vector<save::DirectoryEntry> entries =
-        save::list_directory(folder.empty() ? "." : folder);
-    std::unordered_map<std::string, std::vector<std::string>> here;
-    for (const save::DirectoryEntry &entry : entries)
-    {
-        if (!entry.directory)
-            here[lower(entry.name)].push_back(entry.name);
-    }
-    std::vector<std::pair<std::string, std::string>> mine; // as the sheet names it, in lower case
-    for (std::string &name : sheet_claims(folder, own))
-    {
-        std::string key = lower(name);
-        if (key != lower(own) && here.count(key) != 0 &&
-            std::none_of(mine.begin(), mine.end(),
-                         [&](const auto &other) { return other.second == key; }))
-            mine.emplace_back(std::move(name), std::move(key));
-    }
-    // What another sheet here names too stays: it is that game's as well (a
-    // disc dumped with both a .ccd and a .cue has one image for the two).
-    for (const save::DirectoryEntry &entry : entries)
-    {
-        if (mine.empty())
-            break;
-        if (entry.directory || entry.name == own || !is_sheet(extension_of(entry.name)))
-            continue;
-        for (const std::string &shared : sheet_claims(folder, entry.name))
-            std::erase_if(mine,
-                          [key = lower(shared)](const auto &name) { return name.second == key; });
-    }
-    std::vector<std::string> files;
-    for (const auto &[name, key] : mine)
-    {
-        // The file spelled as the sheet spells it, else the only one that
-        // differs in case alone; of two such, the sheet's cannot be told.
-        const std::vector<std::string> &alike = here[key];
-        const bool exact = std::find(alike.begin(), alike.end(), name) != alike.end();
-        if (!exact && alike.size() != 1)
-            continue;
-        const std::string path = folder + (exact ? name : alike.front());
-        struct stat info = {};
-        // A link is left alone: what it points at is somewhere else.
-        if (::lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode))
-            files.push_back(path);
-    }
-    return files;
-}
-
-Erased erase_game(const std::string &file)
-{
-    Erased result;
-    std::vector<std::string> files = companion_files(file);
-    files.push_back(file); // last: while it is there the game can be removed again
-    for (const std::string &path : files)
-    {
-        struct stat info = {};
-        int error = 0;
-        if (::stat(path.c_str(), &info) != 0)
-            error = errno;
-        else if (!S_ISREG(info.st_mode))
-            error = S_ISDIR(info.st_mode) ? EISDIR : EINVAL;
-        else if (std::remove(path.c_str()) != 0)
-            error = errno;
-        if (error != 0)
-        {
-            result.failed = path;
-            result.error = error;
-            break;
-        }
-        ++result.files;
-    }
-    return result;
+    const std::string sfo = file_on_disc(in, "PS3_GAME/PARAM.SFO");
+    std::fclose(in);
+    Title info;
+    return read_param_sfo(sfo, &info) ? info.id : std::string();
 }
 
 std::string read_handheld_code(const std::string &file)
@@ -2574,9 +3197,11 @@ std::string read_wiiu_id(const std::string &file)
 int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_dir,
                            const std::string &porpoise_dir, const std::string &cache_file)
 {
-    // Disc IDs read on an earlier start, by the disc's path; "-" is a file
-    // whose header said nothing, not read again either. An empty one is
-    // from before more kinds of file were read: it is read once more.
+    // Disc IDs read on an earlier start, by the disc's path; kNoId is a file
+    // whose header said nothing, not read again either. An empty one and "-"
+    // are from earlier versions, which read fewer kinds of file and kept "-"
+    // of a disc whose drive was not plugged in, too: read once more.
+    constexpr std::string_view kNoId = "none";
     std::unordered_map<std::string, std::string> disc_ids;
     std::string disc_cache;
     if (!cache_file.empty() && save::read_file(cache_file, &disc_cache, 4u << 20))
@@ -2631,31 +3256,42 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
         const bool wiiu = rom.system == kWiiU && rom.serial.empty();
         // A PS2 disc image names its program as a PlayStation's does.
         const bool sony = rom.system == kPs1 || (rom.system == kPs2 && rom.serial.empty());
-        if ((nintendo || handheld || wiiu || sony) && rom.is_rom() && rom.remote.empty() &&
+        const bool ps3 = rom.system == kPs3 && rom.serial.empty();
+        const std::string file = first_file(rom.path, rom.set.get());
+        if ((nintendo || handheld || wiiu || sony || ps3) && rom.is_rom() && rom.remote.empty() &&
             !rom.path.empty())
         {
-            auto known = disc_ids.find(rom.path);
-            if (known == disc_ids.end() || known->second.empty())
+            auto known = disc_ids.find(file);
+            const bool unread =
+                known == disc_ids.end() || known->second.empty() || known->second == "-";
+            if (unread && is_file(file))
             {
                 std::string id;
                 if (nintendo)
                 {
                     Disc disc;
-                    read_nintendo_disc(read_head(rom.path), &disc);
+                    read_nintendo_disc(read_head(file), &disc);
                     id = disc.id;
                 }
                 else if (handheld)
-                    id = read_handheld_code(rom.path);
+                    id = read_handheld_code(file);
                 else if (wiiu)
-                    id = read_wiiu_id(rom.path);
+                    id = read_wiiu_id(file);
+                else if (ps3)
+                    id = read_ps3_serial(file);
                 else
-                    id = read_ps1_serial(rom.path);
-                known = disc_ids.insert_or_assign(rom.path, id.empty() ? "-" : id).first;
+                    id = read_ps1_serial(file);
+                known = disc_ids.insert_or_assign(file, id.empty() ? kNoId : id).first;
                 disc_ids_changed = true;
             }
-            disc_ids_kept += rom.path + "\t" + known->second + "\n";
-            if (rom.serial.empty() && known->second != "-")
-                rom.serial = known->second;
+            else if (unread)
+                known = disc_ids.end(); // its drive is not plugged in
+            if (known != disc_ids.end())
+            {
+                disc_ids_kept += file + "\t" + known->second + "\n";
+                if (rom.serial.empty() && known->second != kNoId)
+                    rom.serial = known->second;
+            }
         }
         if (!rom.is_rom() || !rom.icon.empty())
             continue;
@@ -2671,10 +3307,8 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
         }
         else if (rom.system == kGameCube || rom.system == kWii)
         {
-            const auto known = disc_ids.find(rom.path);
-            if (porpoise_covers && known != disc_ids.end() && !known->second.empty() &&
-                known->second != "-")
-                candidates.push_back(porpoise_dir + "/covers/" + known->second + ".png");
+            if (porpoise_covers && !rom.serial.empty())
+                candidates.push_back(porpoise_dir + "/covers/" + rom.serial + ".png");
         }
         for (const std::string &candidate : candidates)
         {
@@ -2692,160 +3326,66 @@ int attach_emulator_covers(std::vector<Title> &roms, const std::string &pcsx2_di
     return found;
 }
 
-int version_score(std::string_view file)
+int follow_drives(std::vector<Title> &roms, const std::string &drives,
+                  const std::unordered_map<std::string, std::vector<Title>> &doubles)
 {
-    const std::size_t slash = file.rfind('/');
-    if (slash != std::string_view::npos)
-        file.remove_prefix(slash + 1);
-    const std::size_t dot = file.rfind('.');
-    if (dot != std::string_view::npos)
-        file = file.substr(0, dot);
-    const auto flag = [](std::string_view tag, char letter)
+    std::unordered_set<std::string> listed; // the files, as their emulators are given them
+    for (const Title &rom : roms)
+        listed.insert(rom.rom);
+    for (const auto &[id, others] : doubles)
     {
-        // [b], [b1], [b2]...: GoodTools' marks are a letter and a number.
-        return !tag.empty() && tag[0] == letter &&
-               (tag.size() == 1 || std::isdigit(static_cast<unsigned char>(tag[1])) != 0);
-    };
-    int score = 0;
-    int region = 0;
-    for (std::size_t at = 0; at < file.size(); ++at)
-    {
-        const char open = file[at];
-        if (open != '[' && open != '(')
-            continue;
-        const std::size_t close = file.find(open == '[' ? ']' : ')', at + 1);
-        if (close == std::string_view::npos)
-            break;
-        const std::string_view tag = file.substr(at + 1, close - at - 1);
-        at = close;
-        if (open == '[')
-        {
-            if (tag == "!")
-                score += 20; // verified good
-            else if (flag(tag, 'b'))
-                score -= 100; // bad dump
-            else if (flag(tag, 'o'))
-                score -= 60; // overdump
-            else if (flag(tag, 'h'))
-                score -= 50; // hack
-            else if (flag(tag, 'p'))
-                score -= 40; // pirate
-            else if (flag(tag, 't'))
-                score -= 30; // trainer
-            else if (tag.rfind("T+", 0) == 0 || tag.rfind("T-", 0) == 0)
-                score -= 25; // translation
-            else if (flag(tag, 'f'))
-                score -= 20; // fixed
-            else if (flag(tag, 'a'))
-                score -= 10; // alternate
-            continue;
-        }
-        const std::string words = lower(tag);
-        for (const char *poor : {"hack", "beta", "proto", "demo", "sample", "kiosk", "debug"})
-        {
-            if (words.find(poor) != std::string::npos)
-                score -= words.find("hack") != std::string::npos ? 50 : 35;
-        }
-        if (words.rfind("rev ", 0) == 0 || (words.size() > 1 && words[0] == 'v' &&
-                                            std::isdigit(static_cast<unsigned char>(words[1]))))
-            score += 1; // a later revision
-        // The region, as GoodTools (U, E, J, UE) and No-Intro (USA, Europe) write it.
-        for (const std::string &part : split(words, ',', true))
-        {
-            const std::string name = trim(part);
-            if (name == "u" || name == "usa" || name == "ue" || name == "ju" || name == "w" ||
-                name == "world")
-                region = std::max(region, 15);
-            else if (name == "e" || name == "europe" || name == "uk" || name == "a" ||
-                     name == "australia")
-                region = std::max(region, 10);
-            else if (name == "j" || name == "japan")
-                region = std::max(region, 5);
-        }
+        for (const Title &rom : others)
+            listed.insert(rom.rom);
     }
-    return score + region;
-}
-
-int keep_best_versions(std::vector<Title> &roms, const std::string &launcher)
-{
-    // A game is its system's tab and its name; a disc or side keeps its own
-    // ("(Disc 2)"), since those are not versions of each other.
-    const auto key_of = [](const Title &rom)
+    FolderIndex folders(drives);
+    // Where a game's file is now; empty when the game is there already, and
+    // when its drive is at no slot. A drive that is plugged in is asked for a
+    // folder's names once: a stat per game of a long playlist is what kept
+    // ORION from opening.
+    const auto now_at = [&](const Title &rom)
+    { return folders.folder_of(rom.path) ? std::string() : folders.at_another_slot(rom.path); };
+    std::vector<Title> kept;
+    kept.reserve(roms.size());
+    for (Title &rom : roms)
     {
-        std::string key = shelf_system(rom.system) + "\n" + lower(rom.name);
-        const std::string file = lower(rom.path);
-        for (const char *part : {"(disc ", "(side ", "(disk "})
+        if (const std::string place = now_at(rom); !place.empty())
         {
-            const std::size_t at = file.rfind(part);
-            if (at != std::string::npos)
-                key += file.substr(at, file.find(')', at) - at);
+            move_to_slot(&rom, place);
+            if (!listed.insert(rom.rom).second)
+                continue; // the title that was listed from there stays
         }
-        return key;
-    };
-    std::unordered_map<std::string, std::size_t> best;
-    std::vector<bool> keep(roms.size(), true);
-    for (std::size_t i = 0; i < roms.size(); ++i)
-    {
-        const Title &rom = roms[i];
-        if (!rom.is_rom() || rom.launcher != launcher || launcher.empty())
-            continue;
-        const auto [at, fresh] = best.emplace(key_of(rom), i);
-        if (fresh)
-            continue;
-        const Title &held = roms[at->second];
-        const int mine = version_score(rom.path);
-        const int theirs = version_score(held.path);
-        // A game on the console beats a server's copy of it, whatever its file.
-        const bool better = rom.remote.empty() != held.remote.empty() ? rom.remote.empty()
-                            : mine != theirs                          ? mine > theirs
-                            : rom.path.size() != held.path.size()
-                                ? rom.path.size() < held.path.size()
-                                : rom.path < held.path;
-        keep[better ? at->second : i] = false;
-        if (better)
-            at->second = i;
+        kept.push_back(std::move(rom));
     }
-    int dropped = 0;
-    std::size_t to = 0;
-    for (std::size_t i = 0; i < roms.size(); ++i)
-    {
-        if (!keep[i])
-        {
-            ++dropped;
-            continue;
-        }
-        if (to != i)
-            roms[to] = std::move(roms[i]);
-        ++to;
-    }
-    roms.resize(to);
-    return dropped;
+    const int left = static_cast<int>(roms.size() - kept.size());
+    roms = std::move(kept);
+    return left;
 }
 
 namespace
 {
 
-std::string file_of(const std::string &path)
+std::string file_key(const std::string &path)
 {
-    const std::size_t slash = path.rfind('/');
-    return lower(slash == std::string::npos ? path : path.substr(slash + 1));
+    return lower(file_of(path));
 }
 
 } // namespace
 
-OwnedGames::OwnedGames(const std::vector<Title> &roms)
+OwnedGames::OwnedGames(const std::vector<Title> &roms,
+                       const std::unordered_set<std::string> &deleted)
 {
     for (const Title &rom : roms)
     {
-        if (!rom.is_rom() || !rom.remote.empty())
+        if (!rom.is_rom() || !rom.remote.empty() || deleted.count(rom.id) != 0)
             continue;
         const std::string shelf = shelf_system(rom.system);
-        keys_.insert(shelf + "\n" + file_of(rom.path));
-        keys_.insert(shelf + "\t" + art_key(rom.name));
+        keys_.insert(shelf + "\n" + file_key(rom.path));
+        if (const std::string name = art_key(rom.name); !name.empty())
+            keys_.insert(shelf + "\t" + name);
         // Its file's own name too, whatever system it was put under: a
         // playlist that mixes systems can say the wrong one, and a file named
         // "101-in-1 Megamix [NPEH00068] [PSP].zip" is that game anywhere.
-        keys_.insert("*\n" + file_of(rom.path)); // no system is called "*"
+        keys_.insert("*\n" + file_key(rom.path)); // no system is called "*"
     }
 }
 
@@ -2853,31 +3393,180 @@ bool OwnedGames::has(const std::string &system, const std::string &path,
                      const std::string &name) const
 {
     const std::string shelf = shelf_system(system);
-    std::string file = file_of(path);
-    const bool zipped = file.size() > 4 && file.compare(file.size() - 4, 4, ".zip") == 0;
+    const std::string file = file_key(path);
+    const bool folder = file.size() > 4 && (file.ends_with(".zip") || file.ends_with(".m3u"));
     return keys_.count(shelf + "\n" + file) != 0 || keys_.count("*\n" + file) != 0 ||
-           (zipped && keys_.count(shelf + "\n" + file.substr(0, file.size() - 4)) != 0) ||
+           (folder && keys_.count(shelf + "\n" + file.substr(0, file.size() - 4)) != 0) ||
            keys_.count(shelf + "\t" + art_key(name)) != 0;
 }
 
-// Whether a file in a system's folder is a game: what one of the system's
-// cores takes, or a ZIP or 7z (RetroArch unpacks those for any core); with no
-// core for it yet, any file (the core may come later).
-static bool takes_file(const Emulator &emulator, const std::string &system, const std::string &file)
+namespace
 {
-    const auto at = std::find_if(emulator.systems.begin(), emulator.systems.end(),
-                                 [&](const System &s) { return s.name == system; });
-    const std::string ext = extension_of(file);
-    if (ext.empty())
-        return false;
-    if (at == emulator.systems.end() || at->cores.empty() || ext == "zip" || ext == "7z")
+
+// Whether whatever starts a disc's image starts its sheet too. A core may
+// take an .mdf and no .mds, and PS5SX2 takes an .iso and no .cue.
+class SheetFits
+{
+  public:
+    explicit SheetFits(const Emulator &emulator) : emulator_(emulator)
+    {
+    }
+
+    bool operator()(const Title &image, const Title &sheet)
+    {
+        if (shelf_system(image.system) != shelf_system(sheet.system))
+            return false;
+        const std::string pair =
+            image.system + "\n" + extension_of(image.path) + "\n" + extension_of(sheet.path);
+        const auto [at, fresh] = known_.try_emplace(pair, false);
+        if (fresh)
+            at->second = look(image, sheet);
+        return at->second;
+    }
+
+  private:
+    bool look(const Title &image, const Title &sheet) const
+    {
+        const std::vector<Player> others = players_for(emulator_, sheet);
+        for (const Player &player : players_for(emulator_, image))
+        {
+            if (starts(player, image) &&
+                std::none_of(others.begin(), others.end(), [&](const Player &other)
+                             { return other.key == player.key && starts(other, sheet); }))
+                return false;
+        }
         return true;
-    return std::any_of(emulator.cores.begin(), emulator.cores.end(),
-                       [&](const Core &core)
-                       {
-                           return takes(core, ext) && std::find(at->cores.begin(), at->cores.end(),
-                                                                core.file) != at->cores.end();
-                       });
+    }
+    // RetroArch's cores are offered for every game of their systems, whatever
+    // kind of file it is.
+    bool starts(const Player &player, const Title &game) const
+    {
+        return player.core.empty() ||
+               std::any_of(
+                   emulator_.cores.begin(), emulator_.cores.end(), [&](const Core &core)
+                   { return core.file == player.core && takes(core, extension_of(game.path)); });
+    }
+
+    const Emulator &emulator_;
+    std::unordered_map<std::string, bool> known_;
+};
+
+} // namespace
+
+std::vector<int> sheets_among(const Emulator &emulator, const std::vector<RemoteGame> &games)
+{
+    std::vector<int> sheet_of(games.size(), -1);
+    std::unordered_map<std::string_view, std::vector<std::size_t>> folders;
+    for (const RemoteGame &game : games)
+    {
+        if (is_sheet(game.path))
+            folders.try_emplace(folder_of(game.path));
+    }
+    if (folders.empty())
+        return sheet_of;
+    for (std::size_t i = 0; i < games.size(); ++i)
+    {
+        const auto at = folders.find(folder_of(games[i].path));
+        if (at != folders.end())
+            at->second.push_back(i);
+    }
+    SheetFits fits(emulator);
+    for (const auto &[folder, places] : folders)
+    {
+        std::vector<std::string> names;
+        for (const std::size_t place : places)
+            names.emplace_back(file_of(games[place].path));
+        Title image;
+        image.system = system_of_folder(games[places.front()].system_folder, emulator);
+        if (image.system.empty())
+            continue;
+        Title sheet = image;
+        const GameEndings endings(emulator, image.system);
+        const std::vector<int> found =
+            sheets_of_tracks(names,
+                             [&](std::size_t file, std::size_t its_sheet)
+                             {
+                                 image.path = names[file];
+                                 sheet.path = names[its_sheet];
+                                 return endings.of(sheet.path) && fits(image, sheet);
+                             });
+        for (std::size_t i = 0; i < places.size(); ++i)
+        {
+            if (found[i] >= 0)
+                sheet_of[places[i]] = static_cast<int>(places[static_cast<std::size_t>(found[i])]);
+        }
+    }
+    return sheet_of;
+}
+
+int take_tracks(EmulatorGames *games)
+{
+    std::vector<Title> &roms = games->roms;
+    // By folder. What is on a network drive is apart from what was copied
+    // from it: a file that is here is no part of a disc that is not.
+    const auto folder_key = [](const Title &rom)
+    { return (rom.remote.empty() ? "" : "\n") + std::string(folder_of(rom.path)); };
+    std::unordered_map<std::string, std::vector<std::size_t>> folders;
+    for (const Title &rom : roms)
+    {
+        if (is_sheet(rom.path))
+            folders.try_emplace(folder_key(rom));
+    }
+    if (folders.empty())
+        return 0;
+    for (std::size_t i = 0; i < roms.size(); ++i)
+    {
+        if (const auto at = folders.find(folder_key(roms[i])); at != folders.end())
+            at->second.push_back(i);
+    }
+    std::vector<int> sheet_of(roms.size(), -1);
+    SheetFits fits(games->emulator);
+    for (const auto &[key, places] : folders)
+    {
+        std::vector<std::string> names;
+        for (const std::size_t place : places)
+            names.emplace_back(file_of(roms[place].path));
+        const Title &one = roms[places.front()];
+        const std::string folder(folder_of(one.path));
+        std::function<std::string(const std::string &)> read;
+        if (one.remote.empty())
+            read = [&folder](const std::string &sheet)
+            {
+                std::string text;
+                save::read_file(folder + sheet, &text, 64u << 10);
+                return text;
+            };
+        const std::vector<int> found = sheets_of_tracks(
+            names, [&](std::size_t file, std::size_t sheet)
+            { return fits(roms[places[file]], roms[places[sheet]]); }, read);
+        for (std::size_t i = 0; i < places.size(); ++i)
+        {
+            if (found[i] >= 0)
+                sheet_of[places[i]] = static_cast<int>(places[static_cast<std::size_t>(found[i])]);
+        }
+    }
+    for (std::size_t i = 0; i < roms.size(); ++i)
+    {
+        if (sheet_of[i] < 0)
+            continue;
+        auto own = games->doubles.extract(roms[i].id);
+        std::vector<Title> &others = games->doubles[roms[static_cast<std::size_t>(sheet_of[i])].id];
+        others.push_back(std::move(roms[i]));
+        if (!own.empty())
+            std::move(own.mapped().begin(), own.mapped().end(), std::back_inserter(others));
+    }
+    std::size_t to = 0;
+    for (std::size_t i = 0; i < roms.size(); ++i)
+    {
+        if (sheet_of[i] >= 0)
+            continue;
+        if (to != i)
+            roms[to] = std::move(roms[i]);
+        ++to;
+    }
+    const int taken = static_cast<int>(roms.size() - to);
+    roms.resize(to);
+    return taken;
 }
 
 int add_remote_games(Emulator &emulator, const std::vector<RemoteGame> &games,
@@ -2888,15 +3577,26 @@ int add_remote_games(Emulator &emulator, const std::vector<RemoteGame> &games,
     for (const Title &rom : *roms)
         listed.insert(rom.id);
     const OwnedGames owned(*roms);
+    const std::vector<int> sheet_of = sheets_among(emulator, games);
+    std::unordered_map<std::string, GameEndings> endings; // by system
     std::vector<Title> found;
-    for (const RemoteGame &game : games)
+    int discs = 0; // the images among them, which are the game of their sheet
+    for (std::size_t i = 0; i < games.size(); ++i)
     {
-        if (static_cast<int>(found.size()) >= kMaxRemoteListed)
+        const RemoteGame &game = games[i];
+        if (static_cast<int>(found.size()) - discs >= kMaxRemoteListed)
             break;
+        // A track. The image of its sheet's own name was the title of the
+        // game: what the player has of that is the sheet's (take_tracks).
+        const bool image = sheet_of[i] >= 0;
+        if (image && lower(stem_of(game.path)) !=
+                         lower(stem_of(games[static_cast<std::size_t>(sheet_of[i])].path)))
+            continue;
         const std::string system = system_of_folder(game.system_folder, emulator);
         if (system.empty() || game.path.empty())
             continue;
-        if (game.filtered && !takes_file(emulator, system, game.path))
+        if (game.filtered && !endings.try_emplace(system, emulator, system)
+                                  .first->second.of(std::string(file_of(game.path))))
             continue;
         if (missing_only && owned.has(system, game.path, game.name))
             continue;
@@ -2906,7 +3606,9 @@ int add_remote_games(Emulator &emulator, const std::vector<RemoteGame> &games,
         if (!listed.insert(rom.id).second)
             continue;
         rom.system = system;
-        rom.name = game.name;
+        // A drive's file is called what a local one would be: which system it
+        // is for is known only here.
+        rom.name = game.filtered ? rom_display_name(file_of(game.path), system) : game.name;
         rom.path = game.path;
         rom.remote = game.remote;
         rom.remote_cover = game.cover;
@@ -2915,15 +3617,34 @@ int add_remote_games(Emulator &emulator, const std::vector<RemoteGame> &games,
         rom.platform = Platform::unknown;
         rom.source = Source::image;
         found.push_back(std::move(rom));
+        discs += image ? 1 : 0;
     }
     return place_games(emulator, found, roms);
+}
+
+void count_games(EmulatorGames *games)
+{
+    Emulator &emulator = games->emulator;
+    for (System &system : emulator.systems)
+        system.games = 0;
+    for (EmulatorApp &app : emulator.apps)
+        app.games = 0;
+    for (const Title &rom : games->roms)
+    {
+        ++system_for(emulator, rom.system)->games;
+        for (EmulatorApp &app : emulator.apps)
+            app.games += app.title_id == rom.launcher ? 1 : 0;
+    }
+    std::erase_if(emulator.systems, [](const System &system) { return system.games == 0; });
+    sort_systems(emulator);
 }
 
 EmulatorGames find_emulator_games(const std::vector<Title> &titles,
                                   const std::vector<GameFolder> &folders,
                                   const std::string &art_dir, bool every_version,
                                   const std::function<void(const char *)> &step,
-                                  const std::vector<RemoteGame> &remote, bool remote_missing_only)
+                                  const std::vector<RemoteGame> &remote, bool remote_missing_only,
+                                  const std::string &drives)
 {
     const auto at = [&step](const char *stage)
     {
@@ -2936,9 +3657,13 @@ EmulatorGames find_emulator_games(const std::vector<Title> &titles,
     std::copy_if(titles.begin(), titles.end(), std::back_inserter(installed),
                  [](const Title &title) { return !title.is_rom(); });
     EmulatorGames games;
+    games.every_version = every_version;
     Emulator &emulator = games.emulator;
     std::vector<Title> &roms = games.roms;
-    emulator = scan_emulators(installed, folders, &roms);
+    emulator = scan_emulators(installed, folders, &roms, drives);
+    // Before the choice of versions: it is among RetroArch's games, and the
+    // second title of a version it leaves out may be another emulator's.
+    int left_out = take_doubles(&games, drives);
     if (!remote.empty())
     {
         const int added = add_remote_games(emulator, remote, &roms, remote_missing_only);
@@ -2949,26 +3674,26 @@ EmulatorGames find_emulator_games(const std::vector<Title> &titles,
         }
         sort_systems(emulator);
     }
+    // Before the choice of versions too: an image is none of its sheet's.
+    left_out += take_tracks(&games);
     at("emulator games found");
-    if (const EmulatorApp *retroarch = emulator.app("retroarch");
-        !every_version && retroarch != nullptr && keep_best_versions(roms, retroarch->title_id) > 0)
-    {
-        // The tabs' and the emulators' counts follow what is left.
-        for (System &system : emulator.systems)
-            system.games = static_cast<int>(
-                std::count_if(roms.begin(), roms.end(), [&](const Title &rom)
-                              { return shelf_system(rom.system) == system.name; }));
-        for (EmulatorApp &app : emulator.apps)
-            app.games =
-                static_cast<int>(std::count_if(roms.begin(), roms.end(), [&](const Title &rom)
-                                               { return rom.launcher == app.title_id; }));
-    }
+    const EmulatorApp *retroarch = emulator.app("retroarch");
+    if (!every_version && retroarch != nullptr)
+        left_out += keep_best_versions(roms, retroarch->title_id);
+    // After the choice of versions, which goes by the paths the games were
+    // listed with: which title stands for a game (the player's star and name
+    // for it are the title's) is as it was, and only where it starts from
+    // changes.
+    left_out += follow_drives(roms, drives, games.doubles);
+    // And again for what is on one drive only now that each is where it is.
+    left_out += take_doubles(&games, drives);
+    if (left_out > 0)
+        count_games(&games);
     // The emulators' own covers first: high quality, and nothing to download.
     at("best versions kept");
     attach_emulator_covers(roms, "/data/PCSX2", "/data/porpoise",
                            art_dir.empty() ? std::string() : art_dir + "/disc-ids.tsv");
     at("emulator covers");
-    const EmulatorApp *retroarch = emulator.app("retroarch");
     attach_rom_art(roms, retroarch != nullptr ? retroarch->root : std::string(), art_dir);
     // A server game with no emulator art: a cover kept from its server.
     if (!remote.empty())
@@ -2994,9 +3719,14 @@ int take_emulator_games(Library &library, EmulatorGames found)
 {
     std::erase_if(library.titles, [](const Title &title) { return title.is_rom(); });
     library.emulator = std::move(found.emulator);
+    library.known_as = std::move(found.known_as);
     const int count = static_cast<int>(found.roms.size());
+    const std::size_t first = library.titles.size();
     for (Title &rom : found.roms)
         library.titles.push_back(std::move(rom));
+    // Now that the versions are chosen, by their games' own names, and the
+    // titles (keep_titles).
+    tell_apart(&library.titles, first);
     return count;
 }
 
@@ -3013,22 +3743,25 @@ int add_emulator_games(Library &library, const std::vector<GameFolder> &folders,
 int add_downloaded_games(Library &library, const std::vector<RemoteGame> &games,
                          const std::string &art_dir)
 {
+    // By their files: a title may have an ID it was given by another path.
     std::unordered_set<std::string> listed;
     for (const Title &title : library.titles)
     {
         if (title.is_rom())
-            listed.insert(title.id);
+            listed.insert({title.path, title.rom});
     }
     std::vector<RemoteGame> fresh;
     for (const RemoteGame &game : games)
     {
-        if (listed.count(rom_id(game.path)) == 0)
+        if (listed.count(game.path) == 0)
             fresh.push_back(game);
     }
     std::vector<Title> roms;
     const int added = add_remote_games(library.emulator, fresh, &roms, false);
     if (added == 0)
         return 0;
+    for (Title &rom : roms)
+        rom.set = read_set(rom.path);
     for (EmulatorApp &app : library.emulator.apps)
     {
         if (app.key == "retroarch")
@@ -3037,8 +3770,10 @@ int add_downloaded_games(Library &library, const std::vector<RemoteGame> &games,
     sort_systems(library.emulator);
     const EmulatorApp *retroarch = library.emulator.app("retroarch");
     attach_rom_art(roms, retroarch != nullptr ? retroarch->root : std::string(), art_dir);
+    const std::size_t first = library.titles.size();
     for (Title &rom : roms)
         library.titles.push_back(std::move(rom));
+    tell_apart(&library.titles, first);
     return added;
 }
 
