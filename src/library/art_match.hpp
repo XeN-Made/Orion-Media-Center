@@ -22,12 +22,27 @@ namespace hui::library
 // "Chrono Trigger (USA).png".
 std::vector<std::string> parse_art_index(std::string_view html);
 
+// The same pictures in the repositories libretro's server is filled from
+// (github.com/libretro-thumbnails), for when that server has them not: the
+// address of a system's list, and of one picture of it.
+std::string github_art_list(std::string_view system);
+std::string github_art_url(std::string_view system, std::string_view picture);
+// The pictures in such a list, GitHub's answer for a folder ("path" names
+// each file in it). Read as text, not as a document: a big system's is
+// megabytes long.
+std::vector<std::string> parse_art_tree(std::string_view json);
+// Some files there are links to another of the folder: then the "picture" is
+// that one's name. The name, or empty when this is no link.
+std::string art_link(std::string_view body);
+
 // The picture for a ROM file among those, or empty.
 std::string match_art(std::string_view rom_file, const std::vector<std::string> &pictures);
 
 // The title alone, folded for comparison: "Legend of Zelda, The - The Minish
 // Cap (USA)" and "The Legend of Zelda - The Minish Cap (U)" both give
-// "legendofzeldatheminishcap".
+// "legendofzeldatheminishcap". Letters lose their accents, those of other
+// scripts stay (plain_name in core/letters.hpp). Empty for a name of signs
+// alone, which tells no game from another.
 std::string art_key(std::string_view name);
 
 // Percent-encodes a path segment for a URL (everything but A-Z a-z 0-9 - _ . ~).
@@ -50,13 +65,13 @@ std::string gametdb_full_platform(std::string_view system);
 // (the ID's fourth letter: E in US, P in EN, J in JA), whose sleeve is
 // better than a plain back.
 std::vector<std::string> gametdb_full_covers(std::string_view platform, std::string_view id);
-// Its folder for a system's disc pictures (the disc as printed, round, its
-// hole clear): "wii" for GameCube and Wii, "wiiu". Empty when it has none.
-std::string gametdb_disc_platform(std::string_view system);
-// A game's disc pictures, most likely first: the larger one where the
-// folder has it (Wii U), then the small one, in the regions gametdb_covers
-// asks.
-std::vector<std::string> gametdb_discs(std::string_view platform, std::string_view id);
+// Its folder for pictures of what a system's games come on: a disc as
+// printed (round, its hole clear) or a cartridge, whole. Empty when it has
+// none.
+std::string gametdb_medium_platform(std::string_view system);
+// A game's, most likely first: the larger one where the folder has it (Wii
+// U), then the small one, in the regions gametdb_covers asks.
+std::vector<std::string> gametdb_media(std::string_view platform, std::string_view id);
 // GameTDB's Switch list (switchtdb.xml) as "<art_key of the title>\t<ID>\n"
 // lines: Switch games are known by title ID, which the list does not have,
 // so they are matched by name. The first ID of a title is kept.

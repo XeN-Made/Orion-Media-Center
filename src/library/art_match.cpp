@@ -4,7 +4,9 @@
 
 #include "library/art_match.hpp"
 
+#include "core/letters.hpp"
 #include "library/emulators.hpp"
+#include "library/json.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -119,7 +121,80 @@ void replace_all(std::string &text, std::string_view from, std::string_view to)
     }
 }
 
+// A picture of a thumbnail folder by its file name: not a folder, a hidden
+// file or a list of something else.
+bool is_art_name(std::string_view name)
+{
+    return name.size() > 4 && lower(name.substr(name.size() - 4)) == ".png" &&
+           name.find_first_of("/\\") == std::string_view::npos && name.front() != '.';
+}
+
+// A system's repository: its name with the spaces as underscores.
+std::string art_repository(std::string_view system)
+{
+    std::string name(system);
+    std::replace(name.begin(), name.end(), ' ', '_');
+    return "libretro-thumbnails/" + url_encode(name);
+}
+
 } // namespace
+
+std::string github_art_list(std::string_view system)
+{
+    return "https://api.github.com/repos/" + art_repository(system) +
+           "/git/trees/HEAD:Named_Boxarts";
+}
+
+std::string github_art_url(std::string_view system, std::string_view picture)
+{
+    return "https://raw.githubusercontent.com/" + art_repository(system) + "/HEAD/Named_Boxarts/" +
+           url_encode(picture);
+}
+
+std::vector<std::string> parse_art_tree(std::string_view json)
+{
+    constexpr std::string_view kKey = "\"path\"";
+    std::vector<std::string> pictures;
+    std::size_t at = 0;
+    while ((at = json.find(kKey, at)) != std::string_view::npos)
+    {
+        at = json.find_first_not_of(" \t\r\n", at + kKey.size());
+        if (at == std::string_view::npos || json[at] != ':')
+            continue; // a text that says "path", not the name of one
+        at = json.find_first_not_of(" \t\r\n", at + 1);
+        if (at == std::string_view::npos || json[at] != '"')
+            continue;
+        std::size_t end = at + 1;
+        while (end < json.size() && json[end] != '"')
+            end += json[end] == '\\' ? 2 : 1;
+        if (end >= json.size())
+            break;
+        const std::string_view quoted = json.substr(at, end + 1 - at);
+        at = end + 1;
+        std::string name(quoted.substr(1, quoted.size() - 2));
+        if (name.find('\\') != std::string::npos)
+        {
+            json::Value text;
+            if (!json::parse(quoted, &text))
+                continue;
+            name = text.string_or("");
+        }
+        if (is_art_name(name))
+            pictures.push_back(std::move(name));
+    }
+    return pictures;
+}
+
+std::string art_link(std::string_view body)
+{
+    if (body.size() > 255)
+        return "";
+    if (body.starts_with("./"))
+        body.remove_prefix(2);
+    const bool plain = std::none_of(body.begin(), body.end(),
+                                    [](char c) { return static_cast<unsigned char>(c) < ' '; });
+    return plain && is_art_name(body) ? std::string(body) : std::string();
+}
 
 std::vector<std::string> parse_art_index(std::string_view html)
 {
@@ -131,11 +206,9 @@ std::vector<std::string> parse_art_index(std::string_view html)
         const std::size_t end = html.find('"', start);
         if (end == std::string_view::npos)
             break;
-        const std::string name = url_decode(html.substr(start, end - start));
-        if (name.size() > 4 && lower(name.substr(name.size() - 4)) == ".png" &&
-            name.find('/') == std::string::npos && name.find('\\') == std::string::npos &&
-            name.front() != '.')
-            pictures.push_back(name);
+        std::string name = url_decode(html.substr(start, end - start));
+        if (is_art_name(name))
+            pictures.push_back(std::move(name));
         at = html.find("href=\"", end);
     }
     return pictures;
@@ -146,7 +219,7 @@ std::string art_key(std::string_view name)
     // Tags out, then a scene release number in front.
     std::string text;
     int depth = 0;
-    for (char c : name)
+    for (char c : plain_name(name))
     {
         if (c == '(' || c == '[')
             ++depth;
@@ -162,7 +235,6 @@ std::string art_key(std::string_view name)
         std::isdigit(static_cast<unsigned char>(text[2])) != 0 &&
         std::isdigit(static_cast<unsigned char>(text[3])) != 0 && text.compare(4, 3, " - ") == 0)
         text.erase(0, 7);
-    text = lower(text);
     // "Legend of Zelda, The - ..." and "The Legend of Zelda - ..." are one game.
     replace_all(text, ", the ", " ");
     if (text.size() >= 5 && text.compare(text.size() - 5, 5, ", the") == 0)
@@ -170,11 +242,14 @@ std::string art_key(std::string_view name)
     if (text.rfind("the ", 0) == 0)
         text.erase(0, 4);
     replace_all(text, "&", " and ");
+    // The letters of every script: with those of English alone, all names
+    // written in Japanese were one game.
     std::string key;
-    for (char c : text)
+    for (std::size_t at = 0; at < text.size();)
     {
-        if (std::isalnum(static_cast<unsigned char>(c)) != 0)
-            key += c;
+        const std::size_t start = at;
+        if (is_letter(next_codepoint(text, &at)))
+            key.append(text, start, at - start);
     }
     return key;
 }
@@ -316,27 +391,25 @@ std::vector<std::string> gametdb_full_covers(std::string_view platform, std::str
     return urls;
 }
 
-std::string gametdb_disc_platform(std::string_view system)
+std::string gametdb_medium_platform(std::string_view system)
 {
-    if (system == "Nintendo - GameCube" || system == "Nintendo - Wii")
-        return "wii";
-    if (system == "Nintendo - Wii U")
-        return "wiiu";
-    return "";
+    return gametdb_full_platform(system);
 }
 
-std::vector<std::string> gametdb_discs(std::string_view platform, std::string_view id)
+std::vector<std::string> gametdb_media(std::string_view platform, std::string_view id)
 {
     std::vector<std::string> urls;
-    for (const char *size : {"discM", "disc"})
+    const auto add = [&](const char *kind)
     {
-        // Only the Wii U folder has the larger size.
-        if (std::string_view(size) == "discM" && platform != "wiiu")
-            continue;
         for (const std::string &region : gametdb_regions(platform, id))
-            urls.push_back("https://art.gametdb.com/" + std::string(platform) + "/" + size + "/" +
+            urls.push_back("https://art.gametdb.com/" + std::string(platform) + "/" + kind + "/" +
                            region + "/" + std::string(id) + ".png");
-    }
+    };
+    // The Wii folder has discs, the Wii U's a larger size of them too, the
+    // others have cartridges.
+    if (platform == "wiiu")
+        add("discM");
+    add(platform == "wii" || platform == "wiiu" ? "disc" : "cart");
     return urls;
 }
 
