@@ -2,9 +2,9 @@
 // Copyright (C) 2026 BlackBearReloaded
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The failure reason is a plain global rather than thread-local storage: the
-// console's TLS support is not needed, and a reason read on another thread is
-// at worst another picture's.
+// The reason a picture failed for is each thread's own, as stb_image keeps it
+// where the compiler has thread-local storage (the console's emulates it, for
+// the graphics driver too): pictures are decoded on several threads at once.
 //
 // Large buffers come straight from the system. Decoding a 3840 x 2160
 // home-screen picture holds about 70 MB at its peak (the file's data joined
@@ -13,6 +13,7 @@
 // the library: a second picture could fail there. Small allocations (icons)
 // still use the heap.
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,23 @@ typedef struct hui_stbi_block
     size_t mapped;
 } hui_stbi_block;
 
+// What is mapped now, and the most there was since hui_image_peak was asked.
+static atomic_size_t hui_stbi_held, hui_stbi_peak;
+
+static void hui_stbi_count(size_t mapped)
+{
+    const size_t held = atomic_fetch_add(&hui_stbi_held, mapped) + mapped;
+    size_t peak = atomic_load(&hui_stbi_peak);
+    while (held > peak && !atomic_compare_exchange_weak(&hui_stbi_peak, &peak, held))
+    {
+    }
+}
+
+size_t hui_image_peak(void)
+{
+    return atomic_exchange(&hui_stbi_peak, atomic_load(&hui_stbi_held));
+}
+
 static void *hui_stbi_malloc(size_t size)
 {
     const size_t total = size + sizeof(hui_stbi_block);
@@ -39,6 +57,7 @@ static void *hui_stbi_malloc(size_t size)
             return NULL;
         block = (hui_stbi_block *)pages;
         block->mapped = total;
+        hui_stbi_count(total);
     }
     else
     {
@@ -57,7 +76,10 @@ static void hui_stbi_free(void *memory)
         return;
     hui_stbi_block *block = (hui_stbi_block *)memory - 1;
     if (block->mapped != 0)
+    {
+        atomic_fetch_sub(&hui_stbi_held, block->mapped);
         munmap(block, block->mapped);
+    }
     else
         free(block);
 }
@@ -80,8 +102,58 @@ static void *hui_stbi_realloc(void *memory, size_t size)
 #define STBI_FREE(memory) hui_stbi_free(memory)
 
 #define STB_IMAGE_IMPLEMENTATION 1
-#define STBI_NO_THREAD_LOCALS 1
 #include "image.h"
+
+// A JPEG's planes, each as large as its sampling says, and the picture made
+// of them; a progressive one keeps two more bytes for each of theirs until
+// the last of its passes is read.
+static long long hui_jpeg_cost(stbi__context *file, long long pixels)
+{
+    stbi__jpeg *jpeg = (stbi__jpeg *)STBI_MALLOC(sizeof(stbi__jpeg));
+    if (jpeg == NULL)
+        return 0;
+    memset(jpeg, 0, sizeof(*jpeg));
+    jpeg->s = file;
+    long long cost = 0;
+    if (stbi__decode_jpeg_header(jpeg, STBI__SCAN_header))
+    {
+        int across = 1;
+        int down = 1;
+        for (int i = 0; i < file->img_n; ++i)
+        {
+            across = jpeg->img_comp[i].h > across ? jpeg->img_comp[i].h : across;
+            down = jpeg->img_comp[i].v > down ? jpeg->img_comp[i].v : down;
+        }
+        long long planes = 0;
+        for (int i = 0; i < file->img_n; ++i)
+            planes += pixels * jpeg->img_comp[i].h * jpeg->img_comp[i].v / (across * down);
+        cost = pixels * 4 + planes * (jpeg->progressive ? 3 : 1);
+    }
+    STBI_FREE(jpeg);
+    return cost;
+}
+
+long long hui_image_cost(const unsigned char *data, int length)
+{
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    if (!stbi_info_from_memory(data, length, &width, &height, &channels))
+        return 0;
+    const long long pixels = (long long)width * height;
+    stbi__context file;
+    stbi__start_mem(&file, data, length);
+    if (stbi__gif_test(&file))
+        return pixels * 9; // its canvas, what is behind it, and a byte of history
+    if (stbi__jpeg_test(&file))
+        return hui_jpeg_cost(&file, pixels);
+    // A PNG's inflated rows and the picture; at 16 bits both are twice that,
+    // or the 16-bit picture and the 8-bit one made of it. A TGA is as an
+    // 8-bit PNG.
+    if (stbi_is_16_bit_from_memory(data, length))
+        return pixels * (channels > 2 ? 2 * channels + 8 : 12);
+    return pixels * (channels + 4);
+}
 
 // An animated GIF, one frame at a time: stbi_load_gif_from_memory keeps
 // every frame at full size in one block, which a long GIF turns into

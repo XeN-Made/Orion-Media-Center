@@ -21,6 +21,15 @@
 extern "C" {
 #endif
 
+// What decoding a picture to RGBA8 holds at its peak, in bytes, by the
+// file's header alone: the decoder keeps planes and rows of its own beside
+// the picture it gives, more of them for one format than for another. 0 for
+// a file whose header it cannot read.
+long long hui_image_cost(const unsigned char *data, int length);
+// The most the decoder has held at once, in all threads together, since it
+// was last asked.
+size_t hui_image_peak(void);
+
 // An animated GIF read one frame at a time (image.c). The data must outlive
 // it. hui_gif_next gives the next whole frame (RGBA8, width * height * 4,
 // valid until the next call) or NULL at the end or on a broken frame.
