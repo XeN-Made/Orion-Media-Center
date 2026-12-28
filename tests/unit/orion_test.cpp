@@ -2,6 +2,7 @@
 // Copyright (C) 2026 BlackBearReloaded
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "core/i18n.hpp"
 #include "core/save_file.hpp"
 #include "library/json.hpp"
 #include "orion/look.hpp"
@@ -11,7 +12,16 @@
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <filesystem>
+#include <map>
+#include <random>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace hui
 {
@@ -177,13 +187,131 @@ TEST(OrionPrefs, BoxArtLivesWhereThePlayerSays)
     ASSERT_TRUE(orion::save_prefs(dir, prefs));
     EXPECT_EQ(orion::art_folder(orion::load_prefs(dir), "/data/orion"), "/mnt/usb0/ORION/art");
     EXPECT_TRUE(orion::valid_art_dir("/data/my art"));
+    EXPECT_TRUE(orion::valid_art_dir("/mnt/usb0/Covers... all of them"));
     EXPECT_FALSE(orion::valid_art_dir("/system/art"));     // not under /data or /mnt
     EXPECT_FALSE(orion::valid_art_dir("/data/../system")); // no way out
     EXPECT_FALSE(orion::valid_art_dir("/data/art/"));
     EXPECT_FALSE(orion::valid_art_dir("art"));
+    // The places there are to choose from, and a folder of the player's.
+    for (int place = 0; place < orion::kArtPlaceCount; ++place)
+    {
+        EXPECT_EQ(orion::art_place(orion::art_place_dir(place)), place);
+        EXPECT_EQ(orion::art_place(orion::art_place_dir(place, "/root"), "/root"), place);
+    }
+    EXPECT_EQ(orion::art_place_dir(0, "/root"), "");
+    EXPECT_EQ(orion::art_place_dir(1), "/mnt/usb0/ORION/art");
+    EXPECT_EQ(orion::art_place_dir(2, "/root"), "/root/mnt/ext0/ORION/art");
+    EXPECT_EQ(orion::art_place("/data/my art"), orion::kArtPlaceCount);
     // A hand-edited file with a bad folder falls back to ORION's own.
     ASSERT_TRUE(save::write_atomic(dir + "/library.json", R"({"art_dir": "/etc/x"})").empty());
     EXPECT_EQ(orion::load_prefs(dir).art_dir, "");
+}
+
+// While its pictures are on their way to a new folder box art is in the one
+// before, as long as that one is there.
+TEST(OrionPrefs, BoxArtOnItsWayIsWhereItWas)
+{
+    const std::string console = fresh_dir("orion-prefs-art-from"); // its /data and /mnt
+    const std::string state = console + "/data/orion";
+    const std::string usb = console + "/mnt/usb0/ORION/art";
+    std::filesystem::remove_all(console); // what an earlier run left
+    std::filesystem::create_directories(state);
+    std::filesystem::create_directories(usb);
+    orion::LibraryPrefs prefs;
+    prefs.art_dir = usb;
+    ASSERT_TRUE(orion::save_prefs(state, prefs));
+    EXPECT_FALSE(orion::load_prefs(state, console).art_from);
+    // From ORION's own folder: first there is none, then there is one.
+    prefs.art_from = "";
+    ASSERT_TRUE(orion::save_prefs(state, prefs));
+    prefs = orion::load_prefs(state, console);
+    ASSERT_TRUE(prefs.art_from);
+    EXPECT_EQ(*prefs.art_from, "");
+    EXPECT_EQ(orion::art_dir_in_use(prefs, state, console), usb);
+    EXPECT_EQ(orion::art_folder(prefs, state, console), usb);
+    ASSERT_TRUE(save::write_atomic(state + "/art", "a file is no folder").empty());
+    EXPECT_EQ(orion::art_folder(prefs, state, console), usb);
+    std::filesystem::remove(state + "/art");
+    std::filesystem::create_directories(state + "/art");
+    EXPECT_EQ(orion::art_dir_in_use(prefs, state, console), "");
+    EXPECT_EQ(orion::art_folder(prefs, state, console), state + "/art");
+    EXPECT_EQ(orion::chosen_art_folder(prefs, state, console), usb);
+    // From a drive, which is at another port by now.
+    prefs.art_dir.clear();
+    prefs.art_from = console + "/mnt/usb1/ORION/art";
+    ASSERT_TRUE(orion::save_prefs(state, prefs));
+    prefs = orion::load_prefs(state, console);
+    ASSERT_TRUE(prefs.art_from);
+    EXPECT_EQ(orion::art_folder(prefs, state, console), usb);
+    EXPECT_EQ(orion::chosen_art_folder(prefs, state, console), state + "/art");
+    std::filesystem::remove_all(console + "/mnt/usb0");
+    EXPECT_EQ(orion::art_folder(prefs, state, console), state + "/art");
+    // A hand-edited one that is no folder for box art, or is the one chosen.
+    for (const char *none : {R"({"art_from": "/etc"})", R"({"art_from": 5})", R"({"art_from": ""})",
+                             R"({"art_dir": "/data/covers", "art_from": "/data/covers"})"})
+    {
+        ASSERT_TRUE(save::write_atomic(state + "/library.json", none).empty());
+        EXPECT_FALSE(orion::load_prefs(state).art_from) << none;
+    }
+    std::filesystem::remove_all(console);
+}
+
+// The same drive is at another port from one day to the next: its box art is
+// where the drive is. What the player chose stays as it is.
+TEST(OrionPrefs, BoxArtGoesWithItsDrive)
+{
+    const std::string console = fresh_dir("orion-prefs-art-drive"); // its /data and /mnt
+    const std::string state = console + "/data/orion";
+    const std::string first = console + "/mnt/usb0/ORION/art";
+    const std::string second = console + "/mnt/usb1/ORION/art";
+    std::filesystem::remove_all(console); // what an earlier run left
+    // The slots are there with no drive at them, and another drive is.
+    for (const char *slot : {"usb0", "usb1", "usb2", "ext0"})
+        std::filesystem::create_directories(console + "/mnt/" + slot);
+    ASSERT_TRUE(save::write_atomic(console + "/mnt/usb2/notes.txt", "not box art").empty());
+    orion::LibraryPrefs prefs;
+    prefs.art_dir = first;
+    std::filesystem::create_directories(state);
+    ASSERT_TRUE(orion::save_prefs(state, prefs));
+    prefs = orion::load_prefs(state, console);
+    ASSERT_EQ(prefs.art_dir, first);
+    // None has it: on the drive that is there, for the first picture to make.
+    EXPECT_EQ(orion::art_folder(prefs, state, console), console + "/mnt/usb2/ORION/art");
+    std::filesystem::create_directories(second);
+    EXPECT_EQ(orion::art_folder(prefs, state, console), second);
+    EXPECT_EQ(prefs.art_dir, first);
+    // The drive back where it was, or another one there with box art too.
+    std::filesystem::create_directories(first);
+    EXPECT_EQ(orion::art_folder(prefs, state, console), first);
+    // The extended storage is another place, whatever is on a USB drive.
+    prefs.art_dir = console + "/mnt/ext0/ORION/art";
+    EXPECT_EQ(orion::art_folder(prefs, state, console), prefs.art_dir);
+    // A folder of the console's own storage is nowhere else, and ORION's own
+    // is not looked for on the drives.
+    prefs.art_dir = console + "/data/covers";
+    std::filesystem::create_directories(console + "/mnt/usb1/covers");
+    EXPECT_EQ(orion::art_folder(prefs, state, console), console + "/data/covers");
+    prefs.art_dir.clear();
+    EXPECT_EQ(orion::art_folder(prefs, state, console), state + "/art");
+    // Without any drive it is where the player said. One with nothing on it is
+    // there when the launch helper has seen it; 2 MB are the console's own.
+    for (const char *slot : {"usb0", "usb1", "usb2"})
+    {
+        std::filesystem::remove_all(console + "/mnt/" + slot);
+        std::filesystem::create_directories(console + "/mnt/" + slot);
+    }
+    prefs.art_dir = first;
+    EXPECT_EQ(orion::art_folder(prefs, state, console), first);
+    ASSERT_TRUE(save::write_atomic(state + "/drives-space.txt",
+                                   "/data\t800000000000\t500000000000\n/mnt/usb0\t2097152\t0\n"
+                                   "/mnt/usb2\t64000000000\t64000000000\n")
+                    .empty());
+    EXPECT_EQ(orion::art_folder(prefs, state, console), console + "/mnt/usb2/ORION/art");
+    // Only what is under the console's /data and /mnt will do.
+    EXPECT_TRUE(orion::valid_art_dir(first, console));
+    EXPECT_FALSE(orion::valid_art_dir(console + "/system/art", console));
+    EXPECT_FALSE(orion::valid_art_dir("/mnt/usb0/ORION/art", console));
+    EXPECT_FALSE(orion::valid_art_dir(first));
 }
 
 TEST(OrionPrefs, GamesBringOrionBackUnlessToldNot)
@@ -248,8 +376,10 @@ TEST(OrionPrefs, LabelsKeepTheirTextColoursAndTitles)
     const std::string coop = prefs.add_label("  CO-OP  ", 0x3fe0c5, 0x08101c).id;
     EXPECT_EQ(coop, "l1");
     prefs.set_title_label("PPSA90180", coop);
-    prefs.set_title_label("PPSA90181", "ps5");        // ORION's GAME on another kind
-    prefs.set_title_label("PPSA90182", "Not an id!"); // not a label's id: not kept
+    prefs.set_title_label("PPSA90181", "ps5"); // ORION's GAME on another kind
+    prefs.set_title_label("PPSA90182", coop);
+    prefs.set_title_label("PPSA90182", "Not an id!"); // not a label's id: it has none now
+    EXPECT_EQ(prefs.title_label("PPSA90182"), "");
     prefs.set_tab_label("homebrew", coop);
     prefs.set_tab_label("media", "Not an id!");
     ASSERT_TRUE(orion::save_prefs(dir, prefs));
@@ -278,6 +408,39 @@ TEST(OrionPrefs, LabelsKeepTheirTextColoursAndTitles)
     EXPECT_TRUE(back.tab_label("homebrew").empty());
     EXPECT_TRUE(back.tab_prefs.empty()); // nothing else kept for it
     EXPECT_EQ(back.add_label("", 0, 0).text, "New label");
+}
+
+// What the player makes has a name even when none was typed: "New tab", "New
+// label", in the language ORION is in. A name of blanks alone is none, and one
+// of ORION's own labels without a text has its own.
+TEST(OrionPrefs, WhatIsMadeWithoutANameGetsOneInTheLanguageInUse)
+{
+    i18n::Language other;
+    other.strings = {{"New tab", "Neuer Tab"}, {"New label", "Neues Etikett"}};
+    i18n::use(&other);
+    orion::LibraryPrefs prefs;
+    const std::string tab = prefs.add_tab("").id;
+    EXPECT_EQ(prefs.tab(tab)->name, "Neuer Tab");
+    EXPECT_EQ(prefs.tab(prefs.add_tab("   ").id)->name, "Neuer Tab");
+    EXPECT_TRUE(prefs.rename_tab(tab, " Kids "));
+    EXPECT_EQ(prefs.tab(tab)->name, "Kids");
+    EXPECT_TRUE(prefs.rename_tab(tab, "  "));
+    EXPECT_EQ(prefs.tab(tab)->name, "Neuer Tab");
+
+    orion::Label label = prefs.add_label(" ", 0x112233, 0xffffff);
+    EXPECT_EQ(label.text, "Neues Etikett");
+    label.text = "  ";
+    prefs.set_label(label);
+    EXPECT_EQ(prefs.label(label.id)->text, "Neues Etikett");
+    orion::Label gba;
+    gba.id = "gba";
+    gba.text = "   ";
+    gba.fill = 0x445566;
+    prefs.set_label(gba);
+    ASSERT_NE(prefs.label("gba"), nullptr);
+    EXPECT_EQ(prefs.label("gba")->text, "") << "ORION's own text is shown";
+    i18n::use(nullptr);
+    EXPECT_EQ(prefs.tab(prefs.add_tab("").id)->name, "New tab");
 }
 
 TEST(OrionPrefs, AutobootAndRestModeAreOffUntilTurnedOn)
@@ -339,6 +502,54 @@ TEST(OrionPrefs, BackgroundsCanBeToldApart)
     EXPECT_FLOAT_EQ(orion::load_prefs(dir).background_strength, 1.0f);
 }
 
+TEST(OrionPrefs, FullScreenIsKept)
+{
+    const std::string dir = fresh_dir("orion-prefs-full-screen");
+    orion::LibraryPrefs prefs;
+    EXPECT_FALSE(prefs.full_screen); // the library as it was, unless asked for
+    prefs.full_screen = true;
+    ASSERT_TRUE(orion::save_prefs(dir, prefs));
+    EXPECT_TRUE(orion::load_prefs(dir).full_screen);
+    ASSERT_TRUE(save::write_atomic(dir + "/library.json", R"({"view": "cases"})").empty());
+    EXPECT_FALSE(orion::load_prefs(dir).full_screen); // a file from before it
+}
+
+TEST(OrionPrefs, TheFullScreenLayoutIsKeptAndCheckedOnLoad)
+{
+    const std::string dir = fresh_dir("orion-prefs-full-screen-layout");
+    orion::LibraryPrefs prefs;
+    EXPECT_EQ(prefs.full_screen_layout, "auto");
+    const std::vector<std::string> emulators = {"emulators", "sys:Sega - Saturn"};
+    const std::vector<std::string> others = {"all", "games", "favourites", "hidden", "tab-1", ""};
+    // Automatic: an emulator's games in the one row, other tabs in their view.
+    for (const std::string &tab : emulators)
+        EXPECT_TRUE(prefs.full_screen_row(tab)) << tab;
+    for (const std::string &tab : others)
+        EXPECT_FALSE(prefs.full_screen_row(tab)) << tab;
+    for (const char *layout : {"view", "row", "auto"})
+    {
+        prefs.full_screen_layout = layout;
+        ASSERT_TRUE(orion::save_prefs(dir, prefs));
+        EXPECT_EQ(orion::load_prefs(dir).full_screen_layout, layout);
+    }
+    for (const char *layout : {"view", "row"})
+    {
+        prefs.full_screen_layout = layout;
+        for (const std::vector<std::string> &tabs : {emulators, others})
+        {
+            for (const std::string &tab : tabs)
+                EXPECT_EQ(prefs.full_screen_row(tab), std::string(layout) == "row") << tab;
+        }
+    }
+    // One ORION does not know (by hand, or a newer ORION's) reads as Automatic.
+    for (const char *text : {R"({"full_screen_layout": "mosaic"})", R"({"full_screen_layout": 2})",
+                             R"({"full_screen": true})"})
+    {
+        ASSERT_TRUE(save::write_atomic(dir + "/library.json", text).empty());
+        EXPECT_EQ(orion::load_prefs(dir).full_screen_layout, "auto") << text;
+    }
+}
+
 TEST(OrionPrefs, PictureEffectIsKeptAndCheckedOnLoad)
 {
     const std::string dir = fresh_dir("orion-prefs-picture-effect");
@@ -358,6 +569,7 @@ TEST(OrionPrefs, RemovingATabSendsItsTitlesHome)
     const std::string a = prefs.add_tab("A").id;
     const std::string b = prefs.add_tab("B").id;
     prefs.place("PPSA01234", a);
+    prefs.copy_to("PPSA01235", a);
     prefs.last_tab = "tab:" + a;
     EXPECT_TRUE(prefs.move_tab(b, -1));
     EXPECT_EQ(prefs.tabs[0].id, b);
@@ -367,6 +579,10 @@ TEST(OrionPrefs, RemovingATabSendsItsTitlesHome)
     EXPECT_EQ(prefs.placement("PPSA01234"), nullptr);
     EXPECT_EQ(prefs.last_tab, "all");
     EXPECT_FALSE(prefs.remove_tab(a));
+    // The next tab takes the ID that is free now, and none of what was there.
+    EXPECT_EQ(prefs.add_tab("C").id, a);
+    EXPECT_EQ(prefs.placement("PPSA01234"), nullptr);
+    EXPECT_FALSE(prefs.copied_to("PPSA01235", a));
 }
 
 // Built-in tabs move like the player's own, and a title can move onto a
@@ -517,6 +733,251 @@ TEST(OrionPrefs, BrokenOrHandEditedFilesAreForgiven)
     EXPECT_FALSE(orion::save_prefs("", prefs));
 }
 
+// A slip in a file edited by hand must not cost what was in it: ORION writes
+// its own in its place, so the player's is kept beside it. One it can read, or
+// that is not there, is left alone.
+TEST(OrionPrefs, AFileThatCannotBeReadIsKept)
+{
+    const std::string dir = fresh_dir("orion-prefs-unread");
+    const auto put = [&](const std::string &name, const std::string &text)
+    { ASSERT_TRUE(save::write_atomic(dir + "/" + name, text).empty()); };
+    const auto read = [&](const std::string &name)
+    {
+        std::string text;
+        return save::read_file(dir + "/" + name, &text, 32u << 20) ? text : std::string("none");
+    };
+    for (const char *name : {"library.json", "theme.json", "favourites.json", "shares.json"})
+    {
+        std::remove((dir + "/" + name).c_str());
+        std::remove((dir + "/" + name + ".unread").c_str());
+    }
+    EXPECT_TRUE(orion::keep_unread(dir).empty());
+    EXPECT_TRUE(orion::keep_unread("").empty());
+    const std::string slip = R"({"tabs": [{"id": "t1", "name": "Couch"},]})";
+    put("library.json", slip);
+    put("theme.json", R"({"base": "paper"})");
+    put("favourites.json", "[]"); // not what the file is
+    const std::string drives = R"({"shares": [{"id": "s1" "server": "nas"}]})";
+    put("shares.json", drives); // adding a drive would leave that one alone in it
+    EXPECT_EQ(orion::keep_unread(dir),
+              (std::vector<std::string>{"library.json", "favourites.json", "shares.json"}));
+    EXPECT_EQ(read("shares.json.unread"), drives);
+    EXPECT_EQ(read("library.json.unread"), slip);
+    EXPECT_EQ(read("favourites.json.unread"), "[]");
+    EXPECT_EQ(read("theme.json.unread"), "none");
+    EXPECT_EQ(read("library.json"), slip); // ORION's to write anew, not this
+    // Once ORION has written its own there is nothing to keep, and the
+    // player's is still there.
+    ASSERT_TRUE(orion::save_prefs(dir, {}));
+    std::remove((dir + "/favourites.json").c_str());
+    std::remove((dir + "/shares.json").c_str());
+    EXPECT_TRUE(orion::keep_unread(dir).empty());
+    EXPECT_EQ(read("library.json.unread"), slip);
+    // More than is read.
+    put("library.json", "{\"tabs\": []}" + std::string(orion::kMaxPrefsFile, ' '));
+    EXPECT_EQ(orion::keep_unread(dir), std::vector<std::string>{"library.json"});
+}
+
+// One that is closed to ORION, or far more than it reads, cannot be copied. It
+// moves aside as it is, or ORION's own would take its place.
+TEST(OrionPrefs, AFileThatCannotBeOpenedMovesAside)
+{
+    const std::string dir = fresh_dir("orion-prefs-shut");
+    const std::string file = dir + "/library.json";
+    const std::string aside = file + ".unread";
+    const std::vector<std::string> told = {"library.json"};
+    const auto there = [](const std::string &path) { return ::access(path.c_str(), F_OK) == 0; };
+    std::remove(aside.c_str());
+    const std::string tabs = R"({"tabs": [{"id": "t1", "name": "Couch"}]})";
+    ASSERT_TRUE(save::write_atomic(file, tabs).empty());
+    ASSERT_EQ(::chmod(file.c_str(), 0), 0);
+    if (::access(file.c_str(), R_OK) != 0) // a system's administrator reads it all the same
+    {
+        EXPECT_EQ(orion::keep_unread(dir), told);
+        EXPECT_FALSE(there(file));
+        EXPECT_TRUE(orion::keep_unread(dir).empty()); // said once
+        std::string text;
+        ASSERT_EQ(::chmod(aside.c_str(), 0600), 0);
+        ASSERT_TRUE(save::read_file(aside, &text));
+        EXPECT_EQ(text, tabs);
+    }
+    ASSERT_TRUE(save::write_atomic(file, tabs).empty());
+    const off_t large = static_cast<off_t>(4 * orion::kMaxPrefsFile) + 1;
+    ASSERT_EQ(::truncate(file.c_str(), large), 0);
+    EXPECT_EQ(orion::keep_unread(dir), told);
+    EXPECT_FALSE(there(file));
+    struct stat info = {};
+    ASSERT_EQ(::stat(aside.c_str(), &info), 0);
+    EXPECT_EQ(info.st_size, large);
+    std::remove(aside.c_str());
+}
+
+// Every list is as long at the next start as it was: with the games of a whole
+// server ticked and moved at once, and more systems, tabs, labels and folders
+// than anybody has.
+TEST(OrionPrefs, ALargeCollectionComesBackWhole)
+{
+    const std::string dir = fresh_dir("orion-prefs-large");
+    const auto games = [](int first, int count)
+    {
+        std::vector<std::string> ids;
+        for (int i = first; i < first + count; ++i)
+        {
+            char id[24];
+            std::snprintf(id, sizeof(id), "rom-%012x", i);
+            ids.emplace_back(id);
+        }
+        return ids;
+    };
+    orion::LibraryPrefs prefs;
+    for (int i = 0; i < 40; ++i)
+        prefs.add_tab("Tab " + std::to_string(i));
+    EXPECT_EQ(prefs.place_all(games(0, 40000), prefs.tabs[0].id), 40000);
+    EXPECT_EQ(prefs.copy_all_to(games(0, 10000), prefs.tabs[39].id), 10000);
+    EXPECT_EQ(prefs.hide_titles(games(30000, 10000), true), 10000);
+    prefs.set_title_order("tab:" + prefs.tabs[0].id, games(0, 10000));
+    for (int i = 0; i < 100; ++i)
+    {
+        const std::string number = std::to_string(i);
+        prefs.set_system_enabled("System " + number, false);
+        prefs.set_tab_sort("sys:System " + number, "recent");
+        prefs.set_label({"system" + number, "", 0x123456, 0x654321, false});
+        prefs.tab_order.push_back("sys:System " + number);
+        EXPECT_TRUE(prefs.add_rom_folder("/mnt/usb0/roms/" + number, ""));
+    }
+    ASSERT_TRUE(orion::save_prefs(dir, prefs));
+    EXPECT_TRUE(orion::prefs_text(orion::load_prefs(dir)) == orion::prefs_text(prefs));
+
+    // What would not be read again is not written: the file stays as it was.
+    const std::vector<std::string> all = games(0, 100000);
+    for (int i = 0; i < 6; ++i)
+        prefs.set_title_order("tab:" + prefs.tabs[static_cast<std::size_t>(i)].id, all);
+    EXPECT_FALSE(orion::save_prefs(dir, prefs));
+    EXPECT_EQ(orion::load_prefs(dir).placements.size(), 40000u);
+}
+
+// Many titles at once are handled as one after another would be, and read
+// back so: against a plain record of who is where.
+TEST(OrionPrefs, ManyTitlesAtOnceAreEachWhereTheyWereSent)
+{
+    const std::string dir = fresh_dir("orion-prefs-many");
+    std::mt19937 random(20261227);
+    orion::LibraryPrefs prefs;
+    std::vector<std::string> tabs = {"games", "homebrew", "media", "nope"};
+    for (const char *name : {"A", "B", "C"})
+        tabs.push_back(prefs.add_tab(name).id);
+    std::vector<std::string> titles;
+    for (int i = 0; i < 24; ++i)
+        titles.push_back("CUSA000" + std::to_string(10 + i));
+    std::map<std::string, std::string> placed;
+    std::set<std::pair<std::string, std::string>> shown; // tab, title
+    std::set<std::string> hidden;
+    for (int run = 0; run < 400; ++run)
+    {
+        std::vector<std::string> some = {"not an id"};
+        for (int i = random() % 9; i > 0; --i)
+            some.push_back(titles[random() % titles.size()]);
+        std::set<std::string> each(some.begin() + 1, some.end());
+        const std::string &tab = tabs[random() % tabs.size()];
+        const bool own = prefs.tab(tab) != nullptr;
+        switch (random() % 5)
+        {
+        case 0:
+            EXPECT_EQ(prefs.place_all(some, tab),
+                      tab == "nope" ? 0 : static_cast<int>(each.size()));
+            for (const std::string &title : each)
+            {
+                if (tab != "nope")
+                    placed[title] = tab;
+                shown.erase({tab, title});
+            }
+            break;
+        case 1:
+            prefs.unplace_all(some);
+            for (const std::string &title : each)
+                placed.erase(title);
+            break;
+        case 2:
+        {
+            int added = 0;
+            for (const std::string &title : each)
+            {
+                const auto at = placed.find(title);
+                if (own && (at == placed.end() || at->second != tab))
+                    added += shown.insert({tab, title}).second ? 1 : 0;
+            }
+            EXPECT_EQ(prefs.copy_all_to(some, tab), added);
+            break;
+        }
+        case 3:
+            prefs.uncopy(titles[0], tab);
+            shown.erase({tab, titles[0]});
+            break;
+        default:
+        {
+            const bool hide = random() % 2 == 0;
+            EXPECT_EQ(prefs.hide_titles(some, hide), static_cast<int>(each.size()));
+            for (const std::string &title : each)
+            {
+                if (hide)
+                    hidden.insert(title);
+                else
+                    hidden.erase(title);
+            }
+        }
+        }
+        if (run % 40 == 39)
+        {
+            ASSERT_TRUE(orion::save_prefs(dir, prefs));
+            prefs = orion::load_prefs(dir);
+        }
+        ASSERT_EQ(prefs.placements.size(), placed.size());
+        ASSERT_EQ(prefs.copies.size(), shown.size());
+        ASSERT_EQ(prefs.hidden_titles.size(), hidden.size());
+        for (const auto &[title, tab_id] : prefs.placements.all())
+            EXPECT_EQ(placed[title], tab_id);
+        for (const auto &p : prefs.copies)
+            EXPECT_EQ(shown.count({p.tab, p.title}), 1u);
+        for (const std::string &title : prefs.hidden_titles.ids())
+            EXPECT_EQ(hidden.count(title), 1u);
+    }
+}
+
+// A title named twice in a file edited by hand: the last word counts. And one
+// folder can be looked through for two emulators, but not twice for one.
+TEST(OrionPrefs, WhatIsSaidTwiceCountsOnce)
+{
+    const std::string dir = fresh_dir("orion-prefs-twice");
+    ASSERT_TRUE(
+        save::write_atomic(dir + "/library.json",
+                           R"({"tabs": [{"id": "t1", "name": "A"}, {"id": "t2", "name": "B"}],
+                                       "placements": {"CUSA00001": "t1", "CUSA00001": "t2"},
+                                       "title_names": {"CUSA00001": "One", "CUSA00001": "Two"},
+                                       "game_players": {"CUSA00001": "a", "CUSA00001": "b"},
+                                       "title_labels": {"CUSA00001": "ps4", "CUSA00001": "ps5"},
+                                       "hidden_titles": ["CUSA00001", "CUSA00001"],
+                                       "copies": [{"title": "CUSA00001", "tab": "t1"},
+                                                  {"title": "CUSA00001", "tab": "t1"},
+                                                  {"title": "CUSA00001", "tab": "t2"}]})")
+            .empty());
+    orion::LibraryPrefs prefs = orion::load_prefs(dir);
+    ASSERT_EQ(prefs.placements.size(), 1u);
+    EXPECT_EQ(prefs.placements.of("CUSA00001"), "t2");
+    EXPECT_EQ(prefs.title_name("CUSA00001"), "Two");
+    EXPECT_EQ(prefs.game_player("CUSA00001"), "b");
+    EXPECT_EQ(prefs.title_label("CUSA00001"), "ps5");
+    EXPECT_EQ(prefs.title_names.size() + prefs.game_players.size() + prefs.title_labels.size(), 3u);
+    EXPECT_EQ(prefs.hidden_titles.size(), 1u);
+    ASSERT_EQ(prefs.copies.size(), 1u); // on t2 it is already
+    EXPECT_EQ(prefs.copies[0].tab, "t1");
+
+    EXPECT_TRUE(prefs.add_rom_folder("/mnt/usb0/games", ""));
+    EXPECT_FALSE(prefs.add_rom_folder("/mnt/usb0/games", "retroarch"));
+    EXPECT_TRUE(prefs.add_rom_folder("/mnt/usb0/games", "porpoise"));
+    EXPECT_FALSE(prefs.add_rom_folder("/mnt/usb0/games", "porpoise"));
+    EXPECT_EQ(prefs.rom_folders.size(), 2u);
+}
+
 // The kit's themes, as a library: what ORION falls back to with no files.
 const orion::ThemeLibrary &kit()
 {
@@ -576,6 +1037,51 @@ TEST(OrionLook, ChoicesSurviveASaveAndShortFilesKeepTheBase)
     EXPECT_TRUE(orion::same_rgb(junk.accent, orion::default_look(kit()).accent));
     EXPECT_FLOAT_EQ(junk.clouds, 2.0f);
     EXPECT_FLOAT_EQ(junk.corners, 0.0f);
+}
+
+// Two looks are the same when theme.json says the same of them: one that was
+// kept and read again is the one it was, in every theme.
+TEST(OrionLook, AKeptLookIsTheSameLook)
+{
+    const std::string dir = fresh_dir("orion-look-same");
+    for (std::size_t i = 0; i < kit().size(); ++i)
+    {
+        orion::Look look = orion::look_of(kit().at(i));
+        ASSERT_TRUE(orion::save_look(dir, look));
+        const orion::Look back = orion::load_look(dir, kit());
+        EXPECT_TRUE(orion::same_look(look, back)) << look.base;
+        look.motion = !look.motion;
+        EXPECT_FALSE(orion::same_look(look, back)) << look.base;
+    }
+}
+
+// Each theme gets the look back that the player left it with, until those
+// are forgotten.
+TEST(OrionLook, ALookLeftForAnotherThemeComesBackWithItsOwn)
+{
+    const orion::ThemeFile &orion_theme = *kit().find("orion");
+    const orion::ThemeFile &acrylic = *kit().find("acrylic");
+    orion::LeftLooks left;
+    orion::Look mine = orion::look_of(orion_theme);
+    mine.clouds = 1.5f;
+    orion::Look look = left.turn_to(mine, acrylic);
+    EXPECT_TRUE(orion::same_look(look, orion::look_of(acrylic)));
+    look.corners = 12.0f;
+    const orion::Look other = look;
+    look = left.turn_to(look, orion_theme);
+    EXPECT_TRUE(orion::same_look(look, mine));
+    // Changed again before it is left again: the newer one counts.
+    look.clouds = 0.5f;
+    const orion::Look newer = look;
+    look = left.turn_to(look, acrylic);
+    EXPECT_TRUE(orion::same_look(look, other));
+    EXPECT_TRUE(orion::same_look(left.turn_to(look, orion_theme), newer));
+    // One left for a look that did not come from here.
+    left.forget();
+    left.leave(mine);
+    EXPECT_TRUE(orion::same_look(left.turn_to(other, orion_theme), mine));
+    left.forget();
+    EXPECT_TRUE(orion::same_look(left.turn_to(other, orion_theme), orion::look_of(orion_theme)));
 }
 
 TEST(OrionThemeFile, EveryKitThemeSurvivesAWriteAndARead)

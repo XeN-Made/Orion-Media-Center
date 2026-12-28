@@ -311,10 +311,10 @@ TEST_F(OrionTabTitles, ATitleShownOnATabAsWellStaysWhereItWas)
 TEST_F(OrionTabTitles, APlacementOnATabThatIsGoneLeavesTheTitleOnItsShelf)
 {
     const std::string mine = prefs_.add_tab("Mine").id;
-    prefs_.placements.push_back({"PPSA00001", "gone"});
-    prefs_.placements.push_back({"PPSA00001", mine}); // the first is the one read
+    prefs_.placements.set({"PPSA00001"}, "gone");
     EXPECT_EQ(tabs_of(game("PPSA00001")), (Keys{"all", "games"}));
-    prefs_.placements = {{"PPSA00001", mine}, {"PPSA00001", "homebrew"}};
+    prefs_.placements = hui::library::TitleNotes(
+        {{"PPSA00001", "homebrew"}, {"PPSA00001", mine}}); // the last counts
     EXPECT_EQ(tabs_of(game("PPSA00001")), (Keys{"all", "tab:" + mine}));
 }
 
@@ -474,11 +474,11 @@ TEST(OrionTabTitlesWalk, ListsWhatTheRuleSaysOfEveryTitleAndTab)
         for (std::size_t i = below(5); i > 0; --i)
             prefs.tabs.push_back({one_of(tab_ids), "A tab"});
         for (std::size_t i = below(7); i > 0; --i)
-            prefs.placements.push_back({one_of(ids), one_of(places)});
+            prefs.placements.set({one_of(ids)}, one_of(places));
         for (std::size_t i = below(7); i > 0; --i)
             prefs.copies.push_back({one_of(ids), one_of(tab_ids)});
         for (std::size_t i = below(3); i > 0; --i)
-            prefs.hidden_titles.push_back(one_of(ids));
+            prefs.hidden_titles.set({one_of(ids)}, true);
         for (std::size_t i = below(4); i > 0; --i)
         {
             hui::orion::SystemPref pref;

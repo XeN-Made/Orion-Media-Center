@@ -4,15 +4,27 @@
 
 #include "orion/prefs.hpp"
 
+#include "core/i18n.hpp"
 #include "core/save_file.hpp"
+#include "library/drive_games.hpp"
 #include "library/json.hpp"
 #include "library/library.hpp"
+#include "orion/drives.hpp"
 
 #include <algorithm>
+#include <iterator>
+#include <cerrno>
 #include <cmath>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
+
+#include <sys/stat.h>
 
 namespace hui::orion
 {
@@ -21,19 +33,24 @@ namespace
 {
 
 constexpr std::size_t kMaxName = 24; // bytes
-constexpr std::size_t kMaxTabs = 32;
-constexpr std::size_t kMaxHidden = 4000; // titles and games hidden
-constexpr std::size_t kMaxCopies = 4000; // titles shown on a second tab, all told
-constexpr std::size_t kMaxLabels = 64;   // the player's labels and changed built-in ones
+// What is kept of each list, far over what a player makes: a broken file must
+// not fill the memory. What is over is gone at the next start, so a limit has
+// to leave room for a large collection (every system ORION knows, the games
+// of a whole server ticked at once).
+constexpr std::size_t kMaxTabs = 128;
+constexpr std::size_t kMaxTitles = library::kMostTitles; // in each list of titles
+constexpr std::size_t kMaxLabels = 256;  // the player's labels and changed built-in ones
+constexpr std::size_t kMaxSystems = 512; // systems, and tabs, with choices of their own
+constexpr std::size_t kMaxFolders = 256;
 
 std::string file_of(const std::string &state_dir)
 {
     return state_dir + "/library.json";
 }
 
-// Trimmed, single-line and short; never cut inside a UTF-8 character.
-std::string clean_name(std::string_view name, std::size_t most = kMaxName,
-                       const char *fallback = "New tab")
+// Trimmed, single-line and short; never cut inside a UTF-8 character. Empty
+// for a name of nothing but blanks.
+std::string clean_name(std::string_view name, std::size_t most)
 {
     std::string out;
     for (char c : name)
@@ -49,7 +66,15 @@ std::string clean_name(std::string_view name, std::size_t most = kMaxName,
             --end;
         out.resize(end);
     }
-    return out.empty() ? std::string(fallback) : out;
+    return out;
+}
+
+// The same for what the player makes and has to be called something: left
+// without a name it gets this one, in the language ORION is in.
+std::string made_name(std::string_view name, std::size_t most, std::string_view otherwise)
+{
+    const std::string kept = clean_name(name, most);
+    return kept.empty() ? i18n::tr(otherwise) : kept;
 }
 
 // "#rrggbb" for a colour, empty for kOwnColour; and back.
@@ -87,7 +112,69 @@ bool valid_id(std::string_view id)
                        [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; });
 }
 
+bool valid_title_name(const std::string &name)
+{
+    return !name.empty() && name.size() <= kMaxTitleName;
+}
+
+// How a game is played (library::Player's key).
+bool valid_player(const std::string &key)
+{
+    return !key.empty() && key.size() <= 96;
+}
+
+using Titles = std::unordered_set<std::string_view>;
+
+// The titles of a list (which has to outlive this), each once.
+Titles each_once(const std::vector<std::string> &ids)
+{
+    Titles titles;
+    titles.reserve(ids.size());
+    for (const std::string &id : ids)
+    {
+        if (library::is_item_id(id))
+            titles.insert(id);
+    }
+    return titles;
+}
+
+// A file's {"CUSA00001": "..."}, where ORION can use what is said of a title.
+template <typename Valid> library::TitleNotes notes_of(const json::Value &said, Valid valid)
+{
+    std::vector<library::TitleNotes::Note> notes;
+    for (const auto &[title, value] : said.members())
+    {
+        if (notes.size() >= kMaxTitles)
+            break;
+        if (std::string text = value.string_or(""); library::is_item_id(title) && valid(text))
+            notes.emplace_back(title, std::move(text));
+    }
+    return library::TitleNotes(std::move(notes));
+}
+
+// And back, a line for each title.
+std::string notes_text(const library::TitleNotes &notes)
+{
+    std::string text = "{";
+    for (const auto &[title, said] : notes.all())
+    {
+        text += text.size() == 1 ? "\n" : ",\n";
+        text += "    " + json::quote(title) + ": " + json::quote(said);
+    }
+    return text + (notes.empty() ? "}" : "\n  }");
+}
+
 } // namespace
+
+bool LibraryPrefs::add_rom_folder(const std::string &path, const std::string &emulator)
+{
+    const auto key = [](const std::string &name) { return name.empty() ? "retroarch" : name; };
+    if (std::any_of(rom_folders.begin(), rom_folders.end(), [&](const RomFolder &folder)
+                    { return folder.path == path && key(folder.emulator) == key(emulator); }))
+        return false;
+    rom_folders.push_back({path, "", emulator});
+    return true;
+}
 
 const CustomTab *LibraryPrefs::tab(const std::string &id) const
 {
@@ -101,12 +188,8 @@ const CustomTab *LibraryPrefs::tab(const std::string &id) const
 
 const CustomTab *LibraryPrefs::placement(const std::string &title) const
 {
-    for (const Placement &placement : placements)
-    {
-        if (placement.title == title)
-            return tab(placement.tab);
-    }
-    return nullptr;
+    const std::string &moved_to = placements.of(title);
+    return moved_to.empty() ? nullptr : tab(moved_to);
 }
 
 bool is_shelf_key(const std::string &key)
@@ -116,38 +199,61 @@ bool is_shelf_key(const std::string &key)
 
 std::string LibraryPrefs::placed_shelf(const std::string &title) const
 {
-    for (const Placement &placement : placements)
-    {
-        if (placement.title == title)
-            return is_shelf_key(placement.tab) ? placement.tab : std::string();
-    }
-    return {};
+    const std::string &moved_to = placements.of(title);
+    return is_shelf_key(moved_to) ? moved_to : std::string();
 }
 
 bool LibraryPrefs::place(const std::string &title, const std::string &tab_id)
 {
-    if ((tab(tab_id) == nullptr && !is_shelf_key(tab_id)) || !library::is_item_id(title))
-        return false;
-    unplace(title);
-    placements.push_back({title, tab_id});
-    uncopy(title, tab_id); // moved where it was shown already: once is enough
-    return true;
+    return place_all({title}, tab_id) > 0;
+}
+
+int LibraryPrefs::place_all(const std::vector<std::string> &titles, const std::string &tab_id)
+{
+    if (tab(tab_id) == nullptr && !is_shelf_key(tab_id))
+        return 0;
+    // Moved where it was shown already: once is enough.
+    const Titles going = each_once(titles);
+    std::erase_if(copies,
+                  [&](const Placement &p) { return p.tab == tab_id && going.count(p.title) != 0; });
+    return placements.set(titles, tab_id);
 }
 
 void LibraryPrefs::unplace(const std::string &title)
 {
-    std::erase_if(placements, [&](const Placement &p) { return p.title == title; });
+    unplace_all({title});
+}
+
+void LibraryPrefs::unplace_all(const std::vector<std::string> &titles)
+{
+    placements.set(titles, "");
 }
 
 bool LibraryPrefs::copy_to(const std::string &title, const std::string &tab_id)
 {
-    const CustomTab *placed = placement(title);
-    if (tab(tab_id) == nullptr || !library::is_item_id(title) ||
-        (placed != nullptr && placed->id == tab_id) || copied_to(title, tab_id) ||
-        copies.size() >= kMaxCopies)
-        return false;
-    copies.push_back({title, tab_id});
-    return true;
+    return copy_all_to({title}, tab_id) > 0;
+}
+
+int LibraryPrefs::copy_all_to(const std::vector<std::string> &titles, const std::string &tab_id)
+{
+    if (tab(tab_id) == nullptr)
+        return 0;
+    Titles going = each_once(titles);
+    std::erase_if(going, [&](std::string_view title) { return placements.of(title) == tab_id; });
+    for (const Placement &there : copies)
+    {
+        if (there.tab == tab_id)
+            going.erase(there.title);
+    }
+    int added = 0;
+    for (const std::string &title : titles)
+    {
+        if (copies.size() >= kMaxTitles || going.erase(title) == 0)
+            continue;
+        copies.push_back({title, tab_id});
+        ++added;
+    }
+    return added;
 }
 
 void LibraryPrefs::uncopy(const std::string &title, const std::string &tab_id)
@@ -168,7 +274,7 @@ const CustomTab &LibraryPrefs::add_tab(const std::string &name)
     do
         id = "t" + std::to_string(number++);
     while (tab(id) != nullptr);
-    tabs.push_back({id, clean_name(name)});
+    tabs.push_back({id, made_name(name, kMaxName, "New tab")});
     return tabs.back();
 }
 
@@ -178,7 +284,7 @@ bool LibraryPrefs::rename_tab(const std::string &id, const std::string &name)
     {
         if (tab.id == id)
         {
-            tab.name = clean_name(name);
+            tab.name = made_name(name, kMaxName, "New tab");
             return true;
         }
     }
@@ -192,7 +298,7 @@ bool LibraryPrefs::remove_tab(const std::string &id)
     if (found == tabs.end())
         return false;
     tabs.erase(found);
-    std::erase_if(placements, [&](const Placement &p) { return p.tab == id; });
+    placements.drop(id);
     std::erase_if(copies, [&](const Placement &p) { return p.tab == id; });
     if (last_tab == "tab:" + id)
         last_tab = "all";
@@ -241,10 +347,10 @@ const std::vector<std::string> *LibraryPrefs::title_order(const std::string &tab
 void LibraryPrefs::set_title_order(const std::string &tab, std::vector<std::string> ids)
 {
     std::erase_if(ids, [](const std::string &id) { return !library::is_item_id(id); });
-    if (ids.size() > kMaxHidden)
-        ids.resize(kMaxHidden);
+    if (ids.size() > kMaxTitles)
+        ids.resize(kMaxTitles);
     std::erase_if(title_orders, [&](const auto &entry) { return entry.first == tab; });
-    if (!ids.empty() && !tab.empty() && tab.size() <= 120 && title_orders.size() < 64)
+    if (!ids.empty() && !tab.empty() && tab.size() <= 120 && title_orders.size() < kMaxSystems)
         title_orders.emplace_back(tab, std::move(ids));
 }
 
@@ -305,6 +411,13 @@ SystemPref &system_pref(std::vector<SystemPref> &systems, const std::string &sys
     return systems.back();
 }
 
+// A system that is on, with the core that comes first, is as one not listed.
+void drop_plain(std::vector<SystemPref> &systems)
+{
+    std::erase_if(systems,
+                  [](const SystemPref &pref) { return pref.enabled && pref.core.empty(); });
+}
+
 } // namespace
 
 bool LibraryPrefs::system_enabled(const std::string &system) const
@@ -330,11 +443,13 @@ std::string LibraryPrefs::system_core(const std::string &system) const
 void LibraryPrefs::set_system_enabled(const std::string &system, bool enabled)
 {
     system_pref(systems, system).enabled = enabled;
+    drop_plain(systems);
 }
 
 void LibraryPrefs::set_system_core(const std::string &system, const std::string &core)
 {
     system_pref(systems, system).core = core;
+    drop_plain(systems);
 }
 
 const char *cover_shape_key(CoverShape shape)
@@ -366,14 +481,13 @@ CoverShape cover_shape_of(std::string_view key)
 namespace
 {
 
+template <std::size_t N> bool known(const char *const (&keys)[N], const std::string &key)
+{
+    return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
+}
 bool known_view(const std::string &view)
 {
-    for (const char *key : kViewKeys)
-    {
-        if (view == key)
-            return true;
-    }
-    return false;
+    return known(kViewKeys, view);
 }
 
 const TabPrefs *find_tab_prefs(const std::vector<TabPrefs> &all, const std::string &tab)
@@ -396,7 +510,7 @@ void edit_tab_prefs(std::vector<TabPrefs> &all, const std::string &tab, Edit edi
     auto at = std::find_if(all.begin(), all.end(), [&](const TabPrefs &e) { return e.tab == tab; });
     if (at == all.end())
     {
-        if (all.size() >= 64)
+        if (all.size() >= kMaxSystems)
             return;
         TabPrefs fresh;
         fresh.tab = tab;
@@ -506,6 +620,13 @@ void LibraryPrefs::set_tab_label(const std::string &tab, const std::string &labe
     edit_tab_prefs(tab_prefs, tab, [&](TabPrefs &e) { e.label = kept; });
 }
 
+bool LibraryPrefs::full_screen_row(const std::string &tab) const
+{
+    if (full_screen_layout == "auto")
+        return tab == "emulators" || tab.starts_with("sys:");
+    return full_screen_layout == "row";
+}
+
 std::string LibraryPrefs::tab_parent(const std::string &tab) const
 {
     const TabPrefs *entry = find_tab_prefs(tab_prefs, tab);
@@ -547,22 +668,12 @@ bool LibraryPrefs::valid_label_id(const std::string &id) const
 
 std::string LibraryPrefs::game_player(const std::string &id) const
 {
-    for (const auto &[game, key] : game_players)
-    {
-        if (game == id)
-            return key;
-    }
-    return "";
+    return game_players.of(id);
 }
 
 std::string LibraryPrefs::title_name(const std::string &id) const
 {
-    for (const auto &[title, name] : title_names)
-    {
-        if (title == id)
-            return name;
-    }
-    return "";
+    return title_names.of(id);
 }
 
 const Label *LibraryPrefs::label(const std::string &id) const
@@ -581,8 +692,8 @@ void LibraryPrefs::set_label(const Label &label)
         return;
     Label kept = label;
     if (kept.custom)
-        kept.text = clean_name(kept.text, kMaxLabelText, "New label");
-    else if (!kept.text.empty())
+        kept.text = made_name(kept.text, kMaxLabelText, "New label");
+    else
         kept.text = clean_name(kept.text, kMaxLabelText);
     for (Label &entry : labels)
     {
@@ -611,7 +722,7 @@ const Label &LibraryPrefs::add_label(const std::string &text, std::uint32_t fill
     while (label(id) != nullptr);
     Label made;
     made.id = id;
-    made.text = clean_name(text, kMaxLabelText, "New label");
+    made.text = made_name(text, kMaxLabelText, "New label");
     made.fill = fill;
     made.ink = ink;
     made.custom = true;
@@ -625,7 +736,7 @@ bool LibraryPrefs::remove_label(const std::string &id)
     if (found == nullptr || !found->custom)
         return false;
     std::erase_if(labels, [&](const Label &entry) { return entry.id == id; });
-    std::erase_if(title_labels, [&](const auto &entry) { return entry.second == id; });
+    title_labels.drop(id);
     for (const TabPrefs &entry : std::vector<TabPrefs>(tab_prefs))
     {
         if (entry.label == id)
@@ -636,78 +747,110 @@ bool LibraryPrefs::remove_label(const std::string &id)
 
 std::string LibraryPrefs::title_label(const std::string &id) const
 {
-    for (const auto &[title, label_id] : title_labels)
-    {
-        if (title == id)
-            return label_id;
-    }
-    return "";
+    return title_labels.of(id);
 }
 
 void LibraryPrefs::set_title_label(const std::string &id, const std::string &label_id)
 {
-    std::erase_if(title_labels, [&](const auto &entry) { return entry.first == id; });
-    if (valid_label_id(label_id) && library::is_item_id(id) && title_labels.size() < kMaxHidden)
-        title_labels.emplace_back(id, label_id);
+    label_all({id}, label_id);
+}
+
+void LibraryPrefs::label_all(const std::vector<std::string> &titles, const std::string &label_id)
+{
+    title_labels.set(titles, valid_label_id(label_id) ? label_id : std::string());
 }
 
 void LibraryPrefs::set_title_name(const std::string &id, const std::string &name)
 {
-    std::erase_if(title_names, [&](const auto &entry) { return entry.first == id; });
-    if (!name.empty() && name.size() <= kMaxTitleName && library::is_item_id(id) &&
-        title_names.size() < kMaxHidden)
-        title_names.emplace_back(id, name);
+    title_names.set({id}, valid_title_name(name) ? name : std::string());
 }
 
 void LibraryPrefs::set_game_player(const std::string &id, const std::string &key)
 {
-    std::erase_if(game_players, [&](const auto &entry) { return entry.first == id; });
-    if (!key.empty() && key.size() <= 96 && library::is_item_id(id) &&
-        game_players.size() < kMaxHidden)
-        game_players.emplace_back(id, key);
+    game_players.set({id}, valid_player(key) ? key : std::string());
 }
 
 bool LibraryPrefs::title_hidden(const std::string &id) const
 {
-    return std::find(hidden_titles.begin(), hidden_titles.end(), id) != hidden_titles.end();
+    return hidden_titles.has(id);
 }
 
 bool LibraryPrefs::set_title_hidden(const std::string &id, bool hidden)
 {
-    if (!library::is_item_id(id))
-        return false;
-    std::erase(hidden_titles, id);
-    if (!hidden)
-        return true;
-    if (hidden_titles.size() >= kMaxHidden)
-        return false;
-    hidden_titles.push_back(id);
-    return true;
+    return hide_titles({id}, hidden) > 0;
 }
 
-bool valid_art_dir(std::string_view path)
+int LibraryPrefs::hide_titles(const std::vector<std::string> &ids, bool hidden)
 {
+    return hidden_titles.set(ids, hidden);
+}
+
+bool valid_art_dir(std::string_view path, std::string_view drives_root)
+{
+    if (path.rfind(drives_root, 0) != 0)
+        return false;
+    path.remove_prefix(drives_root.size());
     if (path.size() < 7 || path.size() > 160 ||
-        (path.rfind("/data/", 0) != 0 && path.rfind("/mnt/", 0) != 0) ||
-        path.find("..") != std::string_view::npos || path.back() == '/')
+        (path.rfind("/data/", 0) != 0 && path.rfind("/mnt/", 0) != 0) || save::goes_up(path) ||
+        path.back() == '/')
         return false;
     return std::none_of(path.begin(), path.end(),
                         [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == '\\'; });
 }
 
-std::string art_folder(const LibraryPrefs &prefs, const std::string &state_dir)
+std::string art_dir_folder(const std::string &art_dir, const std::string &state_dir,
+                           const std::string &drives_root)
 {
-    return valid_art_dir(prefs.art_dir) ? prefs.art_dir : state_dir + "/art";
+    if (!valid_art_dir(art_dir, drives_root))
+        return state_dir + "/art";
+    // A drive with nothing on it looks like a slot with no drive. The launch
+    // helper can tell: those it saw when it was last asked.
+    std::optional<std::vector<Drive>> seen;
+    const auto has_drive = [&](const std::string &slot)
+    {
+        if (!seen)
+            seen = drives_seen(state_dir);
+        return std::any_of(seen->begin(), seen->end(),
+                           [&](const Drive &drive) { return drives_root + drive.path == slot; });
+    };
+    return library::drive_folder(art_dir, has_drive, drives_root + "/mnt");
 }
 
-int art_place(const std::string &art_dir)
+const std::string &art_dir_in_use(const LibraryPrefs &prefs, const std::string &state_dir,
+                                  const std::string &drives_root)
 {
-    for (int i = 0; i < kArtPlaceCount; ++i)
-    {
-        if (art_dir == kArtPlacePaths[i])
-            return i;
-    }
-    return kArtPlaceCount;
+    struct stat info = {};
+    if (prefs.art_from &&
+        ::stat(art_dir_folder(*prefs.art_from, state_dir, drives_root).c_str(), &info) == 0 &&
+        S_ISDIR(info.st_mode))
+        return *prefs.art_from;
+    return prefs.art_dir;
+}
+
+std::string chosen_art_folder(const LibraryPrefs &prefs, const std::string &state_dir,
+                              const std::string &drives_root)
+{
+    return art_dir_folder(prefs.art_dir, state_dir, drives_root);
+}
+
+std::string art_folder(const LibraryPrefs &prefs, const std::string &state_dir,
+                       const std::string &drives_root)
+{
+    return art_dir_folder(art_dir_in_use(prefs, state_dir, drives_root), state_dir, drives_root);
+}
+
+std::string art_place_dir(int place, const std::string &drives_root)
+{
+    constexpr const char *kPaths[] = {"", "/mnt/usb0/ORION/art", "/mnt/ext0/ORION/art"};
+    return place > 0 && place < kArtPlaceCount ? drives_root + kPaths[place] : std::string();
+}
+
+int art_place(const std::string &art_dir, const std::string &drives_root)
+{
+    int place = 0;
+    while (place < kArtPlaceCount && art_dir != art_place_dir(place, drives_root))
+        ++place;
+    return place;
 }
 
 std::vector<library::GameFolder> game_folders(const LibraryPrefs &prefs)
@@ -719,12 +862,12 @@ std::vector<library::GameFolder> game_folders(const LibraryPrefs &prefs)
     return folders;
 }
 
-LibraryPrefs load_prefs(const std::string &state_dir)
+LibraryPrefs load_prefs(const std::string &state_dir, const std::string &drives_root)
 {
     LibraryPrefs prefs;
     std::string text;
     json::Value root;
-    if (state_dir.empty() || !save::read_file(file_of(state_dir), &text, 1u << 20) ||
+    if (state_dir.empty() || !save::read_file(file_of(state_dir), &text, kMaxPrefsFile) ||
         !json::parse(text, &root) || !root.is_object())
         return prefs;
 
@@ -732,24 +875,27 @@ LibraryPrefs load_prefs(const std::string &state_dir)
     {
         const std::string id = value["id"].string_or("");
         if (valid_id(id) && prefs.tab(id) == nullptr && prefs.tabs.size() < kMaxTabs)
-            prefs.tabs.push_back({id, clean_name(value["name"].string_or(""))});
+            prefs.tabs.push_back({id, made_name(value["name"].string_or(""), kMaxName, "New tab")});
     }
-    for (const auto &member : root["placements"].members())
-        prefs.place(member.first, member.second.string_or(""));
+    prefs.placements = notes_of(root["placements"], [&](const std::string &tab)
+                                { return prefs.tab(tab) != nullptr || is_shelf_key(tab); });
+    std::unordered_map<std::string, std::vector<std::string>> shown; // by tab
     for (const json::Value &value : root["copies"].elements())
-        prefs.copy_to(value["title"].string_or(""), value["tab"].string_or(""));
+        shown[value["tab"].string_or("")].push_back(value["title"].string_or(""));
+    for (const CustomTab &tab : prefs.tabs)
+        prefs.copy_all_to(shown[tab.id], tab.id);
     for (const json::Value &value : root["tab_order"].elements())
     {
         const std::string key = value.string_or("");
-        if (!key.empty() && key.size() <= 96 && prefs.tab_order.size() < 128)
+        if (!key.empty() && key.size() <= 96 && prefs.tab_order.size() < 2 * kMaxSystems)
             prefs.tab_order.push_back(key);
     }
+    std::vector<std::string> hidden;
     for (const json::Value &value : root["hidden_titles"].elements())
-        prefs.set_title_hidden(value.string_or(""), true);
-    for (const auto &member : root["game_players"].members())
-        prefs.set_game_player(member.first, member.second.string_or(""));
-    for (const auto &member : root["title_names"].members())
-        prefs.set_title_name(member.first, member.second.string_or(""));
+        hidden.push_back(value.string_or(""));
+    prefs.hide_titles(hidden, true);
+    prefs.game_players = notes_of(root["game_players"], valid_player);
+    prefs.title_names = notes_of(root["title_names"], valid_title_name);
     for (const json::Value &value : root["labels"].elements())
     {
         Label entry;
@@ -761,8 +907,8 @@ LibraryPrefs load_prefs(const std::string &state_dir)
         if (prefs.label(entry.id) == nullptr)
             prefs.set_label(entry);
     }
-    for (const auto &member : root["title_labels"].members())
-        prefs.set_title_label(member.first, member.second.string_or(""));
+    prefs.title_labels = notes_of(root["title_labels"], [&](const std::string &label)
+                                  { return prefs.valid_label_id(label); });
     for (const auto &member : root["title_orders"].members())
     {
         std::vector<std::string> ids;
@@ -773,7 +919,7 @@ LibraryPrefs load_prefs(const std::string &state_dir)
 
     for (const auto &member : root["systems"].members())
     {
-        if (member.first.empty() || member.first.size() > 80 || prefs.systems.size() >= 64)
+        if (member.first.empty() || member.first.size() > 80 || prefs.systems.size() >= kMaxSystems)
             continue;
         SystemPref pref;
         pref.system = member.first;
@@ -804,6 +950,10 @@ LibraryPrefs load_prefs(const std::string &state_dir)
     prefs.sort = root["sort"].string_or(prefs.sort);
     if (const std::string view = root["view"].string_or(""); known_view(view))
         prefs.view = view;
+    prefs.full_screen = root["full_screen"].bool_or(prefs.full_screen);
+    if (const std::string layout = root["full_screen_layout"].string_or("");
+        known(kFullLayoutKeys, layout))
+        prefs.full_screen_layout = layout;
     prefs.reopen_last_tab = root["reopen_last_tab"].bool_or(prefs.reopen_last_tab);
     prefs.group_systems = root["group_systems"].bool_or(prefs.group_systems);
     prefs.continue_row = root["continue_row"].bool_or(prefs.continue_row);
@@ -850,24 +1000,27 @@ LibraryPrefs load_prefs(const std::string &state_dir)
         folder.path = value["path"].string_or("");
         folder.system = value["system"].string_or("");
         folder.emulator = value["emulator"].string_or("");
-        if (valid_art_dir(folder.path) && folder.system.size() <= 80 &&
-            folder.emulator.size() <= 16 && prefs.rom_folders.size() < 16)
+        if (valid_art_dir(folder.path, drives_root) && folder.system.size() <= 80 &&
+            folder.emulator.size() <= 16 && prefs.rom_folders.size() < kMaxFolders)
             prefs.rom_folders.push_back(std::move(folder));
     }
     const std::string art_dir = root["art_dir"].string_or("");
-    if (valid_art_dir(art_dir))
+    if (valid_art_dir(art_dir, drives_root))
         prefs.art_dir = art_dir;
+    if (const std::string from = root["art_from"].string_or("-");
+        from != prefs.art_dir && (from.empty() || valid_art_dir(from, drives_root)))
+        prefs.art_from = from;
     return prefs;
 }
 
-bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
+std::string prefs_text(const LibraryPrefs &prefs)
 {
-    if (state_dir.empty() || !save::ensure_directory(state_dir))
-        return false;
     std::string text = "{\n";
     text += "  \"last_tab\": " + json::quote(prefs.last_tab) + ",\n";
     text += "  \"sort\": " + json::quote(prefs.sort) + ",\n";
     text += "  \"view\": " + json::quote(prefs.view) + ",\n";
+    text += std::string("  \"full_screen\": ") + (prefs.full_screen ? "true" : "false") + ",\n";
+    text += "  \"full_screen_layout\": " + json::quote(prefs.full_screen_layout) + ",\n";
     text +=
         std::string("  \"reopen_last_tab\": ") + (prefs.reopen_last_tab ? "true" : "false") + ",\n";
     text += std::string("  \"group_systems\": ") + (prefs.group_systems ? "true" : "false") + ",\n";
@@ -908,6 +1061,8 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
     text += "  \"picture_effect\": " + json::quote(prefs.picture_effect) + ",\n";
     text += std::string("  \"christmas\": ") + (prefs.christmas ? "true" : "false") + ",\n";
     text += "  \"art_dir\": " + json::quote(prefs.art_dir) + ",\n";
+    if (prefs.art_from)
+        text += "  \"art_from\": " + json::quote(*prefs.art_from) + ",\n";
     text += "  \"rom_folders\": [";
     for (std::size_t i = 0; i < prefs.rom_folders.size(); ++i)
     {
@@ -925,14 +1080,7 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
                 ", \"name\": " + json::quote(prefs.tabs[i].name) + "}";
     }
     text += prefs.tabs.empty() ? "],\n" : "\n  ],\n";
-    text += "  \"placements\": {";
-    for (std::size_t i = 0; i < prefs.placements.size(); ++i)
-    {
-        text += i == 0 ? "\n" : ",\n";
-        text += "    " + json::quote(prefs.placements[i].title) + ": " +
-                json::quote(prefs.placements[i].tab);
-    }
-    text += prefs.placements.empty() ? "},\n" : "\n  },\n";
+    text += "  \"placements\": " + notes_text(prefs.placements) + ",\n";
     text += "  \"copies\": [";
     for (std::size_t i = 0; i < prefs.copies.size(); ++i)
     {
@@ -946,21 +1094,12 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
         text += (i == 0 ? "" : ", ") + json::quote(prefs.tab_order[i]);
     text += "],\n";
     text += "  \"hidden_titles\": [";
-    for (std::size_t i = 0; i < prefs.hidden_titles.size(); ++i)
-        text += (i == 0 ? "" : ", ") + json::quote(prefs.hidden_titles[i]);
+    const std::vector<std::string> &hidden = prefs.hidden_titles.ids();
+    for (std::size_t i = 0; i < hidden.size(); ++i)
+        text += (i == 0 ? "" : ", ") + json::quote(hidden[i]);
     text += "],\n";
-    text += "  \"game_players\": {";
-    for (std::size_t i = 0; i < prefs.game_players.size(); ++i)
-        text += std::string(i == 0 ? "\n" : ",\n") + "    " +
-                json::quote(prefs.game_players[i].first) + ": " +
-                json::quote(prefs.game_players[i].second);
-    text += prefs.game_players.empty() ? "},\n" : "\n  },\n";
-    text += "  \"title_names\": {";
-    for (std::size_t i = 0; i < prefs.title_names.size(); ++i)
-        text += std::string(i == 0 ? "\n" : ",\n") + "    " +
-                json::quote(prefs.title_names[i].first) + ": " +
-                json::quote(prefs.title_names[i].second);
-    text += prefs.title_names.empty() ? "},\n" : "\n  },\n";
+    text += "  \"game_players\": " + notes_text(prefs.game_players) + ",\n";
+    text += "  \"title_names\": " + notes_text(prefs.title_names) + ",\n";
     text += "  \"labels\": [";
     for (std::size_t i = 0; i < prefs.labels.size(); ++i)
     {
@@ -972,12 +1111,7 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
                 ", \"custom\": " + (entry.custom ? "true" : "false") + "}";
     }
     text += prefs.labels.empty() ? "],\n" : "\n  ],\n";
-    text += "  \"title_labels\": {";
-    for (std::size_t i = 0; i < prefs.title_labels.size(); ++i)
-        text += std::string(i == 0 ? "\n" : ",\n") + "    " +
-                json::quote(prefs.title_labels[i].first) + ": " +
-                json::quote(prefs.title_labels[i].second);
-    text += prefs.title_labels.empty() ? "},\n" : "\n  },\n";
+    text += "  \"title_labels\": " + notes_text(prefs.title_labels) + ",\n";
     text += "  \"title_orders\": {";
     for (std::size_t i = 0; i < prefs.title_orders.size(); ++i)
     {
@@ -1013,7 +1147,49 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
             ", \"parent\": " + json::quote(entry.parent) + "}";
     }
     text += prefs.tab_prefs.empty() ? "}\n}\n" : "\n  }\n}\n";
-    return save::write_atomic(file_of(state_dir), text).empty();
+    return text;
+}
+
+bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
+{
+    const std::string text = prefs_text(prefs);
+    return !state_dir.empty() && text.size() <= kMaxPrefsFile &&
+           save::ensure_directory(state_dir) &&
+           save::write_atomic(file_of(state_dir), text).empty();
+}
+
+std::vector<std::string> keep_unread(const std::string &state_dir)
+{
+    std::vector<std::string> names;
+    if (state_dir.empty())
+        return names;
+    constexpr std::size_t kMost = 4 * kMaxPrefsFile;
+    for (const char *name : {"library.json", "theme.json", "favourites.json", "shares.json"})
+    {
+        const std::string file = state_dir + "/" + name;
+        const std::string aside = file + ".unread";
+        std::string text;
+        json::Value root;
+        errno = 0;
+        if (!save::read_file(file, &text, kMost))
+        {
+            // There, but closed to ORION or far too large to copy: it moves
+            // as it is. (Not after any other fault, which may be over soon.)
+            const bool shut = errno == EACCES || errno == EPERM;
+            struct stat info = {};
+            if (::stat(file.c_str(), &info) == 0 && S_ISREG(info.st_mode) &&
+                (shut || static_cast<std::uint64_t>(info.st_size) > kMost) &&
+                std::rename(file.c_str(), aside.c_str()) == 0)
+                names.emplace_back(name);
+            continue;
+        }
+        if (text.empty() ||
+            (text.size() <= kMaxPrefsFile && json::parse(text, &root) && root.is_object()))
+            continue;
+        if (save::write_atomic(aside, text).empty())
+            names.emplace_back(name);
+    }
+    return names;
 }
 
 } // namespace hui::orion

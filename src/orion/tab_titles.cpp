@@ -94,9 +94,6 @@ struct Marks
     bool removed = false;
     bool hidden = false;
     bool starred = false;
-    // A placement names it. LibraryPrefs reads the first one for a title,
-    // so the first is the one kept here.
-    bool moved = false;
     bool to_own_tab = false;              // it was moved to one of the player's tabs
     const Places *tab = nullptr;          // that tab, when it was asked about
     const Places *shelf = nullptr;        // the shelf it was moved to instead
@@ -161,26 +158,23 @@ std::vector<std::vector<int>> titles_on_tabs(const std::vector<library::Title> &
     };
     for (const std::string &id : facts.removed)
         marks_of(id).removed = true;
-    for (const std::string &id : prefs.hidden_titles)
+    for (const std::string &id : prefs.hidden_titles.ids())
         marks_of(id).hidden = true;
     for (const std::string &id : facts.favourites)
         marks_of(id).starred = true;
     std::unordered_set<std::string_view> own_tabs;
     for (const CustomTab &tab : prefs.tabs)
         own_tabs.insert(tab.id);
-    for (const Placement &placement : prefs.placements)
+    for (const auto &[title, tab] : prefs.placements.all())
     {
-        Marks &mark = marks_of(placement.title);
-        if (mark.moved)
-            continue;
-        mark.moved = true;
-        if (own_tabs.count(placement.tab) != 0)
+        Marks &mark = marks_of(title);
+        if (own_tabs.count(tab) != 0)
         {
             mark.to_own_tab = true;
-            mark.tab = asked.tab(placement.tab);
+            mark.tab = asked.tab(tab);
         }
-        if (is_shelf_key(placement.tab))
-            mark.shelf = &asked.of(placement.tab);
+        if (is_shelf_key(tab))
+            mark.shelf = &asked.of(tab);
     }
     for (const Placement &copy : prefs.copies)
     {

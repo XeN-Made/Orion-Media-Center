@@ -7,8 +7,10 @@
 #include "core/i18n.hpp"
 
 #include "library/emulators.hpp"
+#include "library/title_notes.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -117,6 +119,15 @@ inline constexpr const char *kViewKeys[kViewCount] = {"grid", "cases", "list"};
 inline constexpr const char *kViewNames[kViewCount] = {i18n::marked("Grid"), i18n::marked("Cases"),
                                                        i18n::marked("List")};
 
+// What the full screen view has under its tabs: the tab's own view with nothing
+// round it, or one row of its titles and the one in focus large, as on the
+// console's home screen. Automatic is the row for an emulator's games, which
+// are many, and the tab's own view for every other tab.
+inline constexpr int kFullLayoutCount = 3;
+inline constexpr const char *kFullLayoutKeys[kFullLayoutCount] = {"auto", "view", "row"};
+inline constexpr const char *kFullLayoutNames[kFullLayoutCount] = {
+    i18n::marked("Automatic"), i18n::marked("The tab's view"), i18n::marked("One row of games")};
+
 // A label: the banner on a cover and the header of a drawn case. A built-in
 // one is ORION's for a kind of title ("ps5", "ps4", "homebrew", "media", or a
 // system's short name in lower case, "gba"), and the player may change its
@@ -133,15 +144,18 @@ struct Label
     bool custom = false;
 };
 
-// Where a title was moved to.
+// A tab a title shows on besides its own.
 struct Placement
 {
     std::string title; // "PPSA01234"
-    std::string tab;   // a CustomTab id, or a built-in shelf's key
+    std::string tab;   // a CustomTab id
 };
 // The built-in shelves a title can be moved to, as it can to a tab:
 // "games", "homebrew", "media".
 bool is_shelf_key(const std::string &key);
+
+// The longest name a title can be given, in bytes.
+inline constexpr std::size_t kMaxTitleName = 64;
 
 // Everything the Library remembers between launches, kept in
 // <state_dir>/library.json:
@@ -150,6 +164,8 @@ bool is_shelf_key(const std::string &key);
 //     "last_tab": "tab:t1",
 //     "sort": "recent",
 //     "view": "grid",
+//     "full_screen": false,
+//     "full_screen_layout": "auto",
 //     "case_pictures": true,
 //     "cases_3d": true,
 //     "case_backs": true,
@@ -173,6 +189,7 @@ bool is_shelf_key(const std::string &key);
 //     "background_strength": 1.0,
 //     "rom_folders": [{"path": "/mnt/usb0/roms", "system": "", "emulator": ""}],
 //     "art_dir": "/mnt/usb0/ORION/art",
+//     "art_from": "",
 //     "tabs": [{"id": "t1", "name": "RPGs"}],
 //     "placements": {"PPSA01234": "t1"},
 //     "copies": [{"title": "PPSA01234", "tab": "t2"}],
@@ -187,19 +204,15 @@ bool is_shelf_key(const std::string &key);
 //     "tab_settings": {"sys:Nintendo - Sony - PlayStation 2": {"theme": "sunset-nebula",
 //                      "cover": "portrait", "sort": "recent", "view": "cases",
 //                      "hidden": false, "label": "l1"}}
-//
-// (Files from before tab_settings kept themes alone in "tab_themes", which is
-// still read.)
 //   }
 //
-// Unknown keys are ignored, so the file can be edited by hand.
-// The longest name a title can be given, in bytes.
-inline constexpr std::size_t kMaxTitleName = 64;
-
+// (Files from before tab_settings kept themes alone in "tab_themes", which is
+// still read.) Unknown keys are ignored, so the file can be edited by hand.
 struct LibraryPrefs
 {
     std::vector<CustomTab> tabs;
-    std::vector<Placement> placements;
+    // Where each moved title is: a CustomTab id, or a built-in shelf's key.
+    library::TitleNotes placements;
     // The player's other tabs a title shows on as well: the same title, the
     // same files, on more than one tab. Its placement stays its own.
     std::vector<Placement> copies;
@@ -213,6 +226,10 @@ struct LibraryPrefs
     std::string last_tab = "all";
     std::string sort = "name"; // "name", "name_reversed", "recent", "platform"
     std::string view = "grid"; // a kViewKeys entry
+    // The library without its heading, its pickers and its row of buttons: the
+    // tabs, and the titles (orion/full_screen.hpp).
+    bool full_screen = false;
+    std::string full_screen_layout = "auto"; // a kFullLayoutKeys entry
     // Cases view puts covers in the pictures of real cases (ORION's and the
     // player's, /data/orion/cases); off draws ORION's own plain case for all.
     bool case_pictures = true;
@@ -231,11 +248,11 @@ struct LibraryPrefs
     bool reopen_last_tab = true;
     // The emulated systems share one Emulators tab, a row of their own under it.
     bool group_systems = true;
-    // The first-run setup was finished (or skipped): it does not show again.
     // A row of what was played last over the All tab's covers.
     bool continue_row = true;
     // A game more than one emulator plays asks which, the first time it starts.
     bool ask_player = true;
+    // The first-run setup was finished (or skipped): it does not show again.
     bool setup_done = false;
     // The autostart payload opens ORION after the jailbreak; off writes
     // <state_dir>/autostart-off, which the payload honours. Off until the
@@ -292,16 +309,28 @@ struct LibraryPrefs
     // Where box art is looked for first and downloaded to; empty: ORION's
     // own <state_dir>/art. Always a folder under /data or /mnt.
     std::string art_dir;
+    // While the pictures of the folder before that one are still on their way
+    // there (orion/art_move.hpp): that folder, as art_dir names it. It is the
+    // one in use until then. In the file only while it is set.
+    std::optional<std::string> art_from;
 
     const CustomTab *tab(const std::string &id) const;
+    // Adds a folder of games for an emulator (empty: RetroArch). False when
+    // that emulator has it already.
+    bool add_rom_folder(const std::string &path, const std::string &emulator);
     // The tab a title was moved to, or nullptr.
     const CustomTab *placement(const std::string &title) const;
     // Moves a title to a tab (from any other); an unknown tab id is refused.
     bool place(const std::string &title, const std::string &tab_id);
     void unplace(const std::string &title);
+    // Many at once, as the ticked titles go: one pass over the list, not one
+    // for each of them. How many were moved.
+    int place_all(const std::vector<std::string> &titles, const std::string &tab_id);
+    void unplace_all(const std::vector<std::string> &titles);
     // A title also shown on one of the player's tabs (issue #24). False for
     // an unknown tab, the one it was moved to, or a tab it is shown on already.
     bool copy_to(const std::string &title, const std::string &tab_id);
+    int copy_all_to(const std::vector<std::string> &titles, const std::string &tab_id);
     void uncopy(const std::string &title, const std::string &tab_id);
     bool copied_to(const std::string &title, const std::string &tab_id) const;
     // Adds a tab with a fresh id and returns it. Names are trimmed and kept
@@ -342,6 +371,8 @@ struct LibraryPrefs
     std::string tab_sort(const std::string &tab) const;
     void set_tab_sort(const std::string &tab, const std::string &sort);
     // The tab's own view key, or empty for the Library's.
+    // The full screen view has this tab's titles in one row, not in its view.
+    bool full_screen_row(const std::string &tab) const;
     std::string tab_view(const std::string &tab) const;
     void set_tab_view(const std::string &tab, const std::string &view);
     // Any tab hides, All too (the tab bar keeps All when every tab is
@@ -371,18 +402,20 @@ struct LibraryPrefs
 
     // Titles (and games for an emulator) the player hid: they leave every
     // tab but Hidden. By item id (library::is_item_id).
-    std::vector<std::string> hidden_titles;
+    library::TitleSet hidden_titles;
     // How the player chose to play a game for an emulator (library::Player
     // key), by its id; games not listed play as found.
-    std::vector<std::pair<std::string, std::string>> game_players;
+    library::TitleNotes game_players;
     std::string game_player(const std::string &id) const;
     // An empty key goes back to the default.
     void set_game_player(const std::string &id, const std::string &key);
     bool title_hidden(const std::string &id) const;
     // False for an id that is not an item id, or when too many are hidden.
     bool set_title_hidden(const std::string &id, bool hidden);
+    // Many at once; how many are now as asked.
+    int hide_titles(const std::vector<std::string> &ids, bool hidden);
     // The player's own names for titles, by item id (Options, Rename).
-    std::vector<std::pair<std::string, std::string>> title_names;
+    library::TitleNotes title_names;
     std::string title_name(const std::string &id) const;
     // An empty name gives the title its own back.
     void set_title_name(const std::string &id, const std::string &name);
@@ -391,7 +424,7 @@ struct LibraryPrefs
     // built-in one left as ORION made it is not kept.
     std::vector<Label> labels;
     // The label of their own each title wears, by item id.
-    std::vector<std::pair<std::string, std::string>> title_labels;
+    library::TitleNotes title_labels;
     const Label *label(const std::string &id) const;
     // Keeps a built-in label's changes (dropped when it is back to its own)
     // or a label of the player's (its text cleaned, never empty).
@@ -406,6 +439,8 @@ struct LibraryPrefs
     std::string title_label(const std::string &id) const;
     // An empty or invalid label id gives the title its built-in one back.
     void set_title_label(const std::string &id, const std::string &label_id);
+    // The same for many at once.
+    void label_all(const std::vector<std::string> &titles, const std::string &label_id);
 
     // The player's own order of a tab's titles (Move within this tab), by
     // tab key: item ids, first to last. The "custom" sort follows it; titles
@@ -420,23 +455,51 @@ struct LibraryPrefs
 };
 
 // A folder box art may live in: absolute, under /data/ or /mnt/, no "..",
-// no control characters, at most 160 bytes.
-bool valid_art_dir(std::string_view path);
+// no control characters, at most 160 bytes. drives_root: what comes before
+// those two (library::Library::drives_root), nothing on a console.
+bool valid_art_dir(std::string_view path, std::string_view drives_root = {});
 // The places box art can live, as Settings and the setup offer them: ORION's
 // folder (art_dir empty), a USB drive, the extended storage.
 constexpr int kArtPlaceCount = 3;
 constexpr const char *kArtPlaceNames[] = {i18n::marked("ORION's folder"), i18n::marked("USB drive"),
                                           i18n::marked("Extended storage")};
-constexpr const char *kArtPlacePaths[] = {"", "/mnt/usb0/ORION/art", "/mnt/ext0/ORION/art"};
+// The art_dir that means one of them.
+std::string art_place_dir(int place, const std::string &drives_root = {});
 // Which of them art_dir is, or kArtPlaceCount for a folder of the player's.
-int art_place(const std::string &art_dir);
-// The folder box art goes in: the player's, else <state_dir>/art.
-std::string art_folder(const LibraryPrefs &prefs, const std::string &state_dir);
+int art_place(const std::string &art_dir, const std::string &drives_root = {});
+// Which of its two folders box art is in: art_from while that one is there, else
+// art_dir.
+const std::string &art_dir_in_use(const LibraryPrefs &prefs, const std::string &state_dir,
+                                  const std::string &drives_root = {});
+// The folder an art_dir means, <state_dir>/art when it is empty. A drive may be
+// at another slot than the one in its folder's path, and the folder is where its
+// drive is now (library::drive_folder): every cover in it was missing, and asked
+// of the internet again for a slot with no drive at it. The setting stays as it
+// is. It asks the drives, so it is not for every game or every frame.
+std::string art_dir_folder(const std::string &art_dir, const std::string &state_dir,
+                           const std::string &drives_root = {});
+// The one the player chose for box art.
+std::string chosen_art_folder(const LibraryPrefs &prefs, const std::string &state_dir,
+                              const std::string &drives_root = {});
+// The one box art is in (art_dir_in_use).
+std::string art_folder(const LibraryPrefs &prefs, const std::string &state_dir,
+                       const std::string &drives_root = {});
 // The player's game folders as the emulator scan takes them.
 std::vector<library::GameFolder> game_folders(const LibraryPrefs &prefs);
 
-LibraryPrefs load_prefs(const std::string &state_dir);
-// Atomic; false when state_dir is empty or unwritable.
+// drives_root: for the folders in it (valid_art_dir).
+LibraryPrefs load_prefs(const std::string &state_dir, const std::string &drives_root = {});
+// The most of library.json that is read: a few hundred thousand moved games.
+inline constexpr std::size_t kMaxPrefsFile = 8u << 20;
+// Atomic; false when state_dir is empty or unwritable, or when they are more
+// than would be read again (the file stays as it was).
 bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs);
+// What library.json says of them.
+std::string prefs_text(const LibraryPrefs &prefs);
+// The files the player's choices are in that are there and cannot be read (a
+// slip in one edited by hand). ORION is about to start without them and to
+// write them anew: each is kept beside itself first, as <name>.unread (one
+// that cannot even be opened moves there). Their names: "library.json".
+std::vector<std::string> keep_unread(const std::string &state_dir);
 
 } // namespace hui::orion
