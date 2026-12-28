@@ -2028,7 +2028,10 @@ static uint32_t drive_info(conn_t *c, const handle_t *h, uint8_t info_class, uin
     const uint64_t unit = fs.f_frsize != 0 ? (uint64_t)fs.f_frsize : 4096u;
     // Allocation units of 4096 bytes, as 8 sectors of 512.
     const uint64_t total = (uint64_t)fs.f_blocks * unit / 4096u;
-    const uint64_t free_units = (uint64_t)fs.f_bavail * unit / 4096u;
+    // On a drive filled past what the system keeps for itself less than nothing
+    // is free, and that, without its sign, is more than any drive has.
+    const uint64_t available = fs.f_bavail <= fs.f_blocks ? (uint64_t)fs.f_bavail : 0;
+    const uint64_t free_units = available * unit / 4096u;
     switch (info_class)
     {
     case 1: // Volume
@@ -2222,12 +2225,26 @@ static uint32_t do_set_info(conn_t *c, const request_t *r)
         if (smb_share_path(c->config->shares[c->trees[tree].share].path, in + 20, name_n, target,
                            sizeof(target)) == 0)
             return ST_OBJECT_NAME_INVALID;
+        // The folder as the drive spells it, and what has the name already,
+        // in whatever capitals: to Windows that is the one in the way.
+        char *slash = strrchr(target, '/');
+        *slash = 0;
+        match_case(target);
+        *slash = '/';
+        char there[MAX_PATH_BYTES];
+        snprintf(there, sizeof(there), "%s", target);
+        match_case(there);
         struct stat st;
-        if (strcmp(target, h->path) != 0 && strcasecmp(target, h->path) != 0 &&
-            stat(target, &st) == 0)
+        const int taken = strcasecmp(there, h->path) != 0 && stat(there, &st) == 0;
+        if (taken && !in[0])
+            return ST_OBJECT_NAME_COLLISION;
+        // Taking its place first leaves one file, not two that differ in
+        // their capitals.
+        if (taken && strcmp(there, target) != 0)
         {
-            if (!in[0])
-                return ST_OBJECT_NAME_COLLISION;
+            if (rename(h->path, there) != 0)
+                return from_errno(errno);
+            snprintf(h->path, sizeof(h->path), "%s", there);
         }
         if (rename(h->path, target) != 0)
             return from_errno(errno);

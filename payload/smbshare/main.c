@@ -149,18 +149,22 @@ static unsigned find_drives(smb_config_t *config)
 
 typedef struct
 {
-    time_t config_time;
-    off_t config_size;
+    struct stat config;
     unsigned drives;
     int ticks;
 } watch_t;
 
+// "on" and "off" are equally long, so a share switched off within the second
+// it was switched on is told by the rest of the time, and by the file itself:
+// ORION writes a new one each time.
 static int config_changed(const watch_t *watch)
 {
     struct stat info;
     if (stat(CONFIG_PATH, &info) != 0)
         return 1;
-    return info.st_mtime != watch->config_time || info.st_size != watch->config_size;
+    return info.st_mtim.tv_sec != watch->config.st_mtim.tv_sec ||
+           info.st_mtim.tv_nsec != watch->config.st_mtim.tv_nsec ||
+           info.st_ino != watch->config.st_ino || info.st_size != watch->config.st_size;
 }
 
 // Asked once a second: a new configuration, or a drive that came or went,
@@ -198,12 +202,8 @@ int main(void)
         settings_t settings;
         watch_t watch;
         memset(&watch, 0, sizeof(watch));
-        struct stat info;
-        if (stat(CONFIG_PATH, &info) == 0)
-        {
-            watch.config_time = info.st_mtime;
-            watch.config_size = info.st_size;
-        }
+        // Before the file is read: what changes in between is a change.
+        stat(CONFIG_PATH, &watch.config);
         if (!read_settings(&settings) || !settings.on)
         {
             set_status("off", "");
