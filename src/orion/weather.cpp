@@ -65,10 +65,9 @@ void Weather::scatter(Particle &particle, bool anywhere)
     particle.depth = random();
     particle.phase = random() * 6.2831853f;
     particle.x = -kMargin + random() * (kWidth + 2.0f * kMargin);
-    if (anywhere || kind_ == Kind::fireflies)
-        particle.y = -kMargin + random() * (kHeight + 2.0f * kMargin);
-    else
-        particle.y = -kMargin * random(); // back in at the top
+    // Else back in at the top: above it by more than a firefly's glow is wide.
+    particle.y = anywhere ? -kMargin + random() * (kHeight + 2.0f * kMargin)
+                          : -kMargin * (0.75f + 0.25f * random());
 }
 
 void Weather::set_kind(Kind kind)
@@ -122,20 +121,16 @@ void Weather::update(float dt, bool still)
         case Kind::none:
             break;
         }
-        if (p.y > kHeight + kMargin || p.x > kWidth + kMargin)
-        {
-            if (kind_ == Kind::fireflies)
-            {
-                p.x = std::fmod(p.x + kMargin, kWidth + 2.0f * kMargin) - kMargin;
-                p.y = std::fmod(p.y + kMargin, kHeight + 2.0f * kMargin) - kMargin;
-            }
-            else
-                scatter(p, false);
-        }
+        // By a side: back in at the other one, at its height. Scattered anew
+        // at the top, rain would leave the lower left corner empty.
+        if (p.x > kWidth + kMargin)
+            p.x -= kWidth + 2.0f * kMargin;
         else if (p.x < -kMargin)
             p.x += kWidth + 2.0f * kMargin;
-        else if (p.y < -kMargin)
+        if (p.y < -kMargin)
             p.y += kHeight + 2.0f * kMargin;
+        else if (p.y > kHeight + kMargin)
+            scatter(p, false);
     }
 }
 

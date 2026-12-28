@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <utility>
 
 namespace hui
 {
@@ -65,6 +66,85 @@ TEST(OrionWeather, EveryKindIsOnScreenAtOnceAndCheap)
         EXPECT_GE(count, orion::Weather::count(kind));
         EXPECT_LE(count, 5 * orion::Weather::count(kind));
         EXPECT_LE(count, 700);
+    }
+}
+
+// Rain falls to the right, and what leaves there comes back at the left, at
+// the height it left at. Dropped in anew at the top, as it was, it left the
+// lower left corner without any.
+TEST(OrionWeather, TheWindLeavesNoCornerEmpty)
+{
+    orion::Weather weather;
+    weather.set_kind(Kind::rain);
+    int left = 0;
+    int right = 0;
+    for (int i = 0; i < 60 * 60; ++i)
+    {
+        weather.update(1.0f / 60.0f, false);
+        if (i % 7 != 0)
+            continue;
+        gfx::DrawList list;
+        weather.draw(list);
+        for (const gfx::Instance &instance : list.instances())
+        {
+            const float x = instance.rect[0] + instance.rect[2] * 0.5f;
+            const float y = instance.rect[1] + instance.rect[3] * 0.5f;
+            if (y < gfx::kVirtualHeight - 200.0f || y > gfx::kVirtualHeight)
+                continue;
+            left += x > 0.0f && x < 90.0f ? 1 : 0;
+            right += x > gfx::kVirtualWidth - 90.0f && x < gfx::kVirtualWidth ? 1 : 0;
+        }
+    }
+    EXPECT_GT(right, 100);
+    EXPECT_GT(left, right / 2) << right << " at the right";
+}
+
+// What leaves by an edge comes back in out of sight. A firefly that left by
+// the foot appeared from nothing in the middle of the picture. (Rain and
+// fireflies draw as many shapes each time, so each keeps its place in the
+// list; a flake of snow does not.)
+TEST(OrionWeather, NothingAppearsOrGoesWhereItCanBeSeen)
+{
+    // On the screen, and by more than `edge` from where it ends.
+    const auto seen = [](const gfx::Instance &shape, float edge)
+    {
+        const float soft = shape.params[2];
+        return shape.rect[0] + shape.rect[2] + soft > edge &&
+               shape.rect[0] - soft < gfx::kVirtualWidth - edge &&
+               shape.rect[1] + shape.rect[3] + soft > edge &&
+               shape.rect[1] - soft < gfx::kVirtualHeight - edge;
+    };
+    for (const Kind kind : {Kind::rain, Kind::fireflies})
+    {
+        // The last step to where it goes from is not seen, only the one
+        // before: a drop of rain falls up to 2000 points a second.
+        const float step = kind == Kind::rain ? 2000.0f / 60.0f : 3.0f;
+        orion::Weather weather;
+        weather.set_kind(kind);
+        gfx::DrawList before;
+        weather.draw(before);
+        int came_back = 0;
+        int in_sight = 0;
+        for (int i = 0; i < (kind == Kind::rain ? 1200 : 6000); ++i)
+        {
+            weather.update(kind == Kind::rain ? 1.0f / 60.0f : 0.1f, false);
+            gfx::DrawList now;
+            weather.draw(now);
+            ASSERT_EQ(now.instances().size(), before.instances().size());
+            for (std::size_t at = 0; at < now.instances().size(); ++at)
+            {
+                const gfx::Instance &was = before.instances()[at];
+                const gfx::Instance &is = now.instances()[at];
+                if (std::fabs(was.rect[0] - is.rect[0]) < 200.0f &&
+                    std::fabs(was.rect[1] - is.rect[1]) < 200.0f)
+                    continue;
+                ++came_back;
+                in_sight += seen(was, step) || seen(is, 0.0f) ? 1 : 0;
+            }
+            std::swap(before, now);
+        }
+        EXPECT_GT(came_back, 0) << static_cast<int>(kind);
+        EXPECT_EQ(in_sight, 0) << static_cast<int>(kind) << ", of " << came_back;
     }
 }
 
