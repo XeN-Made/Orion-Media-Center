@@ -7,6 +7,9 @@
 // HUI_LIBRARY=<dir> shows that library instead of tests/fixtures/library.
 // HUI_THEME=<id> wears that theme (built in, or a file in <output>/.data/themes).
 // HUI_PREFS=<json> starts ORION with that library.json (tabs, tab themes, ...).
+// HUI_CLOCK=<hh:mm> is the time on the full screen view's clock (none: it has none).
+// HUI_UPLOADS=<bytes> sends pictures in parts, no more than that a frame: a
+// console's frame takes 2097152 (kPicturesAFrame in main.cpp).
 //
 // Runs the same shell, designs and tour script as the console build, through
 // Mesa's surfaceless EGL (llvmpipe), with a fixed 60 Hz clock. Only the frames
@@ -26,15 +29,19 @@
 #include "demo/catalog.hpp"
 #include "gfx/gl_program.hpp"
 #include "gfx/renderer.hpp"
+#include "library/case_shapes.hpp"
 #include "library/emulators.hpp"
 #include "library/favourites.hpp"
 #include "library/icon.hpp"
 #include "library/json.hpp"
 #include "library/library.hpp"
+#include "library/medium_shapes.hpp"
 #include "library/pictures.hpp"
 #include "manifest.hpp"
-#include "orion/prefs.hpp"
 #include "orion/launch_scene.hpp"
+#include "orion/machine_pictures.hpp"
+#include "orion/medium_art.hpp"
+#include "orion/prefs.hpp"
 #include "orion/start_screen.hpp"
 #include "ui/fonts.hpp"
 #include "ui/theme.hpp"
@@ -46,11 +53,14 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../third_party/stb/stb_image_write.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <iterator>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -198,6 +208,7 @@ int main(int argc, char **argv)
         !load_font(renderer, assets + "/fonts/press-start-2p.huifont", &pixel, &fonts.pixel) ||
         !load_font(renderer, assets + "/fonts/patrick-hand.huifont", &hand, &fonts.hand))
         return 1;
+    hui::ui::lend_letters(fonts, &display, &hand);
     hui::demo::Catalog catalog;
     if (!catalog.build_covers(renderer, fonts))
     {
@@ -521,8 +532,8 @@ int main(int argc, char **argv)
 
     // HUI_LAUNCH_SCENE=<dir>: frames of the launch scene (orion/launch_scene.hpp)
     // for a disc into a console, a cartridge into a console and a cartridge
-    // into a handheld, with no cover (the library's tour shows it with one).
-    // Then stop.
+    // into a handheld, and sheets of every system: what its games are on
+    // (media.png) and its case open (open-1.png, ...). Then stop.
     if (const char *scene_dir = std::getenv("HUI_LAUNCH_SCENE"))
     {
         GLuint target = 0;
@@ -539,18 +550,210 @@ int main(int argc, char **argv)
                                           static_cast<std::size_t>(height) * 4);
         stbi_flip_vertically_on_write(1);
         bool ok = true;
+        const auto shoot = [&](const hui::gfx::DrawList &list, const std::string &name)
+        {
+            renderer.begin();
+            renderer.draw(list);
+            glBindFramebuffer(GL_FRAMEBUFFER, target);
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            renderer.present(target, width, height);
+            glBindFramebuffer(GL_FRAMEBUFFER, target);
+            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            for (std::size_t i = 3; i < pixels.size(); i += 4)
+                pixels[i] = 255;
+            const std::string path = dir + "/" + name + ".png";
+            ok =
+                stbi_write_png(path.c_str(), width, height, 4, pixels.data(), width * 4) != 0 && ok;
+            std::fprintf(stderr, "wrote %s: %zu shapes, GL error 0x%x\n", path.c_str(),
+                         renderer.last_instances(), glGetError());
+        };
+        // One of the invented games, as sold for a system.
+        const auto game_for = [&](const char *system, std::size_t number)
+        {
+            const hui::demo::Item &item = catalog[number];
+            hui::orion::LaunchGame game;
+            game.shape = *system == '\0' ? hui::library::console_case_shape()
+                                         : hui::library::case_shape_of(system);
+            game.medium.shape = hui::library::medium_shape_of(system);
+            game.medium.cover = item.cover;
+            game.medium.cover_uv = hui::gfx::kCanvasUv;
+            game.medium.top = item.mid;
+            game.medium.bottom = item.dark;
+            game.medium.name = item.title;
+            game.medium.mark = hui::orion::medium_mark(system);
+            game.machine = hui::orion::machine_picture(hui::orion::machine_of(system));
+            return game;
+        };
+        // A machine's picture as a texture (0: there is none of that name).
+        const auto machine_texture = [&](const std::string &name)
+        {
+            std::string bytes;
+            hui::library::Image image;
+            if (!hui::save::read_file(assets + "/machines/" + name + ".jpg", &bytes, 8u << 20) ||
+                !hui::library::decode_png(bytes, hui::library::kMachineSize, &image))
+                return std::uint32_t{0};
+            hui::library::join_cover(&image);
+            return renderer.batch().create_texture(image.width, image.height, image.rgba.data());
+        };
+        // Every system with a case, a medium or a machine of its own.
+        const char *const systems[] = {
+            "",
+            "Sony - PlayStation",
+            "Sony - PlayStation 2",
+            "Sony - PlayStation 3",
+            "Sony - PlayStation 4",
+            "Sony - PlayStation Portable",
+            "Sony - PlayStation Vita",
+            "Nintendo - Nintendo Entertainment System",
+            "Nintendo - Family Computer Disk System",
+            "Nintendo - Super Nintendo Entertainment System",
+            "Nintendo - Nintendo 64",
+            "Nintendo - GameCube",
+            "Nintendo - Wii",
+            "Nintendo - Wii U",
+            "Nintendo - Switch",
+            "Nintendo - Switch 2",
+            "Nintendo - Game Boy",
+            "Nintendo - Game Boy Color",
+            "Nintendo - Game Boy Advance",
+            "Nintendo - Virtual Boy",
+            "Nintendo - Pokemon Mini",
+            "Nintendo - Nintendo DS",
+            "Nintendo - Nintendo 3DS",
+            "Handheld Electronic Game",
+            "Microsoft - Xbox",
+            "Microsoft - Xbox 360",
+            "Microsoft - MSX",
+            "Sega - SG-1000",
+            "Sega - Master System - Mark III",
+            "Sega - Game Gear",
+            "Sega - Mega Drive - Genesis",
+            "Sega - Mega-CD - Sega CD",
+            "Sega - 32X",
+            "Sega - Saturn",
+            "Sega - Dreamcast",
+            "Sega - Naomi",
+            "NEC - PC Engine - TurboGrafx 16",
+            "NEC - PC Engine CD - TurboGrafx-CD",
+            "NEC - PC Engine SuperGrafx",
+            "NEC - PC-FX",
+            "SNK - Neo Geo",
+            "SNK - Neo Geo Pocket",
+            "SNK - Neo Geo Pocket Color",
+            "SNK - Neo Geo CD",
+            "The 3DO Company - 3DO",
+            "Bandai - WonderSwan",
+            "Bandai - WonderSwan Color",
+            "Commodore - 64",
+            "Commodore - Amiga",
+            "Commodore - CD32",
+            "Commodore - CDTV",
+            "Sinclair - ZX Spectrum",
+            "Amstrad - CPC",
+            "Sharp - X68000",
+            "Atari - 2600",
+            "Atari - 5200",
+            "Atari - 7800",
+            "Atari - Jaguar",
+            "Atari - Lynx",
+            "Atari - ST",
+            "Coleco - ColecoVision",
+            "Mattel - Intellivision",
+            "Magnavox - Odyssey2",
+            "Philips - CD-i",
+            "GCE - Vectrex",
+            "Fairchild - Channel F",
+            "Watara - Supervision",
+            "Epoch - Super Cassette Vision",
+            "FBNeo - Arcade Games",
+            "DOS",
+            "Mobile - J2ME",
+            "Atari - Jaguar CD",
+            "Some Other - Machine",
+        };
+        // HUI_LAUNCH_SYSTEM=<libretro name>: only the launch of a game of that
+        // system, twelve pictures a second; HUI_LAUNCH_SYSTEM=all: a sheet of
+        // sixteen moments for every machine.
+        const char *only = std::getenv("HUI_LAUNCH_SYSTEM");
+        if (only != nullptr)
+        {
+            const auto shown_of = [&](const char *system, std::size_t number)
+            {
+                hui::orion::LaunchScene scene;
+                const hui::orion::LaunchGame game = game_for(system, number);
+                scene.begin(game);
+                return scene;
+            };
+            if (std::string_view(only) != "all")
+            {
+                hui::orion::LaunchScene scene = shown_of(only, 3);
+                const std::string key(hui::orion::machine_of(only));
+                const std::uint32_t sheet = machine_texture(key);
+                const std::uint32_t lid = machine_texture(key + "-lid");
+                for (int frame = 0; scene.running(); ++frame)
+                {
+                    scene.set_machine(sheet, lid);
+                    if (frame % 5 == 0)
+                    {
+                        hui::gfx::DrawList list;
+                        scene.draw(list, fonts);
+                        char name[64];
+                        std::snprintf(name, sizeof(name), "%s-%03d", key.c_str(), frame);
+                        shoot(list, name);
+                    }
+                    scene.update(1.0f / 60.0f);
+                }
+                return ok ? 0 : 1;
+            }
+            std::vector<std::string_view> done;
+            std::size_t number = 0;
+            for (const char *system : systems)
+            {
+                const std::string key(hui::orion::machine_of(system));
+                if (std::find(done.begin(), done.end(), key) != done.end())
+                    continue;
+                done.push_back(hui::orion::machine_picture(key)->key);
+                hui::orion::LaunchScene scene = shown_of(system, number++ % catalog.size());
+                const std::uint32_t sheet = machine_texture(key);
+                const std::uint32_t lid = machine_texture(key + "-lid");
+                hui::gfx::DrawList list;
+                constexpr int kMoments[] = {24,  44,  56,  66,  76,  84,  92,  99,
+                                            106, 113, 119, 125, 131, 138, 146, 158};
+                int age = 0;
+                for (std::size_t i = 0; i < std::size(kMoments); ++i)
+                {
+                    for (; age < kMoments[i]; ++age)
+                    {
+                        scene.set_machine(sheet, lid);
+                        scene.update(1.0f / 60.0f);
+                    }
+                    const float x = static_cast<float>(i % 4) * 480.0f;
+                    const float y = static_cast<float>(i / 4) * 270.0f;
+                    list.push_clip({x, y, 478.0f, 268.0f});
+                    list.push_transform(0.25f, 0.0f, 0.0f, x, y);
+                    scene.draw(list, fonts);
+                    list.pop_transform();
+                    list.pop_clip();
+                }
+                shoot(list, "machine-" + key);
+                renderer.batch().delete_texture(sheet);
+                renderer.batch().delete_texture(lid);
+            }
+            return ok ? 0 : 1;
+        }
         struct Kind
         {
             const char *name;
             const char *system;
-            float aspect;
-            std::uint32_t plastic;
         };
         const Kind kinds[] = {
-            {"disc", "", 135.0f / 170.0f, 0x1b62e6},
-            {"disc-art", "", 135.0f / 190.0f, 0xe9eaee},
-            {"cartridge", "Nintendo - Nintendo 64", 178.0f / 127.0f, 0x4b4e55},
-            {"handheld", "Nintendo - Game Boy Color", 1.0f, 0x4b4e55},
+            {"disc", ""},
+            {"disc-art", "Sony - PlayStation 2"},
+            {"jewel", "Sony - PlayStation"},
+            {"cartridge", "Nintendo - Nintendo 64"},
+            {"flap", "Nintendo - Nintendo Entertainment System"},
+            {"handheld", "Nintendo - Game Boy Color"},
         };
         // An invented disc picture, as a source's are: round, its hole and
         // corners clear, bands of colour and a pale hub.
@@ -578,17 +781,13 @@ int main(int argc, char **argv)
         }
         const std::uint32_t disc_art = renderer.batch().create_texture(kDisc, kDisc, disc.data());
         // Frames at these ages (ticks of 1/60 s).
-        constexpr int kFrames[] = {14, 34, 50, 70, 88, 104, 116, 140};
+        constexpr int kFrames[] = {14, 34, 50, 70, 88, 104, 116, 130, 146};
         for (const Kind &kind : kinds)
         {
-            hui::orion::LaunchGame game;
-            game.aspect = kind.aspect;
-            game.plastic = hui::gfx::Color::rgb(kind.plastic);
-            game.medium = hui::orion::medium_of(kind.system);
-            game.machine = hui::orion::machine_of(kind.system);
-            game.machine_body = hui::gfx::Color::rgb(hui::orion::machine_colour(kind.system));
-            if (std::string_view(kind.name) == "disc-art")
-                game.disc_art = disc_art;
+            const hui::orion::LaunchGame game = game_for(kind.system, 3);
+            const std::string key(hui::orion::machine_of(kind.system));
+            const std::uint32_t sheet = machine_texture(key);
+            const std::uint32_t lid = machine_texture(key + "-lid");
             // The launch, then the case only opened to look into (one frame).
             for (const bool look : {false, true})
             {
@@ -597,6 +796,9 @@ int main(int argc, char **argv)
                     scene.open(game);
                 else
                     scene.begin(game);
+                if (std::string_view(kind.name) == "disc-art")
+                    scene.set_picture(disc_art, 1.0f);
+                scene.set_machine(sheet, lid);
                 int age = 0;
                 for (const int frame : kFrames)
                 {
@@ -605,30 +807,93 @@ int main(int argc, char **argv)
                     for (; age < frame; ++age)
                         scene.update(1.0f / 60.0f);
                     hui::gfx::DrawList list;
-                    scene.draw(list);
-                    renderer.begin();
-                    renderer.draw(list);
-                    glBindFramebuffer(GL_FRAMEBUFFER, target);
-                    glClearColor(0, 0, 0, 1);
-                    glClear(GL_COLOR_BUFFER_BIT);
-                    renderer.present(target, width, height);
-                    glBindFramebuffer(GL_FRAMEBUFFER, target);
-                    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-                    for (std::size_t i = 3; i < pixels.size(); i += 4)
-                        pixels[i] = 255;
+                    scene.draw(list, fonts);
                     char name[64];
                     if (look)
-                        std::snprintf(name, sizeof(name), "/launch-%s-open.png", kind.name);
+                        std::snprintf(name, sizeof(name), "launch-%s-open", kind.name);
                     else
-                        std::snprintf(name, sizeof(name), "/launch-%s-%03d.png", kind.name, frame);
-                    const std::string path = dir + name;
-                    ok = stbi_write_png(path.c_str(), width, height, 4, pixels.data(), width * 4) !=
-                             0 &&
-                         ok;
-                    std::fprintf(stderr, "wrote %s: %zu shapes, GL error 0x%x\n", path.c_str(),
-                                 renderer.last_instances(), glGetError());
+                        std::snprintf(name, sizeof(name), "launch-%s-%03d", kind.name, frame);
+                    shoot(list, name);
                 }
             }
+            renderer.batch().delete_texture(sheet);
+            renderer.batch().delete_texture(lid);
+        }
+
+        const auto named = [&](hui::gfx::DrawList &list, const char *system, float x, float y)
+        {
+            const std::string name = *system == '\0' ? std::string("Console titles")
+                                                     : hui::library::short_system_name(system);
+            hui::ui::text(list, fonts.regular, name.c_str(), x, y, 15.0f,
+                          hui::gfx::Color::rgb(0xffffff, 0.75f), hui::gfx::Align::center);
+        };
+        {
+            constexpr int kColumns = 13;
+            constexpr float kCellW = hui::gfx::kVirtualWidth / static_cast<float>(kColumns);
+            constexpr float kCellH = 180.0f;
+            hui::gfx::DrawList list;
+            list.rounded_rect({0.0f, 0.0f, hui::gfx::kVirtualWidth, hui::gfx::kVirtualHeight}, 0.0f,
+                              hui::gfx::Color::rgb(0x39404f));
+            for (std::size_t i = 0; i < std::size(systems); ++i)
+            {
+                const hui::orion::MediumArt art = game_for(systems[i], i).medium;
+                const float aspect = hui::orion::medium_aspect(art);
+                const float w = 128.0f * std::min(1.0f, aspect);
+                const float h = w / aspect;
+                const float x = (static_cast<float>(i % kColumns) + 0.5f) * kCellW;
+                const float y = static_cast<float>(i / kColumns) * kCellH + 80.0f;
+                hui::orion::draw_medium(list, fonts, {x - w * 0.5f, y - h * 0.5f, w, h}, art);
+                named(list, systems[i], x, y + 86.0f);
+            }
+            shoot(list, "media");
+        }
+        constexpr std::size_t kOnSheet = 16;
+        for (std::size_t from = 0; from < std::size(systems); from += kOnSheet)
+        {
+            hui::gfx::DrawList list;
+            for (std::size_t i = from; i < std::min(from + kOnSheet, std::size(systems)); ++i)
+            {
+                const float x = static_cast<float>((i - from) % 4) * 480.0f;
+                const float y = static_cast<float>((i - from) / 4) * 270.0f;
+                hui::orion::LaunchScene scene;
+                scene.open(game_for(systems[i], i), true);
+                list.push_clip({x, y, 480.0f, 270.0f});
+                list.push_transform(0.25f, 0.0f, 0.0f, x, y);
+                scene.draw(list, fonts);
+                list.pop_transform();
+                list.pop_clip();
+                named(list, systems[i], x + 240.0f, y + 262.0f);
+            }
+            shoot(list, "open-" + std::to_string(from / kOnSheet + 1));
+        }
+        // Every machine with its light on.
+        constexpr std::size_t kMachines = 16;
+        const std::span<const hui::orion::MachinePicture> machines = hui::orion::machine_pictures();
+        for (std::size_t from = 0; from < machines.size(); from += kMachines)
+        {
+            hui::gfx::DrawList list;
+            std::vector<std::uint32_t> sheets;
+            for (std::size_t i = from; i < std::min(from + kMachines, machines.size()); ++i)
+            {
+                hui::orion::LaunchGame game = game_for("", i % catalog.size());
+                game.machine = &machines[i];
+                hui::orion::LaunchScene scene;
+                scene.begin(game);
+                sheets.push_back(machine_texture(std::string(machines[i].key)));
+                scene.set_machine(sheets.back(), 0);
+                for (int age = 0; age < 151; ++age)
+                    scene.update(1.0f / 60.0f);
+                const float x = static_cast<float>((i - from) % 4) * 480.0f;
+                const float y = static_cast<float>((i - from) / 4) * 270.0f;
+                list.push_clip({x, y, 480.0f, 270.0f});
+                list.push_transform(0.25f, 0.0f, 0.0f, x, y);
+                scene.draw(list, fonts);
+                list.pop_transform();
+                list.pop_clip();
+            }
+            shoot(list, "machines-" + std::to_string(from / kMachines + 1));
+            for (const std::uint32_t texture : sheets)
+                renderer.batch().delete_texture(texture);
         }
         glDeleteRenderbuffers(1, &storage);
         glDeleteFramebuffers(1, &target);
@@ -691,10 +956,12 @@ int main(int argc, char **argv)
         }
         if (const char *prefs = std::getenv("HUI_PREFS"))
             hui::save::write_atomic(data_root + "/library.json", std::string(prefs) + "\n");
-        // The emulators' games, with the folders HUI_PREFS names.
+        // The emulators' games, with the folders HUI_PREFS names, and the
+        // player's names for titles, as at a start on the console.
         const hui::orion::LibraryPrefs prefs = hui::orion::load_prefs(titles.state_dir);
         hui::library::add_emulator_games(titles, hui::orion::game_folders(prefs),
                                          titles.state_dir + "/art");
+        hui::library::apply_names(titles, prefs.title_names.all());
         // HUI_FAVOURITE_ALL=1: every title starred, the hidden ones aside:
         // Favourites then holds games, homebrew and emulated games together.
         if (std::getenv("HUI_FAVOURITE_ALL") != nullptr)
@@ -731,8 +998,11 @@ int main(int argc, char **argv)
     // The titles' pictures, kept as main.cpp keeps them (library/pictures.hpp),
     // but decoded as they are asked for and uploaded all at once: a picture
     // is taken when its covers are there, however fast the machine is.
-    hui::library::Pictures pictures(titles, renderer.batch(),
-                                    {.threaded = false, .uploads = 1 << 20});
+    if (const char *a_frame = std::getenv("HUI_UPLOADS"))
+        renderer.batch().uploads().limit(std::strtoul(a_frame, nullptr, 10));
+    hui::library::Pictures pictures(
+        titles, renderer.batch(),
+        {.threaded = false, .uploads = 1 << 20, .machines = assets + "/machines"});
     int full_generation = -1; // the generation full covers were matched for
     // One frame of a tour: the library's changes, the designs, the pictures.
     const auto advance = [&](const hui::InputFrame &input)
@@ -755,7 +1025,11 @@ int main(int argc, char **argv)
             pictures.full_covers_changed(hui::library::attach_full_covers(
                 titles, titles.state_dir + "/case-scans", titles.state_dir + "/art"));
         }
+        // In an app every frame is composed, and so begins the next one's
+        // uploads and sends the backgrounds' part.
+        renderer.batch().uploads().next_frame();
         pictures.update(shell.take_picture_wishes());
+        shell.upload_backdrop(renderer.batch());
     };
 
     std::vector<unsigned char> pixels(static_cast<std::size_t>(width * height * 4));

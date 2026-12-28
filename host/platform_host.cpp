@@ -79,6 +79,16 @@ std::string system_language()
     return language != nullptr && *language != '\0' ? language : "en";
 }
 
+std::optional<DayClock> local_clock()
+{
+    int hour = 20;
+    int minute = 7;
+    const char *wanted = std::getenv("HUI_CLOCK");
+    if (wanted != nullptr && std::sscanf(wanted, "%2d:%2d", &hour, &minute) != 2)
+        return std::nullopt; // "none": a console that does not say
+    return DayClock{hour, minute, true};
+}
+
 void art_trace(const char *step, bool reset)
 {
     (void)step;
@@ -102,9 +112,12 @@ bool http_get(const std::string &url, const std::vector<std::string> &headers, s
 }
 
 bool http_download(const std::string &url, const std::vector<std::string> &headers,
-                   const std::string &path, std::size_t limit, std::string *error)
+                   const std::string &path, std::size_t limit, std::atomic<std::uint64_t> *done,
+                   std::string *error)
 {
     (void)headers;
+    if (done != nullptr)
+        *done = 0;
     return http_download(url, path, limit, error);
 }
 
@@ -178,6 +191,11 @@ long long SmbFile::read(std::uint64_t offset, void *buffer, std::size_t count)
     (void)buffer;
     (void)count;
     return -1;
+}
+
+std::string SmbFile::said() const
+{
+    return {};
 }
 
 void SmbFile::close()
