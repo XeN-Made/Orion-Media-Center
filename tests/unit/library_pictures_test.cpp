@@ -154,7 +154,7 @@ class LibraryPictures : public hui::testing::ConceptFixture
     std::map<std::string, std::uint32_t> colours_;
     std::vector<std::size_t> ds_;
     std::vector<std::size_t> gba_;
-    std::vector<std::pair<std::string, std::string>> downloaded_;
+    std::vector<hui::library::NewIcon> downloaded_;
     std::vector<std::uint32_t> drawn_;
     int frames_ = 0;
 };
@@ -222,8 +222,8 @@ TEST_F(LibraryPictures, ADownloadedCoverReplacesTheOneOnScreen)
     ASSERT_TRUE(drew(ds_[0]));
     const std::uint32_t old = game(ds_[0]).texture;
     const std::string id = game(ds_[0]).id;
-    downloaded_.emplace_back(
-        id, hui::testing::write_picture(root_ / "art" / "sharper.tga", 4, 4, kAmber));
+    downloaded_.push_back(
+        {id, hui::testing::write_picture(root_ / "art" / "sharper.tga", 4, 4, kAmber)});
     step(shell, pictures, idle());
     // Off its title, and drawn this once more.
     EXPECT_EQ(game(ds_[0]).texture, 0u);

@@ -4,6 +4,10 @@
 
 #include "library/pictures.hpp"
 
+#include "core/save_file.hpp"
+#include "gfx/uploads.hpp"
+#include "orion/wide_copies.hpp"
+
 #include "fake_textures.hpp"
 #include "picture_files.hpp"
 
@@ -17,11 +21,14 @@
 #include <map>
 #include <random>
 #include <set>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace hui
@@ -33,6 +40,7 @@ namespace fs = std::filesystem;
 using library::Pictures;
 using library::Title;
 using testing::write_picture;
+using testing::write_picture_of;
 using testing::write_rubbish;
 
 constexpr std::uint32_t kRed = 0xc02020;
@@ -140,8 +148,12 @@ class PicturesFixture : public ::testing::Test
             if (shell.texture != 0)
                 all.push_back(shell.texture);
         }
-        if (library_.disc_texture != 0)
-            all.push_back(library_.disc_texture);
+        for (const std::uint32_t texture :
+             {library_.disc_texture, library_.machine_texture, library_.machine_lid_texture})
+        {
+            if (texture != 0)
+                all.push_back(texture);
+        }
         return all;
     }
     // How many games hold a cover.
@@ -160,13 +172,17 @@ class PicturesFixture : public ::testing::Test
         {
             EXPECT_TRUE(textures_.live(texture)) << "texture " << texture << " is shown, and gone";
             EXPECT_TRUE(seen.insert(texture).second) << "texture " << texture << " is shown twice";
+            EXPECT_EQ(textures_.made(texture).rows, textures_.made(texture).height)
+                << "texture " << texture << " is shown, and not all there";
         }
         EXPECT_EQ(textures_.bad_frees, 0);
+        EXPECT_EQ(textures_.bad_rows, 0);
     }
 
     // One frame.
     void frame(Pictures &pictures, const Pictures::Wishes &wishes)
     {
+        textures_.uploads.next_frame();
         pictures.update(wishes);
         check();
     }
@@ -449,6 +465,38 @@ TEST_P(PicturesTest, ADownloadedPictureReplacesOneShownAndAGamesFirstWaits)
     expect_nothing_left_behind(pictures, {});
 }
 
+// Under a picture the player chose, the one a download brings waits: nothing on
+// screen changes. A cover tried on goes over either.
+TEST_P(PicturesTest, ADownloadedPictureWaitsUnderOneOfThePlayers)
+{
+    game("a", kGreen);
+    title("a").own_icon = "-"; // it had none before the player's
+    const std::string chosen = title("a").icon;
+    const std::string found = write_picture(root_ / "art" / "found.tga", 4, 4, kWhite);
+    const std::string tried = write_picture(root_ / "art" / "tried.tga", 4, 4, kBlue);
+    Pictures pictures(library_, textures_, options());
+    Pictures::Wishes wishes;
+    wishes.icons = {"a"};
+    ASSERT_TRUE(settle(pictures, wishes));
+    const std::uint32_t shown = title("a").texture;
+    ASSERT_EQ(colour("a"), kGreen);
+
+    pictures.icons_downloaded({{"a", found}});
+    EXPECT_EQ(title("a").icon, chosen);
+    EXPECT_EQ(title("a").own_icon, found);
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(title("a").texture, shown);
+
+    pictures.icons_downloaded({{"a", tried, true}});
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(colour("a"), kBlue);
+    pictures.icons_downloaded({{"a", chosen, true}});
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(colour("a"), kGreen);
+    EXPECT_EQ(title("a").own_icon, found);
+    expect_nothing_left_behind(pictures, wishes);
+}
+
 TEST_P(PicturesTest, APictureThatCouldNotBeReadIsTriedAgainOnceItsTitleNamesAnother)
 {
     for (const char *id : {"chosen", "downloaded"})
@@ -723,6 +771,14 @@ TEST_P(PicturesTest, FullCoversFollowTheCasesShownAndTheirFiles)
     EXPECT_EQ(title("a").full_cover, before);
     EXPECT_EQ(title("a").full_texture, kept);
 
+    // The same file fetched anew ("Download box art again") is read again.
+    const std::uint32_t first = title("b").full_texture;
+    write_picture(root_ / "art" / "full.tga", 10, 5, kGreen);
+    pictures.full_covers_downloaded({{"b", downloaded}});
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_FALSE(textures_.live(first));
+    EXPECT_EQ(textures_.made(title("b").full_texture).colour, kGreen);
+
     // No case on screen: all let go; the files stay known.
     wishes.full = {};
     expect_nothing_left_behind(pictures, wishes);
@@ -738,7 +794,7 @@ TEST_P(PicturesTest, FullCoversFollowTheCasesShownAndTheirFiles)
 TEST_P(PicturesTest, KeepsTheDiscOfTheGameBeingStartedAndOnlyThat)
 {
     const std::string one = write_picture(root_ / "discs" / "one.tga", 4, 4, kBlue);
-    const std::string two = write_picture(root_ / "discs" / "two.tga", 6, 6, kGreen);
+    const std::string two = write_picture(root_ / "discs" / "two.tga", 6, 4, kGreen);
     const std::string broken = write_rubbish(root_ / "discs" / "broken.tga");
     const std::string missing = (root_ / "discs" / "missing.tga").string();
     Pictures pictures(library_, textures_, options());
@@ -764,6 +820,9 @@ TEST_P(PicturesTest, KeepsTheDiscOfTheGameBeingStartedAndOnlyThat)
     ASSERT_TRUE(settle(pictures, wishes));
     EXPECT_EQ(textures_.made(library_.disc_texture).colour, kGreen);
     EXPECT_FALSE(textures_.live(first));
+    // Its shape too: a cartridge is not round.
+    EXPECT_EQ(library_.disc_width, 6);
+    EXPECT_EQ(library_.disc_height, 4);
 
     // A file that is no picture, and one that is not there, leave none.
     for (const std::string &bad : {broken, missing})
@@ -781,6 +840,476 @@ TEST_P(PicturesTest, KeepsTheDiscOfTheGameBeingStartedAndOnlyThat)
     EXPECT_EQ(library_.disc_texture, 0u);
     expect_nothing_left_behind(pictures, wishes);
     EXPECT_EQ(textures_.count(), 0u);
+}
+
+// It is asked for once: it comes however much else is wanted after it, where
+// a cover that waits too long is dropped, to be asked for again.
+TEST_P(PicturesTest, TheDiscComesHoweverMuchElseWaits)
+{
+    game("large", kGreen, 2400, 2400); // keeps whoever reads it for a while
+    std::vector<std::string> shown = {"large"};
+    for (int i = 0; i < 120; ++i)
+    {
+        game("small-" + std::to_string(i), kRed);
+        shown.push_back("small-" + std::to_string(i));
+    }
+    Pictures pictures(library_, textures_, options());
+    Pictures::Wishes wishes;
+    wishes.sharp = std::span<const std::string>(shown).first(1);
+    frame(pictures, wishes);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const std::string disc = write_picture(root_ / "discs" / "one.tga", 4, 4, kBlue);
+    wishes.disc = disc;
+    frame(pictures, wishes);
+    wishes.sharp = shown;
+    frame(pictures, wishes);
+    EXPECT_TRUE(until(pictures, wishes, [&] { return library_.disc_texture != 0; }));
+    EXPECT_EQ(textures_.made(library_.disc_texture).colour, kBlue);
+}
+
+// The machine a game goes into, and its lid on its way: read as they are
+// wanted, let go together.
+TEST_P(PicturesTest, KeepsTheMachineAGameGoesIntoWithItsLid)
+{
+    const fs::path folder = root_ / "machines";
+    write_picture(folder / "grey.jpg", 6, 8, kBlue); // the decoders go by a file's bytes
+    write_picture(folder / "grey-lid.jpg", 4, 4, kGreen);
+    write_picture(folder / "black.jpg", 2, 4, kRed);
+    write_picture(folder / "odd.jpg", 2, 3, kRed);
+    Pictures::Options made = options();
+    made.machines = folder.string();
+    Pictures pictures(library_, textures_, made);
+    Pictures::Wishes wishes;
+    wishes.machine = "grey";
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(library_.machine, "grey");
+    ASSERT_NE(library_.machine_texture, 0u);
+    ASSERT_NE(library_.machine_lid_texture, 0u);
+    // The colours of the upper half; the lower half is how solid they are.
+    EXPECT_EQ(textures_.made(library_.machine_texture).colour, kBlue);
+    EXPECT_EQ(textures_.made(library_.machine_texture).width, 6);
+    EXPECT_EQ(textures_.made(library_.machine_texture).height, 4);
+    EXPECT_EQ(textures_.made(library_.machine_lid_texture).colour, kGreen);
+    EXPECT_EQ(textures_.created, 2);
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(textures_.created, 2); // read once
+
+    // One without a lid, wanted before the last one's have all come.
+    wishes.machine = {};
+    frame(pictures, wishes);
+    EXPECT_EQ(library_.machine_texture, 0u);
+    wishes.machine = "grey";
+    frame(pictures, wishes);
+    wishes.machine = "black";
+    ASSERT_TRUE(until(pictures, wishes, [&] { return library_.machine_texture != 0; }));
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(textures_.made(library_.machine_texture).colour, kRed);
+    EXPECT_EQ(library_.machine_lid_texture, 0u);
+
+    // A picture without a second half, and one nobody made, are none.
+    for (const char *none : {"odd", "nobody's"})
+    {
+        wishes.machine = none;
+        ASSERT_TRUE(settle(pictures, wishes));
+        EXPECT_EQ(library_.machine, none);
+        EXPECT_EQ(library_.machine_texture, 0u);
+        EXPECT_EQ(library_.machine_lid_texture, 0u);
+    }
+    wishes.machine = {};
+    frame(pictures, wishes);
+    expect_nothing_left_behind(pictures, wishes);
+    EXPECT_EQ(textures_.count(), 0u);
+}
+
+// The largest take 19 MB, and come while the game's case is on its way: no
+// frame waits for all of one.
+TEST_F(PicturesInOrder, AMachineGoesUpAFewRowsAFrameAndIsShownWhole)
+{
+    const fs::path folder = root_ / "machines";
+    // 8 rows of 24 bytes, the last in another colour; its lower half says
+    // that all of them are solid.
+    write_picture_of(folder / "grey.jpg", 6, 16,
+                     [](int, int y) { return y < 7    ? kBlue
+                                             : y == 7 ? kAmber
+                                                      : kWhite; });
+    write_picture(folder / "grey-lid.jpg", 4, 4, kGreen); // 2 rows of 16 bytes
+    Pictures::Options made = options();
+    made.machines = folder.string();
+    textures_.uploads.limit(60);
+    Pictures pictures(library_, textures_, made);
+    Pictures::Wishes wishes;
+    wishes.machine = "grey";
+    std::size_t before = 0;
+    const auto sent = [&]
+    {
+        const std::size_t now = textures_.sent - before;
+        before = textures_.sent;
+        return now;
+    };
+    for (int step = 0; step < 3; ++step)
+    {
+        SCOPED_TRACE(step);
+        frame(pictures, wishes);
+        EXPECT_EQ(sent(), 48u); // two rows; a third would be past the 60
+        EXPECT_EQ(library_.machine_texture, 0u);
+        EXPECT_FALSE(pictures.idle());
+    }
+    frame(pictures, wishes);
+    EXPECT_EQ(sent(), 48u);
+    ASSERT_NE(library_.machine_texture, 0u);
+    EXPECT_EQ(textures_.made(library_.machine_texture).colour, kBlue);
+    EXPECT_EQ(textures_.made(library_.machine_texture).height, 8);
+    EXPECT_EQ(textures_.made(library_.machine_texture).foot, kAmber);
+    // Then the lid, for which there was no room left.
+    EXPECT_EQ(library_.machine_lid_texture, 0u);
+    EXPECT_FALSE(pictures.idle());
+    frame(pictures, wishes);
+    EXPECT_EQ(sent(), 32u);
+    ASSERT_NE(library_.machine_lid_texture, 0u);
+    EXPECT_EQ(textures_.made(library_.machine_lid_texture).colour, kGreen);
+    EXPECT_TRUE(pictures.idle());
+    frame(pictures, wishes);
+    EXPECT_EQ(sent(), 0u);
+    EXPECT_EQ(textures_.created, 2);
+
+    // With room for both, both come at once.
+    wishes.machine = {};
+    frame(pictures, wishes);
+    expect_nothing_left_behind(pictures, wishes);
+    textures_.uploads.limit(1000);
+    wishes.machine = "grey";
+    frame(pictures, wishes);
+    EXPECT_NE(library_.machine_texture, 0u);
+    EXPECT_NE(library_.machine_lid_texture, 0u);
+}
+
+// Another game's start, or none, while one is half way up: what there is of
+// it goes, and nothing of it shows for the next.
+TEST_F(PicturesInOrder, AMachineHalfWayUpIsLetGo)
+{
+    const fs::path folder = root_ / "machines";
+    write_picture(folder / "grey.jpg", 6, 16, kBlue);
+    write_picture(folder / "grey-lid.jpg", 4, 4, kGreen);
+    write_picture(folder / "black.jpg", 6, 8, kRed);
+    Pictures::Options made = options();
+    made.machines = folder.string();
+    textures_.uploads.limit(48);
+    Pictures pictures(library_, textures_, made);
+    Pictures::Wishes wishes;
+    wishes.machine = "grey";
+    frame(pictures, wishes);
+    frame(pictures, wishes);
+    EXPECT_EQ(textures_.count(), 1u);
+    wishes.machine = {};
+    frame(pictures, wishes);
+    EXPECT_TRUE(pictures.idle());
+    expect_nothing_left_behind(pictures, wishes);
+    EXPECT_EQ(textures_.count(), 0u);
+
+    wishes.machine = "grey";
+    frame(pictures, wishes);
+    wishes.machine = "black";
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(textures_.made(library_.machine_texture).colour, kRed);
+    EXPECT_EQ(library_.machine_lid_texture, 0u);
+    // And back to the first, from its top.
+    wishes.machine = "grey";
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(textures_.made(library_.machine_texture).colour, kBlue);
+    EXPECT_NE(library_.machine_lid_texture, 0u);
+    expect_nothing_left_behind(pictures, wishes);
+}
+
+// With room for a single row it takes as many frames as it has rows; and
+// without memory for it the start does without its picture, and is not held
+// up.
+TEST_F(PicturesInOrder, AMachineAlwaysComesToAnEnd)
+{
+    const fs::path folder = root_ / "machines";
+    write_picture(folder / "grey.jpg", 6, 16, kBlue);
+    write_picture(folder / "grey-lid.jpg", 4, 4, kGreen);
+    Pictures::Options made = options();
+    made.machines = folder.string();
+    textures_.uploads.limit(24);
+    Pictures pictures(library_, textures_, made);
+    Pictures::Wishes wishes;
+    wishes.machine = "grey";
+    for (int row = 0; row < 7; ++row)
+    {
+        frame(pictures, wishes);
+        EXPECT_EQ(library_.machine_texture, 0u) << row;
+    }
+    frame(pictures, wishes);
+    EXPECT_NE(library_.machine_texture, 0u);
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_NE(library_.machine_lid_texture, 0u);
+
+    wishes.machine = {};
+    ASSERT_TRUE(settle(pictures, wishes));
+    textures_.refuse = true;
+    wishes.machine = "grey";
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_EQ(library_.machine_texture, 0u);
+    EXPECT_EQ(library_.machine_lid_texture, 0u);
+}
+
+// A shelf of cases shows a sharp copy and a full cover of each game in view,
+// and every step along it brings one of each: no frame waits for all of one,
+// and what the player looks at comes first.
+TEST_F(PicturesInOrder, LargeCoversGoUpInPartsTheFirstWishedForFirst)
+{
+    for (const char *id : {"a", "b", "c"})
+    {
+        game(id, kRed, 6, 8); // 8 rows of 24 bytes
+        title(id).full_cover =
+            write_picture(root_ / "full" / (std::string(id) + ".tga"), 8, 9, kBlue); // 9 of 32
+    }
+    textures_.uploads.limit(100);
+    Pictures pictures(library_, textures_, options());
+    const std::vector<std::string> focus_and_neighbours = {"b", "c", "a"};
+    Pictures::Wishes wishes;
+    wishes.sharp = focus_and_neighbours;
+    wishes.full = focus_and_neighbours;
+    std::vector<std::string> came;
+    const auto note = [&](const std::string &what, std::uint32_t texture)
+    {
+        if (texture != 0 && std::find(came.begin(), came.end(), what) == came.end())
+            came.push_back(what);
+    };
+    std::size_t before = 0;
+    int frames = 0;
+    for (; frames < 60 && (frames == 0 || !pictures.idle()); ++frames)
+    {
+        frame(pictures, wishes);
+        EXPECT_LE(textures_.sent - before, 100u) << frames;
+        before = textures_.sent;
+        for (const std::string &id : focus_and_neighbours)
+        {
+            note("sharp " + id, title(id).sharp_texture);
+            note("full " + id, title(id).full_texture);
+        }
+    }
+    EXPECT_EQ(came, (std::vector<std::string>{"sharp b", "full b", "sharp c", "full c", "sharp a",
+                                              "full a"}));
+    // Nothing was sent twice, and no frame was left empty on the way.
+    EXPECT_EQ(textures_.sent, 3u * (6 * 8 * 4 + 8 * 9 * 4));
+    EXPECT_LE(frames, 20);
+    EXPECT_EQ(title("a").sharp_width, 6);
+    EXPECT_EQ(title("a").full_height, 9);
+}
+
+// A game is started while covers are on their way: what the scene shows goes
+// before those that wait, and the one half way up goes on.
+TEST_F(PicturesInOrder, WhatAStartShowsGoesBeforeTheCoversThatWait)
+{
+    for (const char *id : {"a", "b"})
+        game(id, kRed, 6, 8);
+    const fs::path folder = root_ / "machines";
+    write_picture(folder / "grey.jpg", 6, 16, kBlue);
+    write_picture(folder / "grey-lid.jpg", 6, 16, kGreen);
+    const std::string disc = write_picture(root_ / "discs" / "one.tga", 6, 8, kAmber);
+    Pictures::Options made = options();
+    made.machines = folder.string();
+    textures_.uploads.limit(96); // half of any of them
+    Pictures pictures(library_, textures_, made);
+    const std::vector<std::string> shown = {"a", "b"};
+    Pictures::Wishes wishes;
+    wishes.sharp = shown;
+    frame(pictures, wishes);
+    EXPECT_EQ(title("a").sharp_texture, 0u);
+    wishes.machine = "grey";
+    wishes.disc = disc;
+    const auto there = [&]
+    {
+        return std::vector<bool>{title("a").sharp_texture != 0, library_.disc_texture != 0,
+                                 library_.machine_texture != 0, library_.machine_lid_texture != 0,
+                                 title("b").sharp_texture != 0};
+    };
+    // Each takes two frames; "a" has had its first.
+    for (int count = 1; count <= 5; ++count)
+    {
+        SCOPED_TRACE(count);
+        std::vector<bool> expected(5, false);
+        std::fill(expected.begin(), expected.begin() + count, true);
+        frame(pictures, wishes);
+        EXPECT_EQ(there(), expected);
+        frame(pictures, wishes);
+        EXPECT_EQ(there(), expected);
+    }
+}
+
+// Half way up, a cover goes with the wish for it, with its title, and with
+// its file: what is shown then is what the file holds now.
+TEST_F(PicturesInOrder, ACoverHalfWayUpGoesWithItsWishAndWithItsFile)
+{
+    game("a", kRed, 6, 8);
+    const std::string full = write_picture(root_ / "full" / "a.tga", 6, 8, kRed);
+    const std::string other = write_picture(root_ / "other.tga", 6, 8, kGreen);
+    title("a").full_cover = full;
+    textures_.uploads.limit(96); // half of one
+    Pictures pictures(library_, textures_, options());
+    const std::vector<std::string> shown = {"a"};
+    Pictures::Wishes sharp;
+    sharp.sharp = shown;
+    Pictures::Wishes sleeve;
+    sleeve.full = shown;
+    const auto half_way = [&](const Pictures::Wishes &wishes)
+    {
+        const std::size_t before = textures_.count();
+        frame(pictures, wishes);
+        EXPECT_EQ(textures_.count(), before + 1);
+        EXPECT_EQ(title("a").sharp_texture, 0u);
+        EXPECT_EQ(title("a").full_texture, 0u);
+    };
+    // Nobody shows it any more.
+    for (const Pictures::Wishes &wishes : {sharp, sleeve})
+    {
+        half_way(wishes);
+        frame(pictures, {});
+        EXPECT_TRUE(pictures.idle());
+        expect_nothing_left_behind(pictures, {});
+        EXPECT_EQ(textures_.count(), 0u);
+    }
+
+    // The same file with another picture in it, and another file.
+    half_way(sharp);
+    write_picture(icon_file("a"), 6, 8, kBlue);
+    pictures.icons_changed({"a"});
+    ASSERT_TRUE(until(pictures, sharp, [&] { return title("a").sharp_texture != 0; }));
+    EXPECT_EQ(textures_.made(title("a").sharp_texture).colour, kBlue);
+    expect_nothing_left_behind(pictures, {});
+    half_way(sharp);
+    pictures.icons_downloaded({{"a", other}});
+    ASSERT_TRUE(until(pictures, sharp, [&] { return title("a").sharp_texture != 0; }));
+    EXPECT_EQ(textures_.made(title("a").sharp_texture).colour, kGreen);
+    expect_nothing_left_behind(pictures, {});
+    half_way(sharp);
+    write_picture(other, 6, 8, kWhite); // fetched anew
+    pictures.icons_downloaded({{"a", other}});
+    ASSERT_TRUE(until(pictures, sharp, [&] { return title("a").sharp_texture != 0; }));
+    EXPECT_EQ(textures_.made(title("a").sharp_texture).colour, kWhite);
+    write_picture(other, 6, 8, kGreen);
+    expect_nothing_left_behind(pictures, {});
+    half_way(sleeve);
+    write_picture(full, 6, 8, kAmber);
+    pictures.full_covers_changed({"a"});
+    ASSERT_TRUE(until(pictures, sleeve, [&] { return title("a").full_texture != 0; }));
+    EXPECT_EQ(textures_.made(title("a").full_texture).colour, kAmber);
+    expect_nothing_left_behind(pictures, {});
+    half_way(sleeve);
+    write_picture(full, 6, 8, kWhite);
+    pictures.full_covers_downloaded({{"a", full}});
+    ASSERT_TRUE(until(pictures, sleeve, [&] { return title("a").full_texture != 0; }));
+    EXPECT_EQ(textures_.made(title("a").full_texture).colour, kWhite);
+    expect_nothing_left_behind(pictures, {});
+
+    // A scan that names another file for it, and one that does not find it.
+    half_way(sleeve);
+    title("a").full_cover = other;
+    ASSERT_TRUE(until(pictures, sleeve, [&] { return title("a").full_texture != 0; }));
+    EXPECT_EQ(textures_.made(title("a").full_texture).colour, kGreen);
+    expect_nothing_left_behind(pictures, {});
+    half_way(sleeve);
+    const std::uint32_t icon = title("a").texture;
+    library_.titles.clear();
+    pictures.let_go({icon});
+    frame(pictures, sleeve);
+    EXPECT_TRUE(pictures.idle());
+    expect_nothing_left_behind(pictures, sleeve);
+    EXPECT_EQ(textures_.count(), 0u);
+}
+
+// Icons and covers of a grid are small: each goes whole, however full the
+// frame is, and what goes up in parts takes the room they leave.
+TEST_F(PicturesInOrder, SmallPicturesGoWholeAndTheLargeOnesTakeWhatIsLeft)
+{
+    game("large", kRed, 8, 8); // 8 rows of 32 bytes
+    for (const char *id : {"a", "b", "c"})
+        game(id, kGreen, 4, 4); // 64 bytes
+    textures_.uploads.limit(100);
+    Pictures pictures(library_, textures_, options());
+    const std::vector<std::string> shown = {"large"};
+    Pictures::Wishes wishes;
+    wishes.sharp = shown;
+    wishes.icons = {"a"};
+    frame(pictures, wishes); // 64, and one row beside it
+    EXPECT_NE(title("a").texture, 0u);
+    EXPECT_EQ(textures_.sent, 64u + 32u);
+    wishes.icons = {"b", "c"};
+    frame(pictures, wishes); // 128: more than the frame has room for
+    EXPECT_NE(title("b").texture, 0u);
+    EXPECT_NE(title("c").texture, 0u);
+    EXPECT_EQ(textures_.sent, 96u + 128u);
+    wishes.icons.clear();
+    frame(pictures, wishes);
+    EXPECT_EQ(textures_.sent, 224u + 96u);
+    EXPECT_EQ(title("large").sharp_texture, 0u);
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_NE(title("large").sharp_texture, 0u);
+}
+
+// The disc is seen first and is the quicker one to read: it does not wait for
+// the machine it goes into.
+TEST_F(PicturesInOrder, AMachineTakesNoTurnOfTheDiscs)
+{
+    const fs::path folder = root_ / "machines";
+    write_picture(folder / "grey.jpg", 6, 8, kBlue);
+    write_picture(folder / "grey-lid.jpg", 4, 4, kGreen);
+    Pictures::Options made = options(8);
+    made.machines = folder.string();
+    Pictures pictures(library_, textures_, made);
+    Pictures::Wishes wishes;
+    wishes.machine = "grey";
+    const std::string disc = write_picture(root_ / "discs" / "one.tga", 4, 4, kRed);
+    wishes.disc = disc;
+    frame(pictures, wishes);
+    EXPECT_NE(library_.disc_texture, 0u);
+    ASSERT_TRUE(settle(pictures, wishes));
+    EXPECT_NE(library_.machine_texture, 0u);
+    // Its colour along the left: what the sides of a cartridge are drawn in.
+    EXPECT_EQ(library_.disc_edge, kRed);
+}
+
+// What sources cut out of a photograph stands in a clear square, which would
+// draw it smaller than the game's case holds it.
+TEST_P(PicturesTest, ADiscsPictureLosesItsClearMargin)
+{
+    library::Image cut;
+    cut.width = 8;
+    cut.height = 8;
+    cut.rgba.assign(8u * 8u * 4u, 0);
+    for (int y = 3; y < 5; ++y)
+    {
+        for (int x = 1; x < 7; ++x)
+        {
+            std::uint8_t *pixel = &cut.rgba[static_cast<std::size_t>(y * 8 + x) * 4];
+            pixel[1] = 200;
+            pixel[3] = 255;
+        }
+    }
+    const std::string file = (root_ / "cut.tga").string();
+    ASSERT_EQ(save::write_atomic(file, orion::encode_tga(cut)), "");
+    Pictures pictures(library_, textures_, options());
+    Pictures::Wishes wishes;
+    wishes.disc = file;
+    ASSERT_TRUE(until(pictures, wishes, [&] { return library_.disc_texture != 0; }));
+    EXPECT_EQ(library_.disc_width, 6);
+    EXPECT_EQ(library_.disc_height, 2);
+    EXPECT_FALSE(library_.disc_round);
+
+    // One without its corners is round, and the next is its own again.
+    cut.rgba.assign(8u * 8u * 4u, 255);
+    for (const std::size_t corner : {0u, 7u, 56u, 63u})
+        cut.rgba[corner * 4 + 3] = 0;
+    const std::string round = (root_ / "round.tga").string();
+    ASSERT_EQ(save::write_atomic(round, orion::encode_tga(cut)), "");
+    wishes.disc = round;
+    ASSERT_TRUE(until(pictures, wishes, [&] { return library_.disc_texture != 0; }));
+    EXPECT_EQ(library_.disc_width, 8);
+    EXPECT_TRUE(library_.disc_round);
+    wishes.disc = file;
+    ASSERT_TRUE(until(pictures, wishes, [&] { return library_.disc_width == 6; }));
+    EXPECT_FALSE(library_.disc_round);
 }
 
 TEST_P(PicturesTest, AScanKeepsThePicturesOfTheGamesStillThere)
@@ -1121,6 +1650,9 @@ TEST_P(PicturesTest, AfterAnyRunOfChangesNothingShownIsGoneAndNothingGoneIsKept)
         default:
             break;
         }
+        // A row of the widest at the least (32 bytes), or no limit at all.
+        textures_.uploads.limit(below(3) == 0 ? gfx::UploadRoom::kNoLimit
+                                              : static_cast<std::size_t>(32 + below(60)));
         // Up to three games in view, by their places as they are now.
         in_view.clear();
         std::vector<std::pair<std::string, std::uint32_t>> seen;
@@ -1173,6 +1705,126 @@ TEST_P(PicturesTest, AfterAnyRunOfChangesNothingShownIsGoneAndNothingGoneIsKept)
     EXPECT_EQ(textures_.count(), icons + covers());
 }
 
+// Decoded on its own thread, a full cover takes 6 MB until it is up. The
+// decoder rests while a few wait: a frame has room for less than it can make.
+// Each file is a FIFO here: the decoder has it once the test feeds it.
+TEST(PicturesOnTheirThread, NoMoreCoversAreDecodedThanCanWait)
+{
+    constexpr int kCovers = 7;
+    constexpr int kEnough = 4; // of these, 5 MB each, are more than the 16 that may wait
+    const fs::path root =
+        fs::path(::testing::TempDir()) / ("hui-waiting-" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    const std::string picture = write_picture(root / "cover.tga", 1600, 800, kRed);
+    std::string bytes;
+    ASSERT_TRUE(save::read_file(picture, &bytes, 8u << 20));
+    library::Library library;
+    std::vector<std::string> ids;
+    for (int i = 0; i < kCovers; ++i)
+    {
+        Title title;
+        title.id = std::to_string(i);
+        title.full_cover = (root / title.id).string();
+        if (::mkfifo(title.full_cover.c_str(), 0600) != 0)
+        {
+            fs::remove_all(root);
+            GTEST_SKIP() << "no FIFOs in " << root;
+        }
+        ids.push_back(title.id);
+        library.titles.push_back(title);
+    }
+    // The end to write a cover through: only once the decoder reads it.
+    const auto opened = [&](int cover, int tries)
+    {
+        const std::string &file = library.titles[static_cast<std::size_t>(cover)].full_cover;
+        int gate = -1;
+        for (int i = 0; i < tries && gate < 0; ++i)
+        {
+            gate = ::open(file.c_str(), O_WRONLY | O_NONBLOCK);
+            if (gate < 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return gate;
+    };
+    const auto feed = [&](int gate)
+    {
+        ::fcntl(gate, F_SETFL, 0); // waits for its reader now
+        std::size_t sent = 0;
+        ssize_t count = 1;
+        for (; sent < bytes.size() && count > 0; sent += static_cast<std::size_t>(count))
+            count = std::max<ssize_t>(::write(gate, bytes.data() + sent, bytes.size() - sent), 0);
+        ::close(gate);
+        EXPECT_EQ(sent, bytes.size());
+    };
+    // Where the test ends early the decoder waits for a cover that never
+    // comes, and the loader for the decoder: it finds nothing there instead.
+    struct LetGo
+    {
+        const library::Library &library;
+        ~LetGo()
+        {
+            std::vector<int> gates;
+            for (const Title &title : library.titles)
+            {
+                gates.push_back(::open(title.full_cover.c_str(), O_RDWR | O_NONBLOCK));
+                ::unlink(title.full_cover.c_str());
+            }
+            for (const int gate : gates)
+                ::close(gate);
+        }
+    };
+    testing::FakeTextures textures;
+    {
+        Pictures pictures(library, textures, {.threaded = true});
+        const LetGo let_go{library};
+        Pictures::Wishes wishes;
+        wishes.full = ids;
+        textures.uploads.limit(0); // nothing goes up
+        pictures.update(wishes);
+        for (int i = 0; i < kEnough; ++i)
+        {
+            const int gate = opened(i, 5000);
+            ASSERT_GE(gate, 0) << i;
+            feed(gate);
+        }
+        // It reads one more: the others are done, and are handed over now.
+        const int gate = opened(kEnough, 5000);
+        ASSERT_GE(gate, 0);
+        pictures.update(wishes);
+        feed(gate);
+        for (int i = 0; i < 60; ++i)
+        {
+            pictures.update(wishes);
+            const int early = opened(kEnough + 1, 1);
+            if (early >= 0)
+                ::close(early);
+            ASSERT_LT(early, 0) << "decoded with nowhere to go";
+        }
+        EXPECT_EQ(textures.created, 0);
+        // They go up, and it goes on.
+        textures.uploads.limit(gfx::UploadRoom::kNoLimit);
+        for (int i = kEnough + 1; i < kCovers; ++i)
+        {
+            pictures.update(wishes);
+            const int next = opened(i, 5000);
+            ASSERT_GE(next, 0) << i;
+            feed(next);
+        }
+        for (int i = 0; i < 5000 && !pictures.idle(); ++i)
+        {
+            pictures.update(wishes);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT_TRUE(pictures.idle());
+    }
+    for (const Title &title : library.titles)
+    {
+        EXPECT_NE(title.full_texture, 0u) << title.id;
+        EXPECT_EQ(title.full_width, 1600) << title.id;
+    }
+    fs::remove_all(root);
+}
+
 INSTANTIATE_TEST_SUITE_P(Decoder, PicturesTest, ::testing::Bool(),
                          [](const ::testing::TestParamInfo<bool> &info)
                          { return info.param ? "OnItsThread" : "InTheCall"; });
@@ -1217,6 +1869,44 @@ TEST_F(PictureLoaders, AStartLoadsTheIconsOfEverythingButGames)
     check();
 }
 
+// What a case takes from its cover's left edge is known however the cover
+// came: at the start, in its background, and later on.
+TEST_F(PictureLoaders, AStripIsKnownHoweverACoverIsLoaded)
+{
+    const auto cover = [this](const std::string &id, bool strip)
+    {
+        testing::write_picture_of(icon_file(id), 200, 200, [strip](int x, int y)
+                                  { return strip && x < 29 ? 0u : 0x406080u + (x ^ y) % 90; });
+    };
+    for (const bool strip : {true, false})
+    {
+        SCOPED_TRACE(strip);
+        library_.titles.clear();
+        for (const char *id : {"start", "apart", "later"})
+        {
+            library_.titles.push_back(record(id, std::string(id) == "later"));
+            cover(id, strip);
+        }
+        const std::string apart = std::exchange(title("apart").icon, std::string());
+        EXPECT_EQ(library::load_icons(library_, textures_), 1);
+        title("apart").icon = apart;
+        library::DecodedPictures decoded;
+        library::decode_pictures(library_, {}, &decoded);
+        EXPECT_EQ(library::upload_decoded(library_, &decoded, textures_, 2), 0u);
+        Pictures pictures(library_, textures_, options());
+        Pictures::Wishes wishes;
+        wishes.icons = {"later"};
+        ASSERT_TRUE(settle(pictures, wishes));
+        for (const char *id : {"start", "apart", "later"})
+        {
+            ASSERT_NE(title(id).texture, 0u) << id;
+            EXPECT_EQ(title(id).icon_width, 200) << id;
+            EXPECT_TRUE(title(id).edge_known) << id;
+            EXPECT_EQ(title(id).side_strip, strip) << id;
+        }
+    }
+}
+
 TEST_F(PictureLoaders, AStartsPicturesAreDecodedApartAndUploadedAFewAFrame)
 {
     app("a", kRed);
@@ -1240,10 +1930,13 @@ TEST_F(PictureLoaders, AStartsPicturesAreDecodedApartAndUploadedAFewAFrame)
     EXPECT_EQ(title("c").texture, 0u);
     EXPECT_TRUE(library_.cases.empty());
     // A title that got its icon meanwhile keeps the one it has.
-    title("c").texture = textures_.create_texture(1, 1, nullptr);
+    constexpr std::uint8_t kPixel[4] = {1, 2, 3, 255};
+    title("c").texture = textures_.create_texture(1, 1, kPixel);
     const std::uint32_t own = title("c").texture;
-    EXPECT_EQ(library::upload_decoded(library_, &decoded, textures_, 2), 0u);
+    EXPECT_EQ(library::upload_decoded(library_, &decoded, textures_, 2), 1u);
     EXPECT_EQ(title("c").texture, own);
+    EXPECT_TRUE(library_.cases.empty());
+    EXPECT_EQ(library::upload_decoded(library_, &decoded, textures_, 2), 0u);
     ASSERT_EQ(library_.cases.size(), 1u);
     EXPECT_EQ(library_.cases[0].key, "ps5");
     EXPECT_EQ(library_.cases[0].width, 60);
@@ -1251,6 +1944,42 @@ TEST_F(PictureLoaders, AStartsPicturesAreDecodedApartAndUploadedAFewAFrame)
     EXPECT_EQ(library::upload_decoded(library_, &decoded, textures_, 2), 0u);
     check();
     EXPECT_EQ(textures_.count(), held().size());
+}
+
+// A case's picture is as large as a dozen icons together: it goes beside
+// others only where there is room for all of it, or else alone.
+TEST_F(PictureLoaders, ACasesPictureGoesUpForADozenIcons)
+{
+    const fs::path cases = root_ / "cases";
+    for (const char *name : {"ds.png", "gba.png", "ps4.png", "ps5.png"})
+        write_picture(cases / name, 60, 90, kWhite);
+    for (int i = 0; i < 15; ++i)
+        app("app-" + std::to_string(i), kRed);
+    library::DecodedPictures decoded;
+    library::decode_pictures(library_, {cases.string()}, &decoded);
+    std::vector<int> frames; // textures made in each, a dozen icons at the most
+    std::size_t left = decoded.icons.size() + decoded.cases.size();
+    ASSERT_EQ(left, 19u);
+    while (left > 0 && frames.size() < 20)
+    {
+        const int before = textures_.created;
+        left = library::upload_decoded(library_, &decoded, textures_, 12);
+        frames.push_back(textures_.created - before);
+    }
+    EXPECT_EQ(frames, (std::vector<int>{12, 3, 1, 1, 1, 1}));
+    EXPECT_EQ(library_.cases.size(), 4u);
+    // The last of a start, when nothing moves: all at once.
+    library_.cases.clear();
+    for (Title &each : library_.titles)
+        each.texture = 0;
+    library::decode_pictures(library_, {cases.string()}, &decoded);
+    EXPECT_EQ(library::upload_decoded(library_, &decoded, textures_, 1 << 20), 0u);
+    EXPECT_EQ(library_.cases.size(), 4u);
+    // Room for two dozen is room for two of them.
+    library::Library bare;
+    library::decode_pictures(bare, {cases.string()}, &decoded);
+    EXPECT_EQ(library::upload_decoded(bare, &decoded, textures_, 24), 2u);
+    EXPECT_EQ(bare.cases.size(), 2u);
 }
 
 TEST_F(PictureLoaders, CasePicturesAreTakenFromTheirFoldersThePlayersOverOrionsOwn)
@@ -1282,6 +2011,42 @@ TEST_F(PictureLoaders, CasePicturesAreTakenFromTheirFoldersThePlayersOverOrionsO
     ASSERT_NE(shell("ps5"), nullptr);
     EXPECT_FALSE(shell("ps5")->sleeve);
     EXPECT_EQ(textures_.count(), 1u);
+    check();
+}
+
+// What ORION's picture of a Wii U case says of its window goes with it: the
+// band above it is curved, and the art goes up to it beside its middle.
+TEST_F(PictureLoaders, ACasePictureKeepsTheCurveOverItsWindow)
+{
+    const fs::path own = root_ / "own";
+    fs::create_directories(own);
+    fs::copy_file(std::string(HUI_SOURCE_DIR) + "/assets/cases/wiiu.png", own / "wiiu.png");
+    write_picture(own / "ps4.png", 60, 90, kWhite);
+    ASSERT_EQ(library::load_case_templates(library_, {own.string()}, textures_), 2);
+    ASSERT_NE(shell("wiiu"), nullptr);
+    EXPECT_FALSE(shell("wiiu")->window_solid);
+    EXPECT_GT(shell("wiiu")->window_rise, 0.04f);
+    EXPECT_LT(shell("wiiu")->window_rise, shell("wiiu")->window_y);
+    EXPECT_FLOAT_EQ(shell("ps4")->window_rise, 0.0f);
+}
+
+// There is room for so many cases: one more finds none, but one that takes
+// another's place needs none.
+TEST_F(PictureLoaders, ACasePictureTakesItsPlaceWhenThereIsNoRoomForMore)
+{
+    const fs::path own = root_ / "own";
+    const fs::path players = root_ / "players";
+    for (int i = 0; i < 48; ++i)
+        write_picture(own / ("case-" + std::to_string(10 + i) + ".png"), 60, 90, kWhite);
+    write_picture(players / "case-20.png", 40, 60, kAmber);
+    write_picture(players / "one-more.png", 40, 60, kAmber);
+    EXPECT_EQ(library::load_case_templates(library_, {own.string(), players.string()}, textures_),
+              48);
+    EXPECT_EQ(shell("one-more"), nullptr);
+    ASSERT_NE(shell("case-20"), nullptr);
+    EXPECT_EQ(shell("case-20")->width, 40);
+    EXPECT_EQ(textures_.made(shell("case-20")->texture).colour, kAmber);
+    EXPECT_EQ(textures_.count(), 48u);
     check();
 }
 

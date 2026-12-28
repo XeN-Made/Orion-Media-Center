@@ -4,6 +4,8 @@
 
 #include "library/picture_decoder.hpp"
 
+#include "picture_files.hpp"
+
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -47,7 +49,7 @@ std::vector<library::PictureDecoder::Picture> wait_for(library::PictureDecoder &
     return all;
 }
 
-class PictureDecoderTest : public testing::TestWithParam<bool>
+class PictureDecoderTest : public ::testing::TestWithParam<bool>
 {
   protected:
     void SetUp() override
@@ -85,6 +87,34 @@ TEST_P(PictureDecoderTest, DecodesWhatIsAskedOnce)
     EXPECT_EQ(wait_for(decoder, 1).size(), 1u);
 }
 
+// A picture whose lower half says how solid its upper half is comes as one
+// with that as its alpha.
+TEST_P(PictureDecoderTest, JoinsAPictureWithHowSolidItIs)
+{
+    const std::string file =
+        testing::write_picture_of(root_ / "joined.tga", 2, 4, [](int x, int y) -> std::uint32_t
+                                  { return y < 2 ? 0x102030 : (x == 0 ? 0xffffff : 0x808080); });
+    library::PictureDecoder decoder(GetParam());
+    decoder.ask("m:one", file, 64, library::PictureDecoder::Finish::join);
+    decoder.ask("i:one", file, 64);
+    const auto pictures = wait_for(decoder, 2);
+    ASSERT_EQ(pictures.size(), 2u);
+    for (const auto &picture : pictures)
+    {
+        ASSERT_TRUE(picture.ok);
+        EXPECT_EQ(picture.image.width, 2);
+        if (picture.key == "i:one")
+        {
+            EXPECT_EQ(picture.image.height, 4); // nobody asked for it
+            continue;
+        }
+        ASSERT_EQ(picture.image.height, 2);
+        EXPECT_EQ(picture.image.rgba[0], 0x10);
+        EXPECT_EQ(picture.image.rgba[3], 255);
+        EXPECT_NEAR(picture.image.rgba[7], 0x80, 2);
+    }
+}
+
 TEST_P(PictureDecoderTest, ReportsAFileItCannotRead)
 {
     library::PictureDecoder decoder(GetParam());
@@ -114,60 +144,85 @@ TEST_P(PictureDecoderTest, HandsOverNoMoreThanTheBudget)
     EXPECT_TRUE(decoder.take(0).empty());
 }
 
-// A library of hundreds asks for its covers at once and only once: more
-// than may wait, and each still comes.
-TEST_P(PictureDecoderTest, NeverDropsAPictureAskedToBeKept)
+// A library of hundreds asks for its covers at once and only once: each
+// comes, whatever a shelf run through at speed wishes for meanwhile.
+TEST_P(PictureDecoderTest, WhatIsAskedForAlwaysComes)
 {
     const std::string file = write_picture(root_ / "c.tga");
     library::PictureDecoder decoder(GetParam());
     for (int i = 0; i < 400; ++i)
-        decoder.ask("i:" + std::to_string(i), file, 256, true);
-    // A shelf run through at speed on top of them drops only its own.
-    for (int i = 0; i < 400; ++i)
-        decoder.ask("s:" + std::to_string(i), file, 256);
-    std::size_t kept = 0;
-    for (int i = 0; i < 4000 && kept < 400; ++i)
+        decoder.ask("i:" + std::to_string(i), file, 256);
+    std::size_t asked = 0;
+    std::size_t wished = 0;
+    for (int i = 0; i < 6000 && (asked < 400 || !decoder.idle()); ++i)
     {
+        // The three in front, another three on every frame.
+        std::vector<library::PictureDecoder::Wish> wishes;
+        for (int j = i; i < 200 && j < i + 3; ++j)
+            wishes.push_back({"s:" + std::to_string(j), file, 256});
+        decoder.wish(wishes);
         const auto some = decoder.take(8);
         for (const auto &picture : some)
-            kept += picture.ok && picture.key[0] == 'i' ? 1 : 0;
+        {
+            EXPECT_TRUE(picture.ok);
+            (picture.key[0] == 'i' ? asked : wished) += 1;
+        }
         if (some.empty())
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    EXPECT_EQ(kept, 400u);
+    EXPECT_EQ(asked, 400u);
+    EXPECT_TRUE(decoder.idle());
+    EXPECT_LE(wished, 600u);
 }
 
-// The cover in front of the player is asked for while a launch's covers
-// still wait, all of them kept. It is the newest wish: it stays, and comes
-// before the launch's are through.
-TEST_P(PictureDecoderTest, KeptPicturesDoNotCrowdOutTheNewestWish)
+// The cover in front of the player is wished for while a launch's covers
+// still wait: all of them come. (WishesAndWhatIsAskedForTakeTurns has the order.)
+TEST_P(PictureDecoderTest, ALaunchDoesNotHoldUpAWish)
 {
     const std::string file = write_picture(root_ / "c.tga");
     library::PictureDecoder decoder(GetParam());
     for (int i = 0; i < 400; ++i)
-        decoder.ask("i:" + std::to_string(i), file, 256, true);
-    decoder.ask("s:focused", file, 1024);
+        decoder.ask("i:" + std::to_string(i), file, 256);
+    decoder.wish({{"s:focused", file, 1024}});
     EXPECT_TRUE(decoder.busy("s:focused"));
     const auto all = wait_for(decoder, 401);
     ASSERT_EQ(all.size(), 401u);
-    std::size_t place = all.size();
-    for (std::size_t i = 0; i < all.size(); ++i)
-    {
-        if (all[i].key == "s:focused")
-            place = i;
-    }
-    ASSERT_LT(place, all.size());
-    EXPECT_TRUE(all[place].ok);
-    // On its own thread the newest is decoded next, not after the 400.
-    if (GetParam())
-        EXPECT_LT(place, 200u);
+    int wished = 0;
+    for (const library::PictureDecoder::Picture &picture : all)
+        wished += picture.key == "s:focused" && picture.ok ? 1 : 0;
+    EXPECT_EQ(wished, 1);
 }
 
-INSTANTIATE_TEST_SUITE_P(ThreadedAndNot, PictureDecoderTest, testing::Bool());
+// Decoded in the call, they come in the order they matter in; one that has
+// not been taken yet is not decoded again.
+TEST_P(PictureDecoderTest, AWishThatHasComeIsNotDecodedAgain)
+{
+    const std::string file = write_picture(root_ / "c.tga");
+    library::PictureDecoder decoder(GetParam());
+    const std::vector<library::PictureDecoder::Wish> wishes = {
+        {"s:front", file, 1024}, {"f:front", (root_ / "gone.tga").string(), 1024}};
+    for (int i = 0; i < 3; ++i)
+    {
+        decoder.wish(wishes);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10)); // they come meanwhile
+    }
+    const auto all = wait_for(decoder, 2);
+    ASSERT_EQ(all.size(), 2u);
+    EXPECT_EQ(all[0].key, "s:front");
+    EXPECT_TRUE(all[0].ok);
+    EXPECT_EQ(all[1].key, "f:front");
+    EXPECT_FALSE(all[1].ok);
+    EXPECT_TRUE(decoder.idle());
+    // Taken, it is decoded again if it is still wished for.
+    decoder.wish(wishes);
+    EXPECT_EQ(wait_for(decoder, 2).size(), 2u);
+}
+
+INSTANTIATE_TEST_SUITE_P(ThreadedAndNot, PictureDecoderTest, ::testing::Bool());
 
 // The order things are decoded in, with the decoder held on a first file (a
 // FIFO it reads until the test closes its end) while the rest is asked.
-TEST(PictureDecoderOrder, WishesAndKeptPicturesTakeTurns)
+TEST(PictureDecoderOrder, WishesAndWhatIsAskedForTakeTurns)
 {
     const fs::path root =
         fs::temp_directory_path() / ("hui-decoder-order-" + std::to_string(::getpid()));
@@ -182,7 +237,7 @@ TEST(PictureDecoderOrder, WishesAndKeptPicturesTakeTurns)
     std::vector<std::string> order;
     {
         library::PictureDecoder decoder(true);
-        decoder.ask("held", held, 256, true);
+        decoder.ask("held", held, 256);
         // Opens once the decoder has the FIFO open to read: it is busy now.
         int gate = -1;
         for (int i = 0; i < 5000 && gate < 0; ++i)
@@ -192,23 +247,90 @@ TEST(PictureDecoderOrder, WishesAndKeptPicturesTakeTurns)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         ASSERT_GE(gate, 0);
-        // The cover in front of the player, then a launch's covers (a
-        // flood, all kept), then the cover the player moved on to.
-        decoder.ask("s:before", file, 1024);
+        // The cover in front of the player and its neighbour, then a
+        // launch's covers (a flood), then another in front.
+        decoder.wish({{"s:before", file, 1024}, {"s:beside", file, 1024}});
         for (int i = 0; i < 300; ++i)
-            decoder.ask("i:" + std::to_string(i), file, 256, true);
-        decoder.ask("s:after", file, 1024);
+            decoder.ask("i:" + std::to_string(i), file, 256);
+        decoder.wish({{"s:after", file, 1024}, {"s:before", file, 1024}});
+        EXPECT_FALSE(decoder.busy("s:beside")); // for nobody now
         ::close(gate);
         for (const auto &picture : wait_for(decoder, 303))
             order.push_back(picture.key);
     }
     fs::remove_all(root);
     ASSERT_EQ(order.size(), 303u);
-    // Neither wish was dropped for the flood, and neither waits it out.
+    // Neither wish waits the flood out.
     const std::vector<std::string> first(order.begin(), order.begin() + 6);
     EXPECT_EQ(first,
               (std::vector<std::string>{"held", "s:after", "i:299", "s:before", "i:298", "i:297"}));
     EXPECT_EQ(order.back(), "i:0");
+}
+
+// A shelf wishes on every frame for the covers it shows, the one in front
+// first: they come in that order, and what was passed on the way does not.
+TEST(PictureDecoderOrder, TheWishesOfTheLastFrameComeInTheirOrder)
+{
+    const fs::path root =
+        fs::temp_directory_path() / ("hui-decoder-wishes-" + std::to_string(::getpid()));
+    fs::create_directories(root);
+    const std::string file = write_picture(root / "c.tga");
+    const std::string newer = write_picture(root / "d.tga");
+    std::vector<library::PictureDecoder::Picture> all;
+    {
+        library::PictureDecoder decoder(true);
+        decoder.hold_wishes(true);
+        decoder.wish({{"s:passed", file, 1024}, {"s:front", file, 1024}, {"s:left", file, 1024}});
+        EXPECT_TRUE(decoder.busy("s:passed"));
+        // The next frame's, one with another file by now.
+        decoder.wish({{"s:front", newer, 1024}, {"s:right", file, 1024}, {"s:left", file, 1024}});
+        EXPECT_FALSE(decoder.busy("s:passed"));
+        EXPECT_TRUE(decoder.take(8).empty());
+        decoder.hold_wishes(false);
+        all = wait_for(decoder, 3);
+        EXPECT_TRUE(decoder.idle());
+        // And none once nothing is wished for.
+        decoder.hold_wishes(true);
+        decoder.wish({{"s:front", file, 1024}});
+        EXPECT_FALSE(decoder.idle());
+        decoder.wish({});
+        EXPECT_TRUE(decoder.idle());
+    }
+    fs::remove_all(root);
+    ASSERT_EQ(all.size(), 3u);
+    EXPECT_EQ(all[0].key, "s:front");
+    EXPECT_EQ(all[0].path, newer);
+    EXPECT_EQ(all[1].key, "s:right");
+    EXPECT_EQ(all[2].key, "s:left");
+}
+
+// Held, it goes on with what it was asked for: a start's pictures come
+// however many covers wait.
+TEST(PictureDecoderOrder, HeldItDecodesOnlyWhatItWasAskedFor)
+{
+    const fs::path root =
+        fs::temp_directory_path() / ("hui-decoder-hold-" + std::to_string(::getpid()));
+    fs::create_directories(root);
+    const std::string file = write_picture(root / "c.tga");
+    {
+        library::PictureDecoder decoder(true);
+        decoder.hold_wishes(true);
+        decoder.wish({{"f:a", file, 1024}, {"f:b", file, 1024}});
+        for (const char *key : {"m:grey", "l:grey", "d:one"})
+            decoder.ask(key, file, 1024);
+        const auto asked = wait_for(decoder, 3);
+        ASSERT_EQ(asked.size(), 3u);
+        for (const auto &picture : asked)
+            EXPECT_NE(picture.key[0], 'f') << picture.key;
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        EXPECT_TRUE(decoder.take(8).empty());
+        EXPECT_TRUE(decoder.busy("f:a"));
+        EXPECT_FALSE(decoder.idle());
+        decoder.hold_wishes(false);
+        EXPECT_EQ(wait_for(decoder, 2).size(), 2u);
+        EXPECT_TRUE(decoder.idle());
+    }
+    fs::remove_all(root);
 }
 
 TEST(EdgeColour, IsTheMeanOfTheLeftEdgeWithoutWhatIsTransparent)

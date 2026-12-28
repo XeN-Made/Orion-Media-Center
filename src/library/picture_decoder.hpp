@@ -8,6 +8,7 @@
 #include "library/icon.hpp"
 
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -22,12 +23,13 @@ namespace hui::library
 // own; the drawing thread asks, and takes what is ready to upload it.
 //
 //   library::PictureDecoder decoder(true);
-//   decoder.ask("f:" + id, path, 1600);            // once; asking again while busy does nothing
-//   for (auto &picture : decoder.take(2))          // every frame
+//   decoder.ask("i:" + id, path, 256);    // once; asking again while busy does nothing
+//   decoder.wish({{"f:" + front, ...}});  // every frame: what is wished for now
+//   for (auto &picture : decoder.take(2)) // every frame
 //       upload(picture);
 //
 // Unthreaded (false, or a thread that could not be made) it decodes inside
-// ask(): for the PC preview, whose pictures must not depend on timing.
+// the call: for the PC preview, whose pictures must not depend on timing.
 class PictureDecoder
 {
   public:
@@ -39,25 +41,48 @@ class PictureDecoder
         bool ok = false;
     };
 
+    // A picture wished for, decoded as ask() says.
+    struct Wish
+    {
+        std::string key;
+        std::string path;
+        int max_size = 0;
+    };
+
+    // What is done to a picture once it is decoded.
+    enum class Finish : std::uint8_t
+    {
+        none,
+        trim, // without the clear margin it was cut out with (trim_clear)
+        join, // its lower half says how solid its upper half is (join_cover)
+    };
+
     explicit PictureDecoder(bool threaded);
     PictureDecoder(const PictureDecoder &) = delete;
     PictureDecoder &operator=(const PictureDecoder &) = delete;
     ~PictureDecoder();
 
     // The file at `path`, box-filtered down until neither side exceeds
-    // max_size. Nothing while `key` is being decoded or waits to be taken.
-    // The newest asked is decoded first: what is on screen now, before what
-    // was passed on the way. When too many wait the oldest is dropped, for a
-    // caller that asks again on every frame it still wants the picture; one
-    // that asks once says keep, and its picture always comes. Kept pictures
-    // do not count as waiting, and the two kinds are decoded in turns:
-    // however many are kept, the newest wish stays and comes next but one.
-    void ask(const std::string &key, const std::string &path, int max_size, bool keep = false);
+    // max_size: it always comes. Nothing while `key` is being decoded or
+    // waits to be taken. The newest asked for is decoded first.
+    void ask(const std::string &key, const std::string &path, int max_size,
+             Finish finish = Finish::none);
+    // What is wished for now, what matters most first, in place of what was
+    // wished for before: a shelf run through at speed leaves nothing behind
+    // that would be decoded for nobody. Every frame, until they have come.
+    // Those asked for and the wishes are decoded in turns, for either alone
+    // would hold the other up: a launch's covers (hundreds) the one in front
+    // of the player, the shelf the covers.
+    void wish(const std::vector<Wish> &wishes);
     bool busy(const std::string &key) const;
     // Nothing asked is being decoded or waits to be taken.
     bool idle() const;
     // At most `budget` decoded pictures, oldest first.
     std::vector<Picture> take(int budget);
+    // Held, the thread decodes only what it was asked for; the wishes wait.
+    // For a caller that has more decoded pictures than it can send: each
+    // takes up to 10 MB of a heap that is fixed.
+    void hold_wishes(bool held);
 
   private:
     struct Job
@@ -65,18 +90,21 @@ class PictureDecoder
         std::string key;
         std::string path;
         int max_size = 0;
-        bool keep = false;
+        Finish finish = Finish::none;
+        bool wish = false;
     };
     static Picture decode(const Job &job);
     void run();
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;
-    std::vector<Job> jobs_;
+    std::vector<Job> jobs_; // of each kind, what comes next is the last
     std::vector<Picture> done_;
     std::unordered_set<std::string> keys_;
     bool stop_ = false;
-    bool kept_next_ = false; // whose turn it is: a kept picture's, or a wish's
+    bool held_ = false;       // the wishes wait
+    bool asked_next_ = false; // whose turn it is: one asked for, or a wish's
+    bool wished_ = false;     // the last wish() wished for something; the caller's side
     bool threaded_ = false;
     StackThread thread_;
 };
