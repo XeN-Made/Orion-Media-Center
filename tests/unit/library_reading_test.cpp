@@ -1,0 +1,440 @@
+// ORION Media Center - Tests: every text of ORION's screens can be read, in every theme.
+// Copyright (C) 2026 BlackBearReloaded
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "console_scenes.hpp"
+#include "reading.hpp"
+
+#include "orion/romm.hpp"
+#include "orion/shares.hpp"
+#include "orion/steamgriddb.hpp"
+#include "ui/theme.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+namespace
+{
+
+using hui::Action;
+using hui::Direction;
+using hui::testing::FrameReader;
+using hui::testing::Reading;
+
+// Large text wants 3 to 1. A few themes' own pairs (white on their button's
+// colour) are a hair under that and are theirs to choose.
+constexpr float kLeast = 2.8f;
+
+// ORION on a console, in a theme, with something in every place a text can
+// be.
+class LibraryInks : public hui::testing::ConsoleScenes
+{
+  protected:
+    using Design = hui::app::Concept;
+
+    void SetUp() override
+    {
+        ConsoleScenes::SetUp();
+        library_.themes_dir = std::string(HUI_SOURCE_DIR) + "/assets/themes";
+        write(dir_ + "/play-log.txt", "1000 1060 PPSA90102\n2000 5060 PPSA90103\n");
+    }
+
+    // The theme ORION wears from its next start on, with the bars behind
+    // the hints its own or as named, and the colour of its page.
+    void wear(const std::string &theme, hui::gfx::Color page, const std::string &plates = "")
+    {
+        theme_ = theme;
+        page_ = page;
+        write(dir_ + "/theme.json", R"({"base": ")" + theme +
+                                        (plates.empty() ? "" : R"(", "plates": ")" + plates) +
+                                        "\"}");
+    }
+
+    // Every text on screen now stands out from what it is written on.
+    void expect_readable(const char *place, const Design &design)
+    {
+        said(design); // draws it, and keeps the texts
+        const std::vector<Reading> readings = FrameReader(frame_, page_).read();
+        EXPECT_GT(readings.size(), 5U) << place;
+        for (const Reading &one : readings)
+        {
+            if (one.seen < 0.1f)
+                continue; // under a screen that covers it
+            const float inside = std::min(one.box.x + one.box.w, one.clip.x + one.clip.w) -
+                                 std::max(one.box.x, one.clip.x);
+            const float above = std::min(one.box.y + one.box.h, one.clip.y + one.clip.h) -
+                                std::max(one.box.y, one.clip.y);
+            if (inside < one.box.w * 0.5f || above < one.box.h * 0.5f)
+                continue; // the most of it is past the end of a shelf or a list
+            EXPECT_GE(one.contrast, kLeast) << place << ", in " << theme_ << ": \"" << one.text
+                                            << "\" at " << one.box.x << ", " << one.box.y;
+        }
+    }
+
+    // A menu's entry, as the theme letters it (some write in capitals).
+    void choose(Design &design, const std::string &entry)
+    {
+        send(design, press(Action::menu));
+        for (const MenuRow &row : menu_rows(design))
+        {
+            if (row.label == entry || row.label == hui::ui::upper(entry))
+                return pick(design, row.label);
+        }
+        FAIL() << "no entry says " << entry << ": " << screen(design);
+    }
+
+    std::string theme_;
+    hui::gfx::Color page_;
+};
+
+// The same in one of ORION's own themes.
+class LibraryReading : public LibraryInks, public ::testing::WithParamInterface<const char *>
+{
+  protected:
+    void SetUp() override
+    {
+        LibraryInks::SetUp();
+        wear(GetParam(), page_of(GetParam()));
+    }
+
+    static hui::gfx::Color page_of(const std::string &id)
+    {
+        for (const hui::ui::Theme &theme : hui::ui::themes())
+        {
+            if (theme.id == id)
+                return theme.page;
+        }
+        ADD_FAILURE() << "no theme is called " << id;
+        return {};
+    }
+};
+
+// The rows of the List view, the one in focus lit; the pickers over them,
+// as wide as what is chosen in them however the theme letters it; the
+// keyboard, empty and typed on; a menu with something to delete; the pill of
+// a held Circle.
+TEST_P(LibraryReading, TheLibraryAndWhatIsTyped)
+{
+    hui::orion::LibraryPrefs prefs;
+    prefs.view = "list";
+    prefs.sort = "played";
+    auto design = show(prefs);
+    send(*design, idle(), 1.0f);
+    expect_readable("the list", *design);
+    for (const char *chosen : {"Default (List)", "Default (Recently played)"})
+        EXPECT_TRUE(says(*design, chosen) || says(*design, hui::ui::upper(chosen)))
+            << chosen << " in " << GetParam() << ": " << screen(*design);
+    send(*design, nav(Direction::down));
+    expect_readable("its second row", *design);
+
+    send(*design, press(Action::north));
+    expect_readable("an empty search", *design);
+    type(*design, "ve");
+    send(*design, idle()); // the light has come to rest on its key
+    expect_readable("a search", *design);
+    done(*design);
+    expect_readable("what was found", *design);
+    send(*design, press(Action::back)); // the search is let go
+
+    to_emulators(*design);
+    expect_readable("the emulated games", *design);
+    choose(*design, "Remove…");
+    send(*design, nav(Direction::down));
+    expect_readable("what can be removed", *design);
+    send(*design, press(Action::back)); // the entries
+    send(*design, press(Action::back)); // the menu
+
+    hui::InputFrame held = press(Action::back);
+    send(*design, held, 0.0f);
+    held.pressed = 0;
+    for (int frame = 0; frame < 48; ++frame)
+        send(*design, held, 0.0f); // held for less than it takes to close ORION
+    ASSERT_TRUE(shows(*design, "Keep holding")) << screen(*design);
+    expect_readable("Circle held", *design);
+}
+
+// What was searched for stands beside the tabs, and not on them or on R1
+// after them, however long it is; so it does in the full screen view, beside
+// the icons.
+TEST_P(LibraryReading, ALongSearchStaysClearOfTheTabs)
+{
+    for (const bool full : {false, true})
+    {
+        SCOPED_TRACE(full ? "full screen" : "the library");
+        hui::orion::LibraryPrefs prefs;
+        prefs.full_screen = full;
+        auto design = show(prefs);
+        send(*design, press(Action::north));
+        type(*design, "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"); // as many as it takes
+        done(*design);
+        send(*design, idle(), 1.0f);
+        said(*design);
+        float from = 0.0f; // the search
+        float end = 0.0f;  // what is before it on its line
+        const std::vector<Reading> all = FrameReader(frame_, page_).read();
+        for (const Reading &one : all)
+        {
+            if (one.text.starts_with("“w") || one.text.starts_with("“W"))
+                from = one.box.x;
+        }
+        ASSERT_GT(from, 0.0f) << screen(*design);
+        for (const Reading &one : all)
+        {
+            const bool tab = one.box.y < (full ? 100.0f : 260.0f) &&
+                             one.box.y > (full ? 30.0f : 200.0f) && one.box.x < from;
+            if (tab)
+                end = std::max(end, one.box.x + one.box.w);
+        }
+        EXPECT_GT(end, 700.0f) << screen(*design);
+        EXPECT_GT(from, end + 8.0f);
+        EXPECT_GT(from, full ? 1100.0f : 1430.0f);
+    }
+}
+
+// The full screen view on the look's own page: its tabs and icons, the name
+// beside the tile, what is said of the title, its buttons, and the hints
+// while titles are ticked. (On a picture the page is dark in every look:
+// orion_full_screen_test.cpp.)
+TEST_P(LibraryReading, TheFullScreenView)
+{
+    write(dir_ + "/play-log.txt", "1000 8200 PPSA90103\n");
+    hui::orion::LibraryPrefs prefs;
+    prefs.full_screen = true;
+    prefs.full_screen_layout = "row";
+    auto design = show(prefs);
+    send(*design, idle(), 2.0f);
+    expect_readable("the full screen view", *design);
+    send(*design, nav(Direction::down));
+    expect_readable("with the focus on its button", *design);
+    send(*design, nav(Direction::right), 1.5f); // it says what it is for
+    expect_readable("with the focus on the button beside it", *design);
+    send(*design, press(Action::back));
+    choose(*design, "Select several…");
+    expect_readable("with titles ticked", *design);
+    send(*design, press(Action::back));
+    send(*design, press(Action::north));
+    type(*design, "ve");
+    done(*design);
+    expect_readable("with what was found", *design);
+    send(*design, press(Action::back));
+    to_emulators(*design);
+    send(*design, idle(), 1.5f);
+    expect_readable("an emulated game", *design);
+    send(*design, nav(Direction::up));
+    send(*design, nav(Direction::up));
+    send(*design, nav(Direction::right), 1.5f);
+    expect_readable("with the focus on its icons", *design);
+}
+
+// And a tab's own view in it: the tabs over the covers, their names under them,
+// Continue playing, and the hints while titles are ticked.
+TEST_P(LibraryReading, ATabsOwnViewInFullScreen)
+{
+    write(dir_ + "/play-log.txt", "1000 8200 PPSA90103\n");
+    for (const char *view : {"cases", "grid", "list"})
+    {
+        SCOPED_TRACE(view);
+        hui::orion::LibraryPrefs prefs;
+        prefs.full_screen = true;
+        prefs.full_screen_layout = "view";
+        prefs.view = view;
+        auto design = show(prefs);
+        send(*design, idle(), 2.0f);
+        expect_readable("the covers", *design);
+        choose(*design, "Select several…");
+        send(*design, idle(), 1.0f);
+        expect_readable("with titles ticked", *design);
+        send(*design, press(Action::back));
+        to_emulators(*design);
+        send(*design, idle(), 1.5f);
+        expect_readable("the emulated games", *design);
+    }
+}
+
+// The bars behind the hints and what is said of the title in focus, as the
+// player can set them in Appearance: glass, only its rim, or nothing. Without
+// glass their words stand on the page itself.
+TEST_P(LibraryReading, TheBarsAsThePlayerSetsThem)
+{
+    for (const char *plates : {"glass", "outline", "none"})
+    {
+        SCOPED_TRACE(plates);
+        wear(GetParam(), page_, plates);
+        auto design = show();
+        send(*design, idle(), 1.0f);
+        expect_readable("the bars", *design);
+        send(*design, press(Action::r3)); // and what lies over them
+        send(*design, idle(), 1.0f);
+        expect_readable("Settings over the bars", *design);
+    }
+}
+
+// A theme of the player's may have a dark page and light panels, each with
+// an ink that does not read on the other: what stands on the page takes the
+// page's, the button caps too.
+TEST_F(LibraryInks, OfAPageAndOfItsPanelsAreNotMixedUp)
+{
+    write(dir_ + "/themes/night-desk.theme", "name = Night desk\nextends = light\ndark = true\n"
+                                             "[page]\nbackground = none\ncolor = #10131a\n"
+                                             "text = #ffffff\ntext_muted = #c9c6ee\n"
+                                             "[palette]\ntext = #10131a\n");
+    for (const char *plates : {"glass", "outline", "none"})
+    {
+        SCOPED_TRACE(plates);
+        wear("night-desk", hui::gfx::Color::rgb(0x10131a), plates);
+        auto design = show();
+        send(*design, idle(), 1.0f);
+        expect_readable("the library", *design);
+        send(*design, press(Action::north));
+        type(*design, "ve");
+        send(*design, idle());
+        expect_readable("a search", *design);
+        done(*design);
+        expect_readable("what was found", *design);
+        send(*design, press(Action::back));
+        send(*design, press(Action::r3));
+        send(*design, idle(), 1.0f);
+        expect_readable("Settings", *design);
+    }
+}
+
+// The screens that lie over the library, each with its rows on a panel.
+TEST_P(LibraryReading, TheScreensOverIt)
+{
+    write(app_ + "/assets/whats-new.txt",
+          "# 01.300.000\nA lantern in the hall | It is lit at night\n"
+          "Doors | They open both ways\n");
+    context_.version = "01.300.000";
+    ASSERT_TRUE(
+        hui::orion::write_service_key(dir_, hui::orion::kRommUrl, "http://nas:8080").empty());
+    ASSERT_TRUE(hui::orion::write_service_key(dir_, hui::orion::kRommToken, "tok").empty());
+    std::vector<hui::orion::RommGame> games;
+    for (int i = 0; i < 6; ++i)
+    {
+        hui::orion::RommGame game;
+        game.id = 7 + i;
+        game.platform_id = 1;
+        game.fs_slug = "gba";
+        game.name = "Moss Engine " + std::to_string(i);
+        game.fs_name = game.name + ".gba";
+        game.size = 4000000;
+        games.push_back(game);
+    }
+    write(dir_ + "/romm-games.tsv", hui::orion::romm_catalogue_text(games));
+    hui::orion::LibraryPrefs prefs;
+    prefs.setup_done = true;
+    auto design = show(prefs);
+    send(*design, idle(), 2.5f);
+    ASSERT_TRUE(shows(*design, "A lantern in the hall") || shows(*design, "A LANTERN"));
+    expect_readable("what is new", *design);
+    send(*design, press(Action::back));
+
+    choose(*design, "Details…");
+    expect_readable("a game's details", *design);
+    send(*design, press(Action::back));
+
+    send(*design, press(Action::l3));
+    expect_readable("the activity", *design);
+    send(*design, press(Action::back));
+
+    send(*design, press(Action::r3));
+    expect_readable("the settings' sections", *design);
+    send(*design, nav(Direction::right));
+    for (int section = 0; section < 14; ++section)
+    {
+        send(*design, idle(), 0.35f);
+        expect_readable("the settings", *design);
+        send(*design, press(Action::page_next), 0.0f);
+        if (played(hui::audio::Cue::error))
+            break;
+    }
+    press_setting(*design, "A tab per system: tick the games to download, see which have saves");
+    send(*design, press(Action::jump_next));
+    send(*design, press(Action::confirm));
+    ASSERT_TRUE(shows(*design, "Moss Engine") || shows(*design, "MOSS ENGINE"));
+    expect_readable("RomM's games", *design);
+}
+
+// The shelf of cases: the names under the one in hand and under those turned
+// toward it, what their sleeves say, and the cartridges and boxes.
+TEST_P(LibraryReading, TheShelfOfCases)
+{
+    hui::orion::LibraryPrefs prefs;
+    prefs.view = "cases";
+    auto design = show(prefs);
+    for (int title = 0; title < 7; ++title)
+    {
+        send(*design, idle(), 1.0f);
+        expect_readable("the shelf of cases", *design);
+        send(*design, nav(Direction::right));
+    }
+    to_emulators(*design);
+    for (int system = 0; system < 5; ++system)
+    {
+        send(*design, idle(), 1.0f);
+        expect_readable("an emulated game's case", *design);
+        next_system(*design);
+    }
+}
+
+// What is typed stays in its field however long it is, and the keys below
+// lie on the keyboard's own panel.
+TEST_P(LibraryReading, ALongFolderStaysInItsField)
+{
+    hui::library::EmulatorApp retroarch;
+    retroarch.key = "retroarch";
+    retroarch.name = "RetroArch";
+    retroarch.title_id = "PPSA90120";
+    retroarch.root = dir_ + "/retroarch";
+    retroarch.starts_games = true;
+    library_.emulator.apps.push_back(retroarch);
+    auto design = show();
+    // RetroArch's row, its page, the places a folder is picked from.
+    to_setting(*design, "Finds the emulators on this");
+    send(*design, nav(Direction::down));
+    send(*design, press(Action::confirm));
+    down_to_setting(*design, "A system's folder (roms/gba)");
+    send(*design, press(Action::confirm));
+    down_to_setting(*design, "Any folder under /data or /mnt");
+    send(*design, press(Action::confirm));
+    erase(*design, 14); // /mnt/usb0/roms, offered to begin with
+    const std::string hint = "A folder of games, like /mnt/usb0/roms";
+    const std::string folder =
+        "/mnt/usb0/games/from the shelf in the hall/consoles/portable/wwwwwwwwwwwwwwwwwwwwwwww/end";
+    ASSERT_TRUE(says(*design, hint)) << screen(*design);
+    const auto in_field = [&](std::string_view end)
+    {
+        said(*design);
+        for (const Reading &one : FrameReader(frame_, page_).read())
+        {
+            if (!one.text.ends_with(end))
+                continue;
+            EXPECT_GT(one.box.x, 560.0f) << one.text;
+            EXPECT_LT(one.box.x + one.box.w, 1360.0f) << one.text;
+            EXPECT_GT(one.box.y, 606.0f) << one.text;
+            EXPECT_LT(one.box.y + one.box.h, 664.0f) << one.text;
+            return one.text;
+        }
+        ADD_FAILURE() << "nothing ends in " << end << ": " << screen(*design);
+        return std::string();
+    };
+    EXPECT_EQ(in_field("usb0/roms"), hint);
+    type(*design, folder);
+    const std::string shown = in_field("/end");
+    EXPECT_LT(shown.size(), folder.size());
+    EXPECT_GT(shown.size(), 20U);
+}
+
+INSTANTIATE_TEST_SUITE_P(Themes, LibraryReading,
+                         ::testing::Values("orion", "acrylic", "admin", "ant", "blueprint",
+                                           "brutal", "candy", "chakra", "classic", "clay", "code",
+                                           "contrast", "crisp", "daisy", "fresh", "friendly",
+                                           "gloss", "hazard", "humane", "layers", "light",
+                                           "neutral", "paper", "pico", "pill", "pixel", "sketch",
+                                           "soft", "standard", "tiles", "utility"),
+                         [](const auto &info) { return std::string(info.param); });
+
+} // namespace
