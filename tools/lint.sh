@@ -58,9 +58,14 @@ python3 tools/gen-theme-index.py --check
 python3 - <<'PY'
 from pathlib import Path
 import json, re, subprocess
-for name in subprocess.check_output(["git", "ls-files", "*.json"], text=True).splitlines():
-    # Test fixtures under a broken-* folder are malformed on purpose.
+# New files too: what is wrong with one is said before it is committed.
+files = ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.json"]
+for name in subprocess.check_output(files, text=True).splitlines():
+    # Test fixtures under a broken-* folder are malformed on purpose, and so
+    # are the inputs a fuzz program found a fault with.
     if name.startswith("tests/fixtures/") and "/broken-" in name:
+        continue
+    if name.startswith("tests/fuzz/found/"):
         continue
     if Path(name).is_file():
         with open(name, encoding="utf-8") as source:
@@ -100,7 +105,7 @@ if not isinstance(title, str) or not title.strip():
     raise SystemExit("param.json default-language titleName cannot be empty")
 PY
 
-if git grep -n -E 'C:\\Users\\|/home/denis|/mnt/c/Users/denis|\bDenis\b' -- . \
+if git grep --untracked -n -E 'C:\\Users\\|/home/denis|/mnt/c/Users/denis|\bDenis\b' -- . \
     ':(exclude)tools/lint.sh'; then
     echo "repository contains a local path or personal-name leak" >&2
     exit 2
