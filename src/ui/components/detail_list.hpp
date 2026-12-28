@@ -54,6 +54,7 @@ struct DetailListStyle : ComponentStyle
     // ---- look ----
     HighlightStyle highlight;
     bool panel = true;        // a themed panel behind the list
+    bool on_page = true;      // without one: the pairs use the page's text colours
     bool dividers = true;     // hairlines between pairs (rows and stacked layouts)
     bool scroll_thumb = true; // shown only when the pairs overflow
     bool copy_mark = true;    // focusable pairs show a copy mark; off for pairs that act

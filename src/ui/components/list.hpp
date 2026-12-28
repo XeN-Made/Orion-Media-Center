@@ -44,6 +44,7 @@ struct ListStyle : ComponentStyle
     HighlightStyle highlight;
     bool panel = false;       // a themed panel behind the whole list
     bool cards = false;       // every row is a themed surface of its own
+    bool on_page = true;      // neither: the rows use the page's text colours
     bool dividers = false;    // hairlines between rows
     bool scroll_thumb = true; // shown only when the list overflows
     // ---- behaviour ----

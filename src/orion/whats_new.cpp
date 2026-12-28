@@ -114,7 +114,8 @@ WhatsNew::WhatsNew()
                               kHintSize);
         paint.label(label, right - label_w, cy + text * 0.36f, text, theme.text);
     };
-    rows_.style.panel = false;
+    rows_.style.panel = false; // the sheet is the panel
+    rows_.style.on_page = false;
     rows_.style.copy_mark = false;
     rows_.style.layout = ui::DetailLayout::stacked;
     rows_.style.label_size = 27.0f;

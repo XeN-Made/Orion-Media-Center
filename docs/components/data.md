@@ -229,6 +229,7 @@ colour), `tag`.
 | `max_lines` | 2 | Lines of a value: 1 cuts it with "...", more wraps it |
 | `highlight` | tint | The focus highlight |
 | `panel` | true | A themed panel behind the list |
+| `on_page` | true | Without a panel the pairs use the page's text colours; set false on a surface of your own |
 | `dividers` | true | Hairlines between pairs (rows and stacked layouts) |
 | `scroll_thumb` | true | Shown only when the pairs overflow |
 | `copy_mark` | true | A copy mark on focusable pairs; off where confirming a pair does something else |

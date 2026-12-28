@@ -281,6 +281,57 @@ TEST_F(ComponentsData, DetailListFocusesOnlyWhatCanBeActivated)
     EXPECT_EQ(send(details, press(Action::confirm)), Event::none);
 }
 
+// Read on past the last pair that takes the focus, that pair scrolls out.
+// What lit it stayed whole: its lower edge was left as a line at the top.
+TEST_F(ComponentsData, DetailListTakesTheLightOutWithItsPair)
+{
+    hui::ui::DetailList sheet;
+    std::vector<hui::ui::DetailItem> rows(12);
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        rows[i].label = "Fact " + std::to_string(i);
+        rows[i].value = "value";
+    }
+    rows[1].focusable = true;
+    sheet.style.panel = false;
+    sheet.set_items(rows);
+    // The view ends with six of the pair's pixels still in it.
+    const float pair = sheet.style.row_height + sheet.style.gap;
+    const float all = 12.0f * pair - sheet.style.gap;
+    const hui::gfx::Rect view{100.0f, 100.0f, 520.0f, all - (2.0f * pair - sheet.style.gap - 6.0f)};
+    sheet.set_bounds(view);
+    sheet.measure(fonts_);
+    // Shapes as wide as a pair, in the strip the pair leaves through.
+    const auto lit = [&]()
+    {
+        hui::ui::Canvas page = canvas();
+        sheet.draw(page);
+        return std::count_if(list_.instances().begin(), list_.instances().end(),
+                             [&](const hui::gfx::Instance &shape)
+                             {
+                                 const hui::gfx::Rect pair_now = sheet.item_rect(1);
+                                 return shape.rect[2] > 0.9f * pair_now.w &&
+                                        shape.rect[1] < pair_now.y + pair_now.h &&
+                                        shape.rect[1] + shape.rect[3] > pair_now.y + 4.0f;
+                             });
+    };
+    for (const hui::ui::Theme &theme : hui::ui::themes())
+    {
+        sheet.style.theme = theme;
+        sheet.set_focus(1);
+        sheet.update(1.0f);
+        ASSERT_GT(lit(), 0) << theme.id;
+        for (int down = 0; down < 3; ++down)
+            send(sheet, nav(Direction::down));
+        for (int frame = 0; frame < 90; ++frame)
+            sheet.update(1.0f / 60.0f);
+        ASSERT_NEAR(sheet.item_rect(1).y + sheet.item_rect(1).h, view.y + 6.0f, 0.5f) << theme.id;
+        EXPECT_EQ(lit(), 0) << theme.id;
+        send(sheet, press(Action::back));
+        sheet.set_items(rows);
+    }
+}
+
 TEST_F(ComponentsData, TimelineSkipsGroupTitlesAndLeavesThroughItsEdges)
 {
     hui::ui::Timeline feed;

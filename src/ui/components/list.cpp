@@ -230,6 +230,9 @@ void ListView::draw(Canvas &canvas) const
     }
     list.pop_transform();
 
+    // Rows with no surface under them sit on the page, and a theme may use
+    // other text colours there.
+    const bool on_page = style.on_page && !style.panel && !style.cards;
     for (int i = 0; i < count; ++i)
     {
         const ListItem &item = items_[static_cast<std::size_t>(i)];
@@ -245,8 +248,7 @@ void ListView::draw(Canvas &canvas) const
         if (item.header)
         {
             paint.label(upper(item.title), row.x + style.padding, row.y + row.h - 14.0f,
-                        style.header_size,
-                        style.panel || style.cards ? theme.text_muted : paint.page_text_muted());
+                        style.header_size, on_page ? paint.page_text_muted() : theme.text_muted);
         }
         else
         {
@@ -258,9 +260,6 @@ void ListView::draw(Canvas &canvas) const
             }
             else
             {
-                // Rows without a surface of their own sit on the page, and a
-                // theme may use other text colours there.
-                const bool on_page = !style.panel && !style.cards;
                 Color ink = Highlight::text_color(style, style.highlight, focus,
                                                   on_page ? paint.page_text() : theme.text);
                 Color quiet = gfx::mix(on_page ? paint.page_text_muted() : theme.text_muted, ink,
@@ -321,14 +320,14 @@ void ListView::draw(Canvas &canvas) const
                 const float room = std::max(right - left, 40.0f);
                 if (item.subtitle.empty())
                 {
-                    paint.label(fit_label(paint, item.title, style.title_size, room), left,
+                    paint.label(fit_name(paint, item.title, style.title_size, room), left,
                                 row.cy() + style.title_size * 0.34f, style.title_size, ink);
                 }
                 else
                 {
                     const float block = style.title_size + style.subtitle_size * 1.25f;
                     const float first = row.cy() - block * 0.5f + style.title_size * 0.84f;
-                    paint.label(fit_label(paint, item.title, style.title_size, room), left, first,
+                    paint.label(fit_name(paint, item.title, style.title_size, room), left, first,
                                 style.title_size, ink);
                     paint.body(fit_body(paint, item.subtitle, style.subtitle_size, room), left,
                                first + style.subtitle_size * 1.3f, style.subtitle_size, quiet);

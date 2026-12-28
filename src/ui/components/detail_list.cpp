@@ -356,13 +356,14 @@ void DetailList::draw(Canvas &canvas) const
         return;
 
     const Rect in = inner();
-    const Inks ink = inks(paint, style.panel);
+    const bool on_panel = style.panel || !style.on_page;
+    const Inks ink = inks(paint, on_panel);
     const bool overflow = content_ > in.h + 0.5f;
     const bool rows = style.layout == DetailLayout::rows;
     const float lh = line_height();
     const int count = static_cast<int>(items_.size());
     const Color mark =
-        visible_on(theme, theme.focus.a > 0.6f ? theme.focus : theme.primary, style.panel);
+        visible_on(theme, theme.focus.a > 0.6f ? theme.focus : theme.primary, on_panel);
 
     const auto entrance = [&](int index)
     {
@@ -381,7 +382,10 @@ void DetailList::draw(Canvas &canvas) const
         list.push_transform(1.0f, 0.0f, 0.0f, in.x, in.y - scroll_.offset());
         HighlightStyle look = style.highlight;
         look.grow -= 2.0f * std::min(press_.value * 2.0f, 1.0f);
-        draw_focus(canvas, style, highlight_, look, active_amount_.value, entrance(focus_));
+        // Read on past it, the pair scrolls out: what lights it goes as it
+        // does, and leaves no edge of itself behind.
+        draw_focus(canvas, style, highlight_, look, active_amount_.value,
+                   entrance(focus_) * visibility(item_rect(focus_)));
         list.pop_transform();
     }
 
@@ -407,7 +411,7 @@ void DetailList::draw(Canvas &canvas) const
             const float to = r.x + r.w - style.padding;
             if (to - from > 20.0f)
                 list.rounded_rect({from, baseline - style.header_size * 0.35f, to - from, 1.5f},
-                                  0.0f, rule_color(paint, style.panel));
+                                  0.0f, rule_color(paint, on_panel));
             list.pop_transform();
             list.pop_opacity();
             continue;
@@ -418,7 +422,7 @@ void DetailList::draw(Canvas &canvas) const
         const Color strong = Highlight::text_color(style, style.highlight, focus, ink.text);
         const Color quiet = gfx::mix(ink.muted, strong, focus * 0.6f);
         const float flash = focus_ == i ? std::min(press_.value * 1.6f, 1.0f) : 0.0f;
-        Color value_ink = item.color.a > 0.0f ? visible_on(theme, item.color, style.panel) : strong;
+        Color value_ink = item.color.a > 0.0f ? visible_on(theme, item.color, on_panel) : strong;
         if (style.highlight.kind == HighlightKind::fill)
             value_ink = gfx::mix(value_ink, strong, focus);
         else
@@ -436,8 +440,12 @@ void DetailList::draw(Canvas &canvas) const
         }
 
         // Where the value goes, and how wide it may be.
-        const float label_room = rows ? (r.w - 2.0f * style.padding) * style.label_share
-                                      : right - left - (marked ? kCopyMark : 0.0f);
+        // A pair without a value (one that acts) has the row to itself.
+        const bool alone = rows && item.value.empty() && !value;
+        const float label_room = alone  ? right - left
+                                 : rows ? (r.w - 2.0f * style.padding) * style.label_share
+                                        : right - left - (marked ? kCopyMark : 0.0f);
+        const FittedText label = shrink_label(paint, item.label, style.label_size, label_room);
         const float room = value_room(i);
         const float value_left = rows ? right - room : left;
         const bool one_line = item.numeric || style.max_lines <= 1 || static_cast<bool>(value);
@@ -452,15 +460,14 @@ void DetailList::draw(Canvas &canvas) const
         if (rows)
         {
             first = r.cy() - text_h * 0.5f + lh * 0.5f + style.value_size * 0.35f;
-            paint.label(fit_label(paint, item.label, style.label_size, label_room), left,
-                        r.cy() - text_h * 0.5f + lh * 0.5f + style.label_size * 0.35f,
-                        style.label_size, quiet);
+            paint.label(label.text, left,
+                        r.cy() - text_h * 0.5f + lh * 0.5f + style.label_size * 0.35f, label.size,
+                        quiet);
         }
         else
         {
             const float top = r.y + style.padding_y;
-            paint.label(fit_label(paint, item.label, style.label_size, label_room), left,
-                        top + style.label_size * 0.86f, style.label_size, quiet);
+            paint.label(label.text, left, top + style.label_size * 0.86f, label.size, quiet);
             first = top + style.label_size * 1.15f + style.stack_gap + lh * 0.5f +
                     style.value_size * 0.35f;
         }
@@ -478,8 +485,8 @@ void DetailList::draw(Canvas &canvas) const
         }
         else if (one_line)
         {
-            paint.body(fit_body(paint, item.value, style.value_size, room), at, first,
-                       style.value_size, value_ink, align);
+            const FittedText line = shrink_body(paint, item.value, style.value_size, room);
+            paint.body(line.text, at, first, line.size, value_ink, align);
         }
         else
         {
@@ -492,7 +499,7 @@ void DetailList::draw(Canvas &canvas) const
         if (style.dividers && style.layout != DetailLayout::grid && !last)
             list.rounded_rect({r.x + style.padding, r.y + r.h + style.gap * 0.5f - 0.75f,
                                r.w - 2.0f * style.padding, 1.5f},
-                              0.0f, rule_color(paint, style.panel));
+                              0.0f, rule_color(paint, on_panel));
         list.pop_transform();
         list.pop_opacity();
     }

@@ -64,6 +64,7 @@ list.draw(canvas);
 | `highlight` | tint | A `HighlightStyle`: kind (ring, fill, tint, bar, underline, glow, none), colour, radius, thickness, grow, breathe |
 | `panel` | false | A themed panel behind the whole list |
 | `cards` | false | Every row is a themed surface of its own |
+| `on_page` | true | Without a panel or cards the rows use the page's text colours; set false on a surface of your own |
 | `dividers` | false | Hairlines between rows |
 | `scroll_thumb` | true | A thin position marker, only when the list overflows |
 | `wrap` | false | Past the last row comes the first (not on a held direction) |
