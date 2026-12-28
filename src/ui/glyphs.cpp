@@ -4,6 +4,8 @@
 
 #include "ui/glyphs.hpp"
 
+#include "ui/theme.hpp"
+
 namespace hui::ui
 {
 
@@ -33,7 +35,13 @@ void face(gfx::DrawList &list, const GlyphStyle &style, Button button, float cx,
     if (!style.tinted_faces)
         list.ring(cx, cy, half, 1.5f, style.edge);
     const float inner = half * 0.52f;
-    const auto colour = [&](gfx::Color tint) { return style.tinted_faces ? tint : style.ink; };
+    const auto colour = [&](gfx::Color tint)
+    {
+        if (!style.tinted_faces)
+            return style.ink;
+        const gfx::Color cap = gfx::mix(style.ground, style.body, style.body.a);
+        return style.ground.a > 0.0f ? readable(tint, cap) : tint;
+    };
     switch (button)
     {
     case Button::cross:
@@ -100,6 +108,14 @@ GlyphStyle GlyphStyle::light()
 GlyphStyle GlyphStyle::mono(gfx::Color ink, gfx::Color body)
 {
     return {body, ink.with_alpha(0.7f), ink, ink.with_alpha(0.85f), false};
+}
+
+GlyphStyle GlyphStyle::frosted(gfx::Color ink, gfx::Color ground)
+{
+    const auto part = [&](float alpha) { return gfx::Color{ink.r, ink.g, ink.b, alpha}; };
+    GlyphStyle style{part(0.14f), part(0.0f), ink, part(0.92f), true};
+    style.ground = {ground.r, ground.g, ground.b, 1.0f};
+    return style;
 }
 
 float button_width(Button button, float size)

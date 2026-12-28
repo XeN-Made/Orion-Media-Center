@@ -33,7 +33,9 @@ enum class Button : std::uint8_t
 };
 
 // How glyphs are coloured. dark() suits dark screens, light() light ones;
-// mono() draws the face symbols in the ink colour for strict palettes.
+// mono() draws the face symbols in the ink colour for strict palettes;
+// frosted() has see-through caps lettered in the ink, for a page or a panel
+// of the colour given.
 struct GlyphStyle
 {
     gfx::Color body;          // the button's cap
@@ -41,10 +43,15 @@ struct GlyphStyle
     gfx::Color ink;           // lettering and symbols
     gfx::Color label;         // the text beside a glyph in a hint row
     bool tinted_faces = true; // face symbols in their DualSense colours
+    // What a see-through cap stands on. The symbols' colours are bright, for
+    // a dark cap: on a light one they are drawn darker, until they can be
+    // told from it. Clear, as the other styles have it: drawn as they are.
+    gfx::Color ground = gfx::Color::rgb(0x000000, 0.0f);
 
     static GlyphStyle dark();
     static GlyphStyle light();
     static GlyphStyle mono(gfx::Color ink, gfx::Color body);
+    static GlyphStyle frosted(gfx::Color ink, gfx::Color ground);
 };
 
 // Width of a glyph drawn at the given height.
