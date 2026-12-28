@@ -154,8 +154,8 @@ dialog .close { background: var(--panel); border: 1px solid var(--line); border-
 <script>
 "use strict";
 const PER_PAGE = 36;
-const ORDER = ["front", "back", "side", "texture"];
-const KIND_NAMES = {front: "Front", back: "Back", side: "Spine", texture: "Whole sleeve"};
+const ORDER = ["front", "back", "side", "texture", "media"];
+const KIND_NAMES = {front: "Front", back: "Back", side: "Spine", texture: "Whole sleeve", media: "Disc or cartridge"};
 let data = {kept: {}, systems: [], games: []};
 let system = "";
 let page = 0;

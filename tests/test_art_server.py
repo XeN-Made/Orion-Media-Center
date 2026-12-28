@@ -7,6 +7,7 @@
 import importlib.util
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -57,6 +58,9 @@ class Upstream:
         self.spelled = {}  # searches it answers, by the very words: its own spelling of names
         self.games = {"code": 200, "data": {"games": []}}  # what TheGamesDB answers a search
         self.games_status = 200
+        self.games_pictures = 200  # what its pictures' server answers
+        self.by_number = {}  # games as it answers for them by their number
+        self.by_file = {}  # and by a system and the name of a file
 
     def __call__(self, url, limit):
         parts = urllib.parse.urlsplit(url)
@@ -66,7 +70,7 @@ class Upstream:
         if parts.netloc == "api.thegamesdb.net":
             return self.games_status, json.dumps(self.games).encode()
         if parts.netloc == "cdn.thegamesdb.example":
-            return 200, JPEG + page.encode()
+            return self.games_pictures, JPEG + page.encode()
         if self.status != 200:
             return self.status, b""
         if page == "systemesListe.php":
@@ -95,6 +99,10 @@ class Upstream:
                 },
             ]
             return 200, json.dumps({"response": {"jeux": games}}).encode()
+        if page == "jeuInfos.php":
+            game = (self.by_number.get(query["gameid"]) if "gameid" in query
+                    else self.by_file.get((query["systemeid"], query["romnom"])))
+            return (404, b"") if game is None else (200, game)
         if page == "mediaJeu.php":
             if query["media"] in self.blank:
                 return 200, flat_png()
@@ -184,6 +192,71 @@ class ArtServerTest(unittest.TestCase):
         self.assertEqual(self.art.system_id("Sony - PlayStation Portable"), 61)
         self.assertIsNone(self.art.system_id("Vectrex"))
 
+    def test_it_knows_every_system_orion_names(self):
+        """A system it does not know gets no backs and no discs: a new one in
+        ORION's table needs its line in the server's."""
+        source = (ROOT / "src" / "library" / "emulators.cpp").read_text(encoding="utf-8")
+        table = source.split("kShortNames[] = {", 1)[1].split("};", 1)[0]
+        named = re.findall(r'^\s*\{"([^"]+)"', table, re.M)
+        self.assertGreater(len(named), 40)
+        self.assertEqual([name for name in named if name not in art_server.SYSTEMS], [])
+        self.assertEqual(art_server.ARCADE - set(art_server.SYSTEMS), set())
+        # Two with one number are a slip, but for those that are one to it.
+        systems = {}
+        for name, (number, _) in art_server.SYSTEMS.items():
+            systems.setdefault(number, set()).add(name)
+        self.assertEqual({number: names for number, names in systems.items() if len(names) > 1}, {
+            75: {"FBNeo - Arcade Games", "MAME"},
+            104: {"Magnavox - Odyssey2", "Philips - Videopac"},
+            15: {"Nintendo - Nintendo DS", "Nintendo - Nintendo DSi"},
+        })
+
+    def test_an_arcade_game_is_found_by_its_file(self):
+        """Its file has the short name of its set, which is like no title."""
+        system = "FBNeo - Arcade Games"
+        self.upstream.by_file = {("75", "icomet.zip"): json.dumps({"response": {"jeu": {
+            "id": "300", "systeme": {"id": "142", "text": "Some Board"},
+            "noms": [{"region": "wor", "text": "Iron Comet : Air Patrol"}],
+            "medias": [{"type": "box-2D", "region": "us"}, {"type": "support-2D", "region": "wor"}],
+        }}}).encode()}
+        self.assertEqual(self.art.picture(system, "icomet.zip", "front"), PNG + b"box-2D(us)")
+        self.assertEqual(self.pages(), ["systemesListe.php", "jeuInfos.php", "mediaJeu.php"])
+        # Its pictures come under the number of its board, not the one it was
+        # asked for under.
+        self.assertEqual(self.upstream.calls[-1][1]["systemeid"], "142")
+        # Its other pictures, and the same again: nothing more about the game.
+        self.assertEqual(self.art.picture(system, "icomet.zip", "media"), PNG + b"support-2D(wor)")
+        self.assertIsNone(self.art.picture(system, "icomet.zip", "back"))
+        self.assertIsNotNone(self.art.picture(system, "icomet.zip", "front"))
+        self.assertEqual(self.pages().count("jeuInfos.php"), 1)
+        self.assertEqual(self.pages().count("mediaJeu.php"), 2)
+        # The browser has it with the system ORION asked for, by its title.
+        listed = json.loads(self.art.listing())
+        self.assertEqual([(g["system"], g["name"], len(g["pictures"])) for g in listed["games"]],
+                         [(system, "Iron Comet : Air Patrol", 2)])
+        # A file it does not know may be a title: searched for, and
+        # remembered as missing like any other.
+        self.upstream.spelled = {"starfall": [
+            {"id": "301", "noms": [{"region": "us", "text": "Starfall"}],
+             "medias": [{"type": "box-2D", "region": "us"}]}]}
+        self.assertEqual(self.art.picture(system, "starfall.7z", "front"), PNG + b"box-2D(us)")
+        self.assertEqual(self.upstream.calls[-1][1]["systemeid"], "75")
+        for _ in range(2):
+            self.assertIsNone(self.art.picture(system, "nosuch.zip", "front"))
+        self.assertEqual(self.pages().count("jeuInfos.php"), 3)
+        self.assertEqual(self.pages().count("jeuRecherche.php"), 2)
+        # An answer that cannot be read is none, and nothing is kept of it.
+        self.upstream.by_file[("75", "comet2.zip")] = b"<html>closed</html>"
+        for _ in range(2):
+            with self.assertRaises(art_server.TryLater):
+                self.art.picture(system, "comet2.zip", "front")
+        self.assertEqual(self.pages().count("jeuInfos.php"), 5)
+        # A title is searched for, and so is a console's game, whatever the
+        # name of its file.
+        self.assertIsNotNone(self.art.picture(system, "Quiet Bay (World).zip", "back"))
+        self.assertIsNone(self.art.picture("Sony - PlayStation Portable", "icomet.zip", "back"))
+        self.assertEqual(self.pages().count("jeuInfos.php"), 5)
+
     def test_a_game_it_spells_otherwise_is_found_by_a_part_of_its_name(self):
         back = [{"type": "box-2D-back", "region": "us"}]
         self.upstream.spelled = {
@@ -262,12 +335,14 @@ class ArtServerTest(unittest.TestCase):
         game = next(g for g in listed["games"] if g["name"] == "Moon Garden")
         self.assertEqual((game["system"], len(game["pictures"])), (system, 2))
         self.assertEqual(self.art.kept_picture(game["pictures"][0]["file"])[:3], JPEG[:3])
-        # When it refuses (the allowance spent) nothing is kept as missing,
-        # and it is left alone for an hour.
+        # When it does not answer nothing is kept as missing, it is left alone
+        # for an hour, and whoever asks is told that nobody knows.
         self.upstream.games_status = 403
-        self.assertIsNone(self.art.picture(system, "Comet Post", "back"))
-        self.assertIsNone(self.art.picture(system, "Starfall", "back"))
+        for name in ("Comet Post", "Starfall"):
+            with self.assertRaises(art_server.CannotSay):
+                self.art.picture(system, name, "back")
         self.assertEqual(self.pages().count("ByGameName"), 2)
+        self.assertIn("TheGamesDB is not asked before 1970-01-01 01:16 UTC", self.art.health())
         self.upstream.games_status = 200
         self.now[0] += art_server.GAMES_REST + 1
         self.upstream.games["data"]["games"] = [{"id": 50, "game_title": "Comet Post", "platform": 13}]
@@ -275,6 +350,129 @@ class ArtServerTest(unittest.TestCase):
             "50": [{"type": "boxart", "side": "back", "filename": "boxart/back/50-1.jpg"}]
         }
         self.assertEqual(self.art.picture(system, "Comet Post", "back"), JPEG + b"50-1.jpg")
+        self.assertNotIn("not asked before", self.art.health())
+        # An answer that is no list of games: the same.
+        self.upstream.games = []
+        with self.assertRaises(art_server.CannotSay):
+            self.art.picture(system, "Starfall", "back")
+        self.assertIsNone(self.art.picture(system, "Starfall", "side"))  # it has no spines
+
+    def test_a_spent_allowance_is_waited_for(self):
+        system = "Sony - PlayStation Portable"
+        self.art.games_key = "key"
+        boxes = [{"type": "boxart", "side": side, "filename": side + ".jpg"} for side in ("front", "back")]
+        self.upstream.games = {
+            "remaining_monthly_allowance": 1,
+            "data": {"games": [{"id": 40, "game_title": "Moon Garden"}]},
+            "include": {"boxart": {
+                "base_url": {"large": "https://cdn.thegamesdb.example/l/"}, "data": {"40": boxes}}},
+        }
+        self.assertEqual(self.art.picture(system, "Moon Garden", "back"), JPEG + b"back.jpg")
+        # The month's thousand questions are spent, and it says for how long:
+        # there is none until then, and it is not asked again in vain.
+        self.upstream.games = {"remaining_monthly_allowance": 0, "allowance_refresh_timer": 9 * 86400}
+        self.upstream.games_status = 429
+        searches = self.pages().count("ByGameName")
+        self.assertIsNone(self.art.picture(system, "Starfall", "back"))
+        self.now[0] += 8 * 86400
+        self.assertIsNone(self.art.picture(system, "Comet Post", "back"))
+        self.assertEqual(self.pages().count("ByGameName"), searches + 1)
+        self.assertIn("allowance left: 0\nTheGamesDB is not asked before", self.art.health())
+        # A game it named before is not kept from its other picture by that.
+        self.assertEqual(self.art.picture(system, "Moon Garden", "front"), JPEG + b"front.jpg")
+        # Nothing was kept as missing: the first to ask in the new month has it.
+        self.now[0] += 86400 + 1
+        self.upstream.games_status = 200
+        self.upstream.games = {"data": {"games": [{"id": 41, "game_title": "Starfall"}]},
+                               "include": {"boxart": {
+                                   "base_url": {"large": "https://cdn.thegamesdb.example/l/"},
+                                   "data": {"41": boxes}}}}
+        self.assertEqual(self.art.picture(system, "Starfall", "back"), JPEG + b"back.jpg")
+        # However long it says, never more than a month; its pictures' server
+        # not answering is another matter, and an hour's.
+        self.upstream.games = {"remaining_monthly_allowance": 0, "allowance_refresh_timer": 1 << 40}
+        self.upstream.games_status = 429
+        self.assertIsNone(self.art.picture(system, "Comet Post", "back"))
+        self.assertEqual(self.art.games_rest["search"], self.now[0] + art_server.GAMES_MONTH)
+        self.upstream.games_pictures = 500
+        with self.assertRaises(art_server.CannotSay):
+            self.art.picture(system, "Starfall", "front")
+        self.assertEqual(self.art.games_rest["picture"], self.now[0] + art_server.GAMES_REST)
+
+    def test_discs_and_cartridges(self):
+        system = "Sony - PlayStation"
+        discs = [{"type": "support-2D", "region": region, "support": number}
+                 for region, number in (("jp", "1"), ("us", "2"), ("us", "1"), ("eu", "3"))]
+        self.upstream.spelled = {
+            "Long Road": [{"id": "500", "noms": [{"region": "us", "text": "Long Road"}], "medias": discs}],
+            "Quiet Bay": [{"id": "501", "noms": [{"region": "us", "text": "Quiet Bay"}],
+                           "medias": [{"type": "support-2D", "region": "eu"},
+                                      {"type": "support-2D", "region": "us", "support": "1"}]}],
+        }
+
+        def asked(name):
+            self.art.picture(system, name, "media")
+            media = self.upstream.calls[-1][1]
+            return media["media"], media["maxheight"]
+
+        self.assertEqual(asked("Long Road (USA)"), ("support-2D(us)[1]", "512"))
+        self.assertEqual(asked("Long Road (USA) (Disc 2).chd"), ("support-2D(us)[2]", "512"))
+        self.assertEqual(asked("Long Road (Japan) (Disc 1)"), ("support-2D(jp)[1]", "512"))
+        # The disc in hand of another region's before the region's other disc.
+        self.assertEqual(asked("Long Road (USA) (Disc 3)"), ("support-2D(eu)[3]", "512"))
+        self.assertEqual(self.art.picture(system, "Long Road (USA) (Disc 4)", "media"),
+                         PNG + b"support-2D(us)[1]")
+        self.assertEqual(asked("Quiet Bay (Europe) (Disc 1)"), ("support-2D(eu)", "512"))
+        # Each once, whoever wants it, and shown in the browser.
+        calls = len(self.upstream.calls)
+        self.assertEqual(self.art.picture(system, "Long Road (USA) (Disc 2)", "media"),
+                         PNG + b"support-2D(us)[2]")
+        self.assertEqual(len(self.upstream.calls), calls)
+        listed = json.loads(self.art.listing())
+        road = next(g for g in listed["games"] if g["name"] == "Long Road")
+        self.assertEqual({(p["kind"], p["region"]) for p in road["pictures"]},
+                         {("media", "us 1"), ("media", "us 2"), ("media", "jp 1"), ("media", "eu 3")})
+        self.assertEqual(self.art.kept_picture("57-500-support-2D-us_2.png"), PNG + b"support-2D(us)[2]")
+
+    def test_which_disc_a_file_is(self):
+        for name, number in (
+            ("Long Road (USA) (Disc 2).chd", "2"), ("Long Road CD1.bin", "1"), ("long_road_disc03.iso", "3"),
+            ("Long Road (Disk 2 of 4)", "2"), ("Quiet Bay (USA)", ""), ("Mega CD 32X Demo", ""),
+            ("Long Road [Disc2of4].gdi", "2"), ("Long Road Disc 2office", ""),
+            ("Discovery 2", ""), ("Compact Disc", ""), ("ABCD 2", ""),
+        ):
+            self.assertEqual(art_server.disc_number(name), number, name)
+
+    def test_a_game_kept_before_there_were_discs_is_looked_through_once(self):
+        system = "Sony - PlayStation Portable"
+        self.assertIsNotNone(self.art.picture(system, "Quiet Bay", "back"))
+        path = next((Path(self.folder.name) / "games").glob("*.json"))
+        kept = json.loads(path.read_text())
+        self.assertIn("support-2D", kept.pop("types"))  # as an older server wrote it
+        path.write_text(json.dumps(kept))
+        self.assertIsNotNone(self.art.picture(system, "Quiet Bay (Europe)", "back"))
+        self.assertEqual(self.pages().count("jeuInfos.php"), 0)
+        # An answer that cannot be read is no answer; then, its disc.
+        self.upstream.by_number["7000"] = b"<html>closed</html>"
+        with self.assertRaises(art_server.TryLater):
+            self.art.picture(system, "Quiet Bay", "media")
+        self.upstream.by_number["7000"] = json.dumps({"response": {"jeu": {
+            "id": "7000", "noms": [{"region": "us", "text": "Quiet Bay"}],
+            "medias": [{"type": "support-2D", "region": "us"}, {"type": "box-2D-back", "region": "us"}],
+        }}}).encode()
+        self.assertEqual(self.art.picture(system, "Quiet Bay", "media"), PNG + b"support-2D(us)")
+        self.assertEqual(self.pages().count("jeuInfos.php"), 2)
+        self.assertEqual(self.art.picture(system, "Quiet Bay", "media"), PNG + b"support-2D(us)")
+        self.assertIsNotNone(self.art.picture(system, "Quiet Bay", "back"))
+        self.assertEqual(self.pages().count("jeuInfos.php"), 2)
+        # One it has no more keeps what was known of it, and is not asked for again.
+        kept.pop("types", None)
+        kept["id"] = "7009"
+        path.write_text(json.dumps(kept))
+        for _ in range(2):
+            self.assertIsNone(self.art.picture(system, "Quiet Bay", "media"))
+        self.assertEqual(self.pages().count("jeuInfos.php"), 3)
+        self.assertEqual(self.art.picture(system, "Quiet Bay", "back"), PNG + b"box-2D-back(us)")
 
     def test_a_busy_screenscraper_is_asked_once_more(self):
         answers = [500, 200, 200, 200]
@@ -441,8 +639,9 @@ class ArtServerTest(unittest.TestCase):
         self.assertTrue(limiter.allow("a", 3601.5))
 
     def test_the_pages_it_serves(self):
-        handler = art_server.make_handler(self.art, art_server.Limiter(3), False)
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        limiter = art_server.Limiter(3)
+        handler = art_server.make_handler(self.art, limiter, False)
+        httpd = art_server.Listener(("127.0.0.1", 0), handler)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         base = "http://127.0.0.1:%d" % httpd.server_address[1]
@@ -466,6 +665,16 @@ class ArtServerTest(unittest.TestCase):
             self.upstream.status = 430
             self.assertEqual(get("/v1/cover?system=%s&name=Comet+Post" % psp)[0], 503)
             self.assertEqual(get("/v1/cover?system=%s&name=Quiet+Bay" % psp)[0], 429)
+            # Not known, for a source that does not answer: said to an ORION
+            # that asks for it, "none" to one that does not know the answer.
+            limiter.per_hour = 9
+            self.upstream.status = 200
+            self.art.games_key = "key"
+            self.upstream.games_status = 500
+            page = "/v1/cover?system=%s&name=Moon+Garden" % psp
+            self.assertEqual(get(page + "&sure=1")[0], 424)
+            self.assertEqual(get(page)[0], 404)
+            self.assertEqual(get(page + "&kind=side&sure=1")[0], 404)
             # The login never leaves the server.
             self.assertNotIn(b"secret", body)
             # The browser is not served unless asked for.
@@ -474,6 +683,19 @@ class ArtServerTest(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_a_player_who_hangs_up_is_not_worth_a_word(self):
+        listener = art_server.Listener(("127.0.0.1", 0), art_server.BaseHTTPRequestHandler)
+        try:
+            for error, words in ((BrokenPipeError(), 0), (ConnectionResetError(), 0), (KeyError("x"), 1)):
+                with unittest.mock.patch.object(ThreadingHTTPServer, "handle_error") as said:
+                    try:
+                        raise error
+                    except Exception:
+                        listener.handle_error(None, ("127.0.0.1", 1))
+                    self.assertEqual(said.call_count, words, error)
+        finally:
+            listener.server_close()
 
 
 if __name__ == "__main__":

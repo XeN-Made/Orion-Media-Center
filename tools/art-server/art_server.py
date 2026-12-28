@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ORION Media Center - The art server: case backs and spines from ScreenScraper, kept once fetched.
+# ORION Media Center - The art server: covers, discs and cartridges from ScreenScraper, kept.
 # Copyright (C) 2026 BlackBearReloaded
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A small server between ORION and ScreenScraper.
@@ -14,12 +14,14 @@ wants it afterwards.
         python3 art_server.py --cache /var/lib/orion-art --port 8787
 
 With THEGAMESDB_KEY set too, a back or front ScreenScraper has not is
-looked for at TheGamesDB, which answers to a key of its own.
+looked for at TheGamesDB, which answers to a key of its own, so often a
+month.
 
 Put it behind a web server that speaks HTTPS (docs/platform/ART_SERVER.md).
 
-    GET /v1/cover?system=<system>&name=<game>&kind=back|side|front|texture
-        200 the picture (PNG or JPEG), 404 none, 429 asked too often, 503 try later
+    GET /v1/cover?system=<system>&name=<game>&kind=back|side|front|texture|media
+        200 the picture (PNG or JPEG), 404 none, 429 asked too often, 503 try later;
+        with &sure=1, 424 in place of a 404 when a source did not answer
     GET /v1/health
         200 "ok" and what is kept
     GET /browse/            (only with --browse)
@@ -38,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import unicodedata
@@ -57,7 +60,10 @@ KINDS = {
     "side": "box-2D-side",
     "front": "box-2D",
     "texture": "box-texture",
+    "media": "support-2D",  # the disc or the cartridge itself, cut out
 }
+# The kinds a game kept by an older server was looked through for.
+FIRST_TYPES = ["box-2D-back", "box-2D-side", "box-2D", "box-texture"]
 
 # TheGamesDB: the second source, asked for the backs and fronts ScreenScraper
 # has not. Its numbers for the systems it is asked about.
@@ -76,13 +82,15 @@ GAMES_SYSTEMS = {
     "Nintendo - Nintendo DS": 8,
     "Nintendo - Nintendo 3DS": 4912,
     "Nintendo - Switch": 4971,
+    "Nintendo - Switch 2": 5021,
     "Microsoft - Xbox": 14,
     "Microsoft - Xbox 360": 15,
     "Sega - Dreamcast": 16,
     "Sega - Saturn": 17,
 }
 GAMES_KINDS = {"back": "back", "front": "front"}  # its "side" of a box, by ORION's kind
-GAMES_REST = 3600  # after it refuses (its monthly allowance spent): not asked for so long
+GAMES_REST = 3600  # after it did not answer: not asked for so long
+GAMES_MONTH = 31 * 24 * 3600  # the longest it is left alone for its spent allowance
 
 # ScreenScraper's numbers for the systems, by the name ORION knows them by
 # (the libretro database's; "ps4" and "ps5" are the console's own games).
@@ -97,12 +105,16 @@ SYSTEMS = {
     "Sony - PlayStation Portable": (61, ["PSP"]),
     "Sony - PlayStation Vita": (62, ["PS Vita"]),
     "Nintendo - Nintendo Entertainment System": (3, ["NES"]),
+    "Nintendo - Family Computer Disk System": (106, ["Family Computer Disk System"]),
     "Nintendo - Super Nintendo Entertainment System": (4, ["Super Nintendo"]),
     "Nintendo - Nintendo 64": (14, ["Nintendo 64"]),
     "Nintendo - GameCube": (13, ["GameCube"]),
     "Nintendo - Wii": (16, ["Wii"]),
     "Nintendo - Wii U": (18, ["Wii U"]),
     "Nintendo - Switch": (225, ["Switch"]),
+    "Nintendo - Switch 2": (296, ["Switch 2", "Nintendo Switch 2"]),
+    "Nintendo - Virtual Boy": (11, ["Virtual Boy"]),
+    "Nintendo - Pokemon Mini": (211, ["Pokemon mini"]),
     "Nintendo - Game Boy": (9, ["Game Boy"]),
     "Nintendo - Game Boy Color": (10, ["Game Boy Color"]),
     "Nintendo - Game Boy Advance": (12, ["Game Boy Advance"]),
@@ -115,13 +127,88 @@ SYSTEMS = {
     "Sega - 32X": (19, ["Megadrive 32X", "32X"]),
     "Sega - Saturn": (22, ["Saturn"]),
     "Sega - Dreamcast": (23, ["Dreamcast"]),
+    "Sega - Naomi": (56, ["Naomi"]),
+    "Sega - SG-1000": (109, ["SG-1000"]),
     "Microsoft - Xbox": (32, ["Xbox"]),
     "Microsoft - Xbox 360": (33, ["Xbox 360"]),
     "NEC - PC Engine - TurboGrafx 16": (31, ["PC Engine"]),
+    "NEC - PC Engine CD - TurboGrafx-CD": (114, ["PC Engine CD-Rom"]),
+    "NEC - PC Engine SuperGrafx": (105, ["PC Engine SuperGrafx"]),
+    "NEC - PC-FX": (72, ["PC-FX"]),
+    "SNK - Neo Geo Pocket": (25, ["Neo-Geo Pocket"]),
     "SNK - Neo Geo Pocket Color": (82, ["Neo-Geo Pocket Color"]),
+    "SNK - Neo Geo CD": (70, ["Neo-Geo CD"]),
+    "FBNeo - Arcade Games": (75, ["Mame", "Arcade"]),
+    "MAME": (75, ["Mame", "Arcade"]),
+    "SNK - Neo Geo": (142, ["Neo-Geo"]),
+    "Sega - Naomi 2": (230, ["Naomi 2"]),
+    "Atomiswave": (53, ["Atomiswave"]),
+    "The 3DO Company - 3DO": (29, ["3DO"]),
+    "Bandai - WonderSwan": (45, ["WonderSwan"]),
+    "Bandai - WonderSwan Color": (46, ["WonderSwan Color"]),
+    "Commodore - 64": (66, ["Commodore 64"]),
+    "Commodore - Amiga": (64, ["Amiga"]),
     "Atari - 2600": (26, ["Atari 2600"]),
     "Atari - Lynx": (28, ["Lynx"]),
+    # Those only a playlist or a core of RetroArch's names.
+    "Amstrad - CPC": (65, ["CPC"]),
+    "Amstrad - GX4000": (87, ["GX4000"]),
+    "Atari - 5200": (40, ["Atari 5200"]),
+    "Atari - 7800": (41, ["Atari 7800"]),
+    "Atari - 8-bit Family": (43, ["Atari 8bit"]),
+    "Atari - Jaguar": (27, ["Jaguar"]),
+    "Atari - Jaguar CD": (171, ["Jaguar CD"]),
+    "Atari - ST": (42, ["Atari ST"]),
+    "Casio - Loopy": (98, ["Loopy"]),
+    "Casio - PV-1000": (74, ["PV-1000"]),
+    "Coleco - ColecoVision": (48, ["Colecovision"]),
+    "Commodore - CD32": (130, ["Amiga CD32"]),
+    "Commodore - CDTV": (129, ["Amiga CDTV"]),
+    "Commodore - PET": (240, ["PET"]),
+    "Commodore - Plus-4": (99, ["Plus/4"]),
+    "Commodore - VIC-20": (73, ["Vic-20"]),
+    "DOS": (135, ["PC Dos"]),
+    "Emerson - Arcadia 2001": (94, ["Arcadia 2001"]),
+    "Entex - Adventure Vision": (78, ["Adventure Vision"]),
+    "Epoch - Super Cassette Vision": (67, ["Super Cassette Vision"]),
+    "Fairchild - Channel F": (80, ["Channel F"]),
+    "Funtech - Super Acan": (100, ["Super A'can"]),
+    "GCE - Vectrex": (102, ["Vectrex"]),
+    "GamePark - GP32": (101, ["GP32"]),
+    "Handheld Electronic Game": (52, ["Game & Watch"]),
+    "Hartung - Game Master": (103, ["Game Master"]),
+    "Magnavox - Odyssey2": (104, ["Magnavox Odyssey2"]),
+    "Mattel - Intellivision": (115, ["Intellivision"]),
+    "Microsoft - MSX": (113, ["MSX"]),
+    "Microsoft - MSX2": (116, ["MSX2"]),
+    "NEC - PC-88": (221, ["NEC PC-8801"]),
+    "NEC - PC-98": (208, ["NEC PC-9801"]),
+    "Nintendo - Nintendo 64DD": (122, ["Nintendo 64DD"]),
+    "Nintendo - Nintendo DSi": (15, ["Nintendo DSi"]),
+    "Nintendo - Satellaview": (107, ["Satellaview"]),
+    "Nintendo - Sufami Turbo": (108, ["Sufami Turbo"]),
+    "Philips - CD-i": (133, ["CD-i"]),
+    "Philips - Videopac": (104, ["Philips Videopac"]),
+    "ScummVM": (123, ["ScummVM"]),
+    "Sega - PICO": (250, ["Sega Pico"]),
+    "Sharp - X1": (220, ["Sharp X1"]),
+    "Sharp - X68000": (79, ["Sharp X68000"]),
+    "Sinclair - ZX 81": (77, ["ZX81"]),
+    "Sinclair - ZX Spectrum": (76, ["ZX Spectrum"]),
+    "Spectravideo - SVI-318 - SVI-328": (218, ["Spectravideo"]),
+    "Thomson - MOTO": (141, ["Thomson MO/TO"]),
+    "Tiger - Game.com": (121, ["Tiger Game.com"]),
+    "VTech - CreatiVision": (241, ["CreatiVision"]),
+    "VTech - V.Smile": (120, ["VTech V.Smile"]),
+    "Watara - Supervision": (207, ["Watara Supervision"]),
 }
+
+# The systems whose games are files called by the short name of their set,
+# a few letters that are like no title: ScreenScraper knows the files.
+ARCADE = {
+    "FBNeo - Arcade Games", "MAME", "SNK - Neo Geo", "Sega - Naomi", "Sega - Naomi 2", "Atomiswave",
+}
+SET_NAME = re.compile(r"[A-Za-z0-9_]{2,16}(?:\.[A-Za-z0-9]{2,4})?")
 
 # The region a file name says ("(USA)", "(Europe)"), as ScreenScraper names
 # regions; then the ones to fall back on.
@@ -154,14 +241,23 @@ WAIT_FOR = 20
 MAX_WAITING = 32  # requests that may wait so at once: one more is told "try later" at once
 # A kept picture's file name: system, game, ScreenScraper's kind, region.
 PICTURE_NAME = re.compile(
-    r"^(t?\d+)-([A-Za-z0-9_]+)-(box-2D-back|box-2D-side|box-2D|box-texture)-(\w+)\.(?:png|jpg)$"
+    r"^(t?\d+)-([A-Za-z0-9_]+)-(%s)-(\w+)\.(?:png|jpg)$"
+    % "|".join(sorted(KINDS.values(), key=len, reverse=True))
 )
 MAX_PICTURE = 8 << 20
 MAX_NAME = 200
+# How high a picture is asked for, in pixels: a disc is never shown as large
+# as a cover.
+HEIGHTS = {"support-2D": 512}
+HEIGHT = 1024
 
 
 class TryLater(Exception):
     """ScreenScraper is closed, busy, or refused the login: nothing to keep."""
+
+
+class CannotSay(Exception):
+    """ScreenScraper has it not, and TheGamesDB, which may, did not answer."""
 
 
 def plain(text: str) -> str:
@@ -204,6 +300,46 @@ def regions_for(name: str) -> list[str]:
     tags = " ".join(re.findall(r"\(([^)]*)\)", name)).lower()
     wanted = [region for word, region in NAME_REGIONS if word in tags]
     return wanted + [region for region in FALLBACK_REGIONS if region not in wanted]
+
+
+def disc_number(name: str) -> str:
+    """Which disc of a game a file is ("(Disc 2)", "CD2", "[Disc2of4]"); "" when not said."""
+    said = re.search(r"(?<![a-z])(?:disc|disk|cd|dvd)[ _-]*0*(\d{1,2})(?:of\d+)?(?![a-z0-9])",
+                     name, re.I)
+    return said.group(1) if said else ""
+
+
+def media_of(game: dict) -> list[list[str]]:
+    """The pictures of a game of ScreenScraper's ORION can ask for: kind and
+    region, with which disc of several it is behind that ("us[2]")."""
+    return [
+        [str(m.get("type", "")),
+         str(m.get("region") or "") + ("[%s]" % m["support"] if m.get("support") else "")]
+        for m in game.get("medias", [])
+        if m.get("type") in KINDS.values()
+    ]
+
+
+def system_of(game: dict, asked: int) -> int:
+    """The number of the system ScreenScraper has a game under. An arcade game
+    is asked for as one and is its board's, and only under that number does it
+    hand out its pictures."""
+    try:
+        return int(game["systeme"]["id"])
+    except (KeyError, TypeError, ValueError):
+        return asked
+
+
+def in_order(places: list[str], name: str) -> list[tuple[str, str]]:
+    """Where a game has a kind of picture (media_of), as region and disc, the
+    one to take first: of the disc in hand, then of the game's own region. A
+    game on one disc has no number, or a 1."""
+    disc = disc_number(name)
+    mine = {"", "1"} if disc in ("", "1") else {disc}
+    pictures = [(place.partition("[")[0], place.partition("[")[2].rstrip("]")) for place in places]
+    regions = regions_for(name)
+    regions += [region for region, _ in pictures if region not in regions]
+    return sorted(pictures, key=lambda p: (p[1] not in mine, regions.index(p[0]), p[1]))
 
 
 def http_get(url: str, limit: int) -> tuple[int, bytes]:
@@ -265,7 +401,10 @@ class ArtServer:
         self.games_key = games_key  # TheGamesDB's; empty: it is not asked
         self.games_asked = 0
         self.games_left: int | None = None  # what it says is left of the month's allowance
-        self.games_rest_until = 0.0
+        # Until when it is left alone, its searches and its pictures each:
+        # only a search costs of the allowance.
+        self.games_rest = {"search": 0.0, "picture": 0.0}
+        self.games_spent = False  # the searches rest for want of an allowance
         self.get = get
         self.clock = clock
         self.pause = time.sleep
@@ -376,9 +515,10 @@ class ArtServer:
         self.system_ids = found
         return found
 
-    def find_game(self, system: str, name: str) -> dict | None:
-        """The game's number and its pictures (kind, region), or None when
-        ScreenScraper has no such game. Kept, found or not."""
+    def find_game(self, system: str, name: str, media: str = "") -> dict | None:
+        """The game's number and its pictures (media_of), or None when
+        ScreenScraper has no such game. Kept, found or not. A game kept before
+        there was the kind (media) asked for is looked through once more."""
         number = self.system_id(system)
         if number is None:
             return None
@@ -391,11 +531,34 @@ class ArtServer:
             kept = json.loads(path.read_text(encoding="utf-8"))
             # A miss by an older way of searching is searched for again.
             fresh = kept.get("v") == SEARCH and self.clock() - kept.get("at", 0) < NOT_FOUND_FOR
+            if kept.get("id") and media and media not in kept.get("types", FIRST_TYPES):
+                return self.look_through(path, kept)
             if kept.get("id") or fresh:
                 return kept if kept.get("id") else None
         except (OSError, ValueError):
             pass
         game = None
+        if system in ARCADE and SET_NAME.fullmatch(name):
+            game = self.one_game({"systemeid": str(number), "romtype": "rom", "romnom": name})
+            if game is None:
+                raise TryLater("ScreenScraper's answer is not a game")
+        game = game or self.search(number, name, wanted)
+        record = {"at": self.clock(), "system": number, "v": SEARCH}
+        if game is not None:
+            record["system"] = system_of(game, number)
+            record["id"] = str(game.get("id", ""))
+            # For the browser: what the game is called, and the system as
+            # ORION named it.
+            record["name"] = game_name(game)
+            record["asked"] = system
+            record["media"] = media_of(game)
+            record["types"] = list(KINDS.values())
+        write_atomic(path, json.dumps(record).encode("utf-8"))
+        return record if record.get("id") else None
+
+    def search(self, number: int, name: str, wanted: str) -> dict | None:
+        """The game of that name (wanted: plain()) among a system's, found by
+        ScreenScraper's search."""
         for words in search_tries(name):
             status, body = self.ask(
                 self.api(
@@ -406,26 +569,43 @@ class ArtServer:
             )
             game = pick_game(body, wanted) if status == 200 else None
             if game is not None:
-                break
-        record = {"at": self.clock(), "system": number, "v": SEARCH}
-        if game is not None:
-            record["id"] = str(game.get("id", ""))
-            # For the browser: what the game is called, and the system as
-            # ORION named it.
-            record["name"] = game_name(game)
-            record["asked"] = system
-            record["media"] = [
-                [str(m.get("type", "")), str(m.get("region", ""))]
-                for m in game.get("medias", [])
-                if m.get("type") in KINDS.values()
-            ]
-        write_atomic(path, json.dumps(record).encode("utf-8"))
-        return record if record.get("id") else None
+                return game
+        return None
+
+    def one_game(self, which: dict[str, str]) -> dict | None:
+        """The one game ScreenScraper knows by a number or by the name of its
+        file, all it says of it; {} when it has none, None when the answer
+        cannot be read."""
+        status, body = self.ask(self.api("jeuInfos.php", {"output": "json", **which}), 32 << 20)
+        if status != 200:
+            return {}
+        try:
+            game = json.loads(body)["response"]["jeu"]
+            return game if game["id"] else {}
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def game_by_number(self, kept: dict) -> dict | None:
+        """ScreenScraper's game of a kept one's number (one_game)."""
+        game = self.one_game({"systemeid": str(kept["system"]), "gameid": kept["id"]})
+        return {} if game and str(game["id"]) != kept["id"] else game
+
+    def look_through(self, path: Path, kept: dict) -> dict:
+        """What a kept game has of the kinds there are now: asked for by its
+        number, once."""
+        game = self.game_by_number(kept)
+        if game is None:
+            raise TryLater("ScreenScraper's answer is not a game")
+        if game:
+            kept["media"] = media_of(game)
+        kept["types"] = list(KINDS.values())
+        write_atomic(path, json.dumps(kept).encode("utf-8"))
+        return kept
 
     def picture(self, system: str, name: str, kind: str) -> bytes | None:
         """The picture, from the folder, from ScreenScraper or, for what it
         has not, from TheGamesDB; None when there is none. Raises TryLater
-        when ScreenScraper cannot say."""
+        when ScreenScraper cannot say, CannotSay when TheGamesDB cannot."""
         found = self.scraped_picture(system, name, kind)
         if found is None and self.games_key and kind in GAMES_KINDS:
             found = self.games_picture(system, name, kind)
@@ -433,21 +613,39 @@ class ArtServer:
 
     # -- TheGamesDB --------------------------------------------------------
 
-    def games_ask(self, url: str, limit: int) -> bytes | None:
-        """A page of TheGamesDB's, or None when it cannot say: then it is
-        left alone for an hour, and nothing is kept as missing."""
-        if self.clock() < self.games_rest_until:
-            return None
+    def games_ask(self, what: str, url: str, limit: int) -> bytes | None:
+        """A page of TheGamesDB's (what: "search" or "picture"). Raises
+        CannotSay when it does not answer, and then for an hour without asking
+        it. None once its month's allowance is spent, until there is a new
+        one: most of a month goes by like that, and a player told "ask again"
+        would ask at every start. Nothing is kept as missing either way."""
+        if self.clock() < self.games_rest[what]:
+            if what == "search" and self.games_spent:
+                return None
+            raise CannotSay
         with self.turn():  # no turn is this server's doing, not TheGamesDB's: TryLater, no rest
             self.games_asked += 1
             try:
                 status, body = self.get(url, limit)
             except TryLater:
                 status, body = 599, b""
-        if status != 200 or len(body) > limit:
-            self.games_rest_until = self.clock() + GAMES_REST
+        if status == 200 and len(body) <= limit:
+            return body
+        rest = GAMES_REST
+        self.games_spent = False
+        try:
+            answer = json.loads(body)
+            left, timer = answer["remaining_monthly_allowance"], answer["allowance_refresh_timer"]
+            if left == 0 and isinstance(timer, int) and what == "search":
+                self.games_left = 0
+                self.games_spent = True
+                rest = min(max(timer, GAMES_REST), GAMES_MONTH)
+        except (ValueError, KeyError, TypeError):
+            pass  # it says no more than that it does not answer
+        self.games_rest[what] = self.clock() + rest
+        if self.games_spent:
             return None
-        return body
+        raise CannotSay
 
     def games_find(self, system: str, name: str) -> dict | None:
         """TheGamesDB's game of that name with the pictures of its box
@@ -471,16 +669,18 @@ class ArtServer:
             "filter[platform]": str(number),
             "include": "boxart",
         }
-        body = self.games_ask(GAMES_API + "Games/ByGameName?" + urllib.parse.urlencode(query), 8 << 20)
+        address = GAMES_API + "Games/ByGameName?" + urllib.parse.urlencode(query)
+        body = self.games_ask("search", address, 8 << 20)
         if body is None:
             return None
         try:
             answer = json.loads(body)
             games = answer["data"]["games"] or []
             boxes = (answer.get("include") or {}).get("boxart") or {}
-        except (ValueError, KeyError, TypeError):
-            self.games_rest_until = self.clock() + GAMES_REST
-            return None
+        except (ValueError, KeyError, TypeError) as error:
+            self.games_rest["search"] = self.clock() + GAMES_REST
+            self.games_spent = False
+            raise CannotSay from error
         left = answer.get("remaining_monthly_allowance")
         if isinstance(left, int):
             self.games_left = left
@@ -526,9 +726,7 @@ class ArtServer:
                 return None
         except OSError:
             pass
-        body = self.games_ask(address, MAX_PICTURE)
-        if body is None:
-            return None
+        body = self.games_ask("picture", address, MAX_PICTURE)
         if not body.startswith(b"\xff\xd8\xff"):
             write_atomic(none, b"")
             return None
@@ -543,20 +741,16 @@ class ArtServer:
         """The picture, from the folder or from ScreenScraper; None when
         there is none. Raises TryLater when ScreenScraper cannot say."""
         media = KINDS.get(kind)
-        game = self.find_game(system, name) if media else None
+        game = self.find_game(system, name, media) if media else None
         if game is None:
             return None
-        regions = [region for kind_, region in game.get("media", []) if kind_ == media]
-        if not regions:
-            return None
-        # The game's own region first, then the others it has the picture
-        # in: ScreenScraper lists a back for games it has no scan of, and
-        # sends a blank green sheet for it (is_blank).
-        ordered = [r for r in regions_for(name) if r in regions]
-        ordered += [r for r in regions if r not in ordered]
-        for region in ordered:
+        places = [place for kind_, place in game.get("media", []) if kind_ == media]
+        # The best first, then the others there are: ScreenScraper lists a
+        # back for games it has no scan of, and sends a blank green sheet for
+        # it (is_blank).
+        for region, disc in in_order(places, name):
             stem = "%s-%s-%s-%s" % (game["system"], game["id"], media, region or "none")
-            stem = re.sub(r"[^A-Za-z0-9-]", "_", stem)
+            stem = re.sub(r"[^A-Za-z0-9-]", "_", stem + ("_" + disc if disc else ""))
             path = self.cache / "pictures" / (stem + ".png")
             none = self.cache / "pictures" / (stem + ".none")
             try:
@@ -582,8 +776,9 @@ class ArtServer:
                     {
                         "systemeid": str(game["system"]),
                         "jeuid": game["id"],
-                        "media": "%s(%s)" % (media, region) if region else media,
-                        "maxheight": "1024",
+                        "media": media + ("(%s)" % region if region else "")
+                                 + ("[%s]" % disc if disc else ""),
+                        "maxheight": str(HEIGHTS.get(media, HEIGHT)),
                         "outputformat": "png",
                     },
                 ),
@@ -646,18 +841,8 @@ class ArtServer:
                 continue
             if not kept.get("id") or kept.get("name"):
                 continue
-            status, body = self.ask(
-                self.api(
-                    "jeuInfos.php",
-                    {"output": "json", "systemeid": str(kept["system"]), "gameid": kept["id"]},
-                ),
-                32 << 20,
-            )
-            try:
-                game = json.loads(body)["response"]["jeu"] if status == 200 else {}
-            except (ValueError, KeyError, TypeError):
-                game = {}
-            if str(game.get("id", "")) != kept["id"]:
+            game = self.game_by_number(kept)
+            if not game:
                 continue
             kept["name"] = game_name(game)
             write_atomic(path, json.dumps(kept).encode("utf-8"))
@@ -704,7 +889,8 @@ class ArtServer:
                     "pictures": [],
                 },
             )
-            game["pictures"].append({"kind": kinds[media], "region": region, "file": entry.name})
+            game["pictures"].append(
+                {"kind": kinds[media], "region": region.replace("_", " "), "file": entry.name})
         ordered = sorted(games.values(), key=lambda game: (plain(game["name"]), game["system"]))
         counts: dict[str, int] = {}
         for game in ordered:
@@ -727,6 +913,19 @@ class ArtServer:
         ).encode("utf-8")
         self.listed = (self.clock(), body)
         return body
+
+    def health(self) -> str:
+        """What the health page says."""
+        words = "ok\npictures kept: %d\nasked ScreenScraper: %d\n" % (self.pictures_kept(), self.asked)
+        if self.games_key:
+            words += "asked TheGamesDB: %d\n" % self.games_asked
+            if self.games_left is not None:
+                words += "TheGamesDB allowance left: %d\n" % self.games_left
+            until = self.games_rest["search"]
+            if self.clock() < until:
+                words += "TheGamesDB is not asked before %s UTC\n" % time.strftime(
+                    "%Y-%m-%d %H:%M", time.gmtime(until))
+        return words
 
     def kept_picture(self, name: str) -> bytes | None:
         """A kept picture by its file name, for the browser."""
@@ -825,6 +1024,14 @@ def write_atomic(path: Path, data: bytes) -> None:
     os.replace(scratch, path)
 
 
+class Listener(ThreadingHTTPServer):
+    """The web server, with nothing to say of a player who hung up."""
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
 def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse: bool = False):
     page = b""
     if browse:
@@ -853,13 +1060,7 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse:
         def do_GET(self):  # noqa: N802 (the name http.server asks for)
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/v1/health":
-                words = "ok\npictures kept: %d\nasked ScreenScraper: %d\n" % (
-                    server.pictures_kept(), server.asked)
-                if server.games_key:
-                    words += "asked TheGamesDB: %d\n" % server.games_asked
-                    if server.games_left is not None:
-                        words += "TheGamesDB allowance left: %d\n" % server.games_left
-                self.say(200, words.encode("utf-8"))
+                self.say(200, server.health().encode("utf-8"))
                 return
             if browse and url.path.startswith("/browse"):
                 self.browse(url.path[len("/browse"):])
@@ -882,6 +1083,13 @@ def make_handler(server: ArtServer, limiter: Limiter, trust_proxy: bool, browse:
             except TryLater as why:
                 self.say(503, ("try later: %s\n" % why).encode("utf-8"))
                 return
+            except CannotSay:
+                # An ORION that does not ask for more than a yes or a no
+                # takes anything but a 404 for trouble of the server's.
+                if query.get("sure", [""])[0] == "1":
+                    self.say(424, b"a source did not answer\n")
+                    return
+                picture = None
             if picture is None:
                 self.say(404, b"none\n")
             else:
@@ -943,7 +1151,7 @@ def main() -> None:
         print("named %d games" % art.name_kept())
         return
     handler = make_handler(art, Limiter(options.per_hour), options.trust_proxy, options.browse)
-    with ThreadingHTTPServer((options.host, options.port), handler) as httpd:
+    with Listener((options.host, options.port), handler) as httpd:
         print("listening on %s:%d, keeping pictures in %s" % (options.host, options.port, options.cache))
         httpd.serve_forever()
 
