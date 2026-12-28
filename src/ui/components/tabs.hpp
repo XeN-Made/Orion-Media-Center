@@ -44,14 +44,16 @@ struct TabBarStyle : ComponentStyle
     float height = 56.0f;     // of a tab; the bar is centred in its bounds
     float gap = 8.0f;         // between tabs (segments touch: they ignore it)
     float padding = 24.0f;    // inside a tab, left and right
+    float give = 0.0f;        // of that, what a tab gives up before the row scrolls
     float min_width = 0.0f;   // a tab is never narrower than this
     float glyph_width = 0.0f; // room reserved for the `glyph` slot before the label
     float glyph_gap = 10.0f;  // between the glyph and the label
-    float thickness = 4.0f;   // of the underline bar
+    float thickness = 4.0f;   // of the underline bar; 0: none, the labels alone
     float track_inset = 5.0f; // between the track and the plate (pill and segmented)
     // ---- type ----
     float text_size = 24.0f;
     float badge_size = 17.0f;
+    bool badges = true; // false: no tab shows its count
     // ---- look ----
     bool track = true;      // pill: a well behind the row; underline: the rule
     bool dividers = true;   // segmented: hairlines between the segments
@@ -143,10 +145,15 @@ class TabBar
         std::vector<gfx::Rect> tabs; // on screen, scroll applied
         gfx::Rect row;               // every tab, before clipping
         gfx::Rect indicator;         // the gliding plate, bar or piece
+        float padding = 0.0f;        // inside each tab: style.padding, or less (style.give)
         bool overflow = false;
     };
     Layout layout(const Painter &paint) const;
     float content_width(const Painter &paint, const TabItem &item) const;
+    bool counted(const TabItem &item) const
+    {
+        return style.badges && item.badge > 0;
+    }
     int next(int from, int direction) const;
     float x_of(int index) const;
 

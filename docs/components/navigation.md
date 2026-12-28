@@ -62,13 +62,15 @@ to it.
 | `height` | 56 | Height of a tab. The bar is centred vertically in its bounds |
 | `gap` | 8 | Space between tabs. Segments touch and ignore it |
 | `padding` | 24 | Space inside a tab, left and right of its content |
+| `give` | 0 | How much of its padding a tab gives up before the row scrolls. With 0 a row a few pixels too wide scrolls and cuts its first or last tab |
 | `min_width` | 0 | A tab is never narrower than this |
 | `glyph_width` | 0 | Room reserved before the label for the `glyph` slot |
 | `glyph_gap` | 10 | Space between the glyph and the label |
-| `thickness` | 4 | Thickness of the underline bar |
+| `thickness` | 4 | Thickness of the underline bar; 0 leaves it out |
 | `track_inset` | 5 | Space between the track and the plate (`pill` with a track, `segmented`) |
 | `text_size` | 24 | Label size |
 | `badge_size` | 17 | Text size of the badge count |
+| `badges` | true | false: no tab shows its count |
 | `track` | true | `pill`: a well behind the whole row. `underline`: the rule across the bounds |
 | `dividers` | true | `segmented`: hairlines between segments (they fade next to the piece) |
 | `focus_ring` | true | The theme's focus ring while the bar is focused |
@@ -130,10 +132,10 @@ where an entry is on screen; `enter()` replays the entrance.
 | `row_height` | 60 | Height of an entry |
 | `gap` | 6 | Space between entries |
 | `padding` | 14 | Space between the rail's edge and its entries |
-| `icon_size` | 30 | Side of the square the `icon` slot draws in |
+| `icon_size` | 30 | Side of the square the `icon` slot draws in; without that slot an entry shows its initial. 0: words alone |
 | `label_gap` | 14 | Space between the icon and the label |
 | `section_height` | 46 | Room a titled section start takes above its first entry (an untitled one takes half) |
-| `text_size` | 24 | Label size |
+| `text_size` | 24 | Label size. Where one is too long for the rail, all of them are a little smaller |
 | `section_size` | 16 | Section title size (drawn in capitals) |
 | `badge_size` | 16 | Badge text size |
 | `highlight` | tint | The focus highlight: any `ui::HighlightStyle` (kind, colour, radius, ...) |
@@ -265,8 +267,11 @@ current number cross-fades instead of rolling.
 
 `menu.hpp`. A context menu anchored to a rectangle: a row, a card, a tab. It
 opens with a spring from the anchor, points at it, and flips or moves to stay
-inside its bounds. `set_bounds()` gives the part of the screen it may use
-(the default is the screen with a 48 px margin). Draw it last so it is on
+inside its bounds; one too tall for either side of its anchor lies over it, and
+has no pointer. `set_bounds()` gives the part of the screen it may use
+(the default is the screen with a 48 px margin). With more items than fit
+there, its rows get shorter until they do; past `min_row_height` they scroll
+with the focus instead, with a thumb beside them. Draw it last so it is on
 top; it draws nothing when closed.
 
 ```cpp
@@ -293,21 +298,35 @@ menu.draw(canvas);
 ```
 
 A `MenuItem` has `label`, `shortcut` (quiet text at the end of the row),
-`separator` (a line between groups, skipped by the focus), `disabled`
-(focusable, refuses confirm), `danger` (drawn in `theme.danger`; the
-highlight takes that colour while it rests on the item), `checkable` and
-`checked` (confirm flips the check instead of activating), and `tag`.
+`separator` (a line between groups, skipped by the focus), `header` (a
+heading, or a line that says something, such as "Nothing here": greyed, and
+skipped by the focus as well), `disabled` (focusable, refuses confirm),
+`danger` (drawn in `theme.danger`; the highlight takes that colour while it
+rests on the item), `cut` (what a label too long for the menu loses: its
+`LabelCut::end`, its `beginning` for a path, its `middle` for a file's name),
+`checkable` and `checked` (confirm flips the check instead of activating), and
+`tag`.
+
+Use `disabled` for a choice that cannot be made now, since the player who
+stops on it hears that it is refused, and `header` for what is no choice at
+all. A menu of headings alone (it looks for something, or found nothing) has
+no highlight: confirm is refused, and back closes it.
 
 Other calls: `open(anchor, feedback)`, `close(feedback)`, `dismiss()`
 (closes without a sound), `is_open()` (it takes input), `visible()` (it is
 still fading out), `focus()`, `set_focus()`, `panel_rect()`, `side()` (the
-side it ended up on).
+side it ended up on), `points()` (it shows its pointer), `row_rect(index)`
+(where a row is on screen now),
+`preferred_width(fonts)` (the width at which no row's label is cut short: for
+entries not known beforehand, or that read longer in another language; set
+`style.width` from it before `open()`).
 
 | Knob | Default | Effect |
 | --- | --- | --- |
 | `width` | 380 | Width of the panel |
 | `row_height` | 56 | Height of an item |
-| `separator_height` | 18 | Room a separator takes |
+| `min_row_height` | 38 | How short the items get in a menu that would be taller than its bounds; one that still is scrolls. As much as `row_height` or more: it scrolls at once |
+| `separator_height` | 18 | Room a separator takes; less where the items get shorter |
 | `padding` | 8 | Space between the panel and its rows |
 | `row_padding` | 18 | Space inside a row, left and right |
 | `glyph_width` | 0 | Room reserved before the label for the `glyph` slot |
@@ -332,8 +351,8 @@ mark is reserved before the glyph.
 
 Events from `handle()`: `moved`, `activated` (read `focus()` for the item),
 `changed` (a checkable item was flipped; read its `checked`), `cancelled`
-(back; the menu closes), `refused` (confirm on a disabled item, or an end
-without `wrap`). A closed menu returns `none`.
+(back; the menu closes), `refused` (confirm on a disabled item or in a menu
+of headings, or an end without `wrap`). A closed menu returns `none`.
 
 Cues: `sounds.open` and `sounds.close`, panned to the anchor;
 `sounds.move`; `sounds.activate` (with a short rumble); `sounds.change` for

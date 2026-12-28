@@ -32,7 +32,7 @@ struct SideNavStyle : ComponentStyle
     float row_height = 60.0f;
     float gap = 6.0f;             // between rows
     float padding = 14.0f;        // between the rail's edge and its rows
-    float icon_size = 30.0f;      // the square the `icon` slot draws in
+    float icon_size = 30.0f;      // the square the `icon` slot draws in; 0: words alone
     float label_gap = 14.0f;      // between the icon and the label
     float section_height = 46.0f; // room a section start takes above its first row
     // ---- type ----

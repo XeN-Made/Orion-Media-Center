@@ -432,13 +432,15 @@ void SideNav::draw(Canvas &canvas) const
         {
             icon(canvas, box, entry, i, at.focus, at.ink);
         }
-        else if (!entry.label.empty())
+        else if (!entry.label.empty() && box.w > 0.0f)
         {
             // No icon given: the entry's initial in a ring stands in for one.
+            // A rail of words alone (no room for icons) has none: a bitmap
+            // face draws a letter of any size, however small, at its least.
             list.ring(box.cx(), box.cy(), box.w * 0.5f, 2.0f, at.ink.with_alpha(0.7f));
             const float size = box.w * 0.52f;
-            paint.label(upper(entry.label.substr(0, 1)), box.cx(), box.cy() + size * 0.35f, size,
-                        at.ink, gfx::Align::center);
+            paint.label(upper(first_letters(entry.label, 1)), box.cx(), box.cy() + size * 0.35f,
+                        size, at.ink, gfx::Align::center);
         }
         if (!entry.badge.empty() && expand < 0.99f)
             list.circle(box.x + box.w - 1.0f, box.y + 2.0f, 5.5f,
@@ -451,6 +453,24 @@ void SideNav::draw(Canvas &canvas) const
     if (expand <= 0.01f)
         return;
     const float text_right = rail.x + rail.w - style.padding;
+    // Measured against the expanded width, so a label is cut the same way
+    // while the rail is still opening.
+    const float full_right = rail.x + style.expanded_width - style.padding - 14.0f;
+    const auto badge_width = [&](const NavEntry &entry)
+    {
+        return std::max(paint.label_width(entry.badge, style.badge_size) + 16.0f,
+                        style.badge_size + 10.0f);
+    };
+    const auto label_room = [&](const NavEntry &entry)
+    {
+        const float badge = entry.badge.empty() ? 0.0f : badge_width(entry) + 12.0f;
+        return std::max(full_right - label_x - badge, 40.0f);
+    };
+    // One size for the whole rail: the largest at which every label fits.
+    float text_size = style.text_size;
+    for (const NavEntry &entry : entries_)
+        text_size = std::min(
+            text_size, label_size_for(paint, entry.label, style.text_size, label_room(entry)));
     list.push_clip({rail.x, overflow ? window.y : rail.y, std::max(text_right - rail.x, 0.0f),
                     overflow ? window.h : rail.h});
     for (int i = 0; i < count; ++i)
@@ -467,15 +487,10 @@ void SideNav::draw(Canvas &canvas) const
             continue;
         list.push_opacity(at.alpha * expand);
         const float shift = at.row.x - inner_x;
-        // Measured against the expanded width, so a label is cut the same
-        // way while the rail is still opening.
-        const float full_right = rail.x + style.expanded_width - style.padding - 14.0f;
-        float room = full_right - label_x;
         if (!entry.badge.empty())
         {
             const float height = style.badge_size + 10.0f;
-            const float width =
-                std::max(paint.label_width(entry.badge, style.badge_size) + 16.0f, height);
+            const float width = badge_width(entry);
             const Rect pill{full_right - width + shift, at.row.cy() - height * 0.5f, width, height};
             // On a filled highlight the badge takes the text's colour, so it
             // does not vanish into a plate of its own colour.
@@ -487,11 +502,9 @@ void SideNav::draw(Canvas &canvas) const
                        body);
             paint.label(entry.badge, pill.cx(), pill.cy() + style.badge_size * 0.35f,
                         style.badge_size, Painter::on(body), gfx::Align::center);
-            room -= width + 12.0f;
         }
-        paint.label(fit_label(paint, entry.label, style.text_size, std::max(room, 40.0f)),
-                    label_x + shift, at.row.cy() + style.text_size * 0.35f, style.text_size,
-                    at.ink);
+        paint.label(fit_label(paint, entry.label, text_size, label_room(entry)), label_x + shift,
+                    at.row.cy() + text_size * 0.35f, text_size, at.ink);
         list.pop_opacity();
     }
     list.pop_clip();

@@ -41,7 +41,8 @@ struct WizardStyle : ComponentStyle
     float dot_gap = 10.0f;       // compact: between dots
     float active_width = 36.0f;  // compact: the current step's dot is a pill this long
     // ---- type ----
-    float label_size = 22.0f;
+    float label_size = 22.0f; // the steps' labels, all a little smaller where one is too long
+    int label_lines = 1;      // horizontal, steps without captions: lines such a label may take
     float caption_size = 18.0f;
     float number_size = 20.0f;
     bool numbers = true;            // numbers in the markers; false leaves them empty until done
@@ -155,6 +156,7 @@ class Wizard
     void retarget(bool snap);
     void draw_track(Canvas &canvas, float value) const;
     void draw_marker(Canvas &canvas, int index) const;
+    float label_size_in(const Painter &paint, float room) const;
     void draw_compact(Canvas &canvas) const;
 
     std::vector<WizardStep> steps_;

@@ -196,7 +196,8 @@ Back, 1 is Next), `marker_rect(index)`, `button_rect(button)`, `exit()`.
 | `dot_size` | 12 | `compact`: a dot |
 | `dot_gap` | 10 | `compact`: between dots |
 | `active_width` | 36 | `compact`: the current step's dot is a pill this long |
-| `label_size` | 22 | Label size |
+| `label_size` | 22 | Label size. Where a label is too long, all of them are a little smaller |
+| `label_lines` | 1 | `horizontal`, steps without captions: lines such a label may take instead |
 | `caption_size` | 18 | Caption size |
 | `number_size` | 20 | The number in a marker |
 | `numbers` | true | Numbers in the markers; false leaves them empty until done |

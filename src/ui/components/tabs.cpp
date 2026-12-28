@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <cstdio>
 #include <utility>
 
@@ -179,7 +180,7 @@ float TabBar::content_width(const Painter &paint, const TabItem &item) const
     float width = paint.label_width(item.label, style.text_size);
     if (style.glyph_width > 0.0f)
         width += style.glyph_width + (item.label.empty() ? 0.0f : style.glyph_gap);
-    if (item.badge > 0)
+    if (counted(item))
         width += kBadgeGap + badge_width(paint, style, item.badge);
     return width;
 }
@@ -197,23 +198,44 @@ TabBar::Layout TabBar::layout(const Painter &paint) const
     const float gap = style.kind == TabKind::segmented ? 0.0f : style.gap;
     const float y = bounds_.cy() - style.height * 0.5f;
 
-    std::vector<float> widths(static_cast<std::size_t>(count));
-    float widest = 0.0f;
-    for (int i = 0; i < count; ++i)
+    const float gaps = gap * static_cast<float>(count - 1);
+    std::vector<float> contents;
+    contents.reserve(tabs_.size());
+    for (const TabItem &item : tabs_)
+        contents.push_back(content_width(paint, item));
+    const auto widths_with = [&](float padding)
     {
-        const float width = std::max(content_width(paint, tabs_[static_cast<std::size_t>(i)]) +
-                                         2.0f * style.padding,
-                                     style.min_width);
-        widths[static_cast<std::size_t>(i)] = width;
-        widest = std::max(widest, width);
+        std::vector<float> widths;
+        widths.reserve(contents.size());
+        for (const float content : contents)
+            widths.push_back(std::max(content + 2.0f * padding, style.min_width));
+        if (style.width == TabWidth::equal)
+            std::fill(widths.begin(), widths.end(),
+                      *std::max_element(widths.begin(), widths.end()));
+        return widths;
+    };
+    const auto row_of = [&](const std::vector<float> &widths)
+    { return std::accumulate(widths.begin(), widths.end(), gaps); };
+    out.padding = style.padding;
+    std::vector<float> widths = widths_with(style.padding);
+    if (style.width == TabWidth::fill)
+        std::fill(widths.begin(), widths.end(),
+                  std::max((bounds_.w - gaps) / static_cast<float>(count), style.min_width));
+    else if (const float over = row_of(widths) - bounds_.w; over > 0.0f && style.give > 0.0f)
+    {
+        // A little too wide, the tabs close up: a row that scrolls by a few
+        // pixels cuts its first tab only to show the room after its last.
+        const float least = std::max(style.padding - style.give, 0.0f);
+        const std::vector<float> closest = widths_with(least);
+        const float most = row_of(widths) - row_of(closest);
+        if (over <= most)
+        {
+            const float by = over / most;
+            for (std::size_t i = 0; i < widths.size(); ++i)
+                widths[i] = tween::lerp(widths[i], closest[i], by);
+            out.padding = tween::lerp(style.padding, least, by);
+        }
     }
-    if (style.width == TabWidth::equal)
-        std::fill(widths.begin(), widths.end(), widest);
-    else if (style.width == TabWidth::fill)
-        std::fill(
-            widths.begin(), widths.end(),
-            std::max((bounds_.w - gap * static_cast<float>(count - 1)) / static_cast<float>(count),
-                     style.min_width));
 
     float x = 0.0f;
     for (int i = 0; i < count; ++i)
@@ -274,13 +296,28 @@ void TabBar::draw(Canvas &canvas) const
     // boxed tab are surfaces, and text on them is the theme's.
     const bool bare = style.on_page && !welled && style.kind != TabKind::boxed;
     const Color text = bare ? paint.page_text() : theme.text;
-    const Color muted = bare ? paint.page_text_muted() : theme.text_muted;
+    // A theme's muted text is made for its panels; the well of a track is a
+    // shade nearer to it.
+    const Color muted =
+        bare ? paint.page_text_muted()
+             : (welled ? readable(theme.text_muted, paint.well_middle(theme.surface_high))
+                       : theme.text_muted);
     const float nudge = shake(refusal_.value, canvas.time, 8.0f);
     Rect indicator = at.indicator;
     indicator.x += nudge;
 
+    // Cut where the row goes on. Where it ends, what reaches over the bounds is
+    // let through: the ring round the first or the last tab, its light, a
+    // tab's shadow.
+    constexpr float kAir = 40.0f;
+    const auto air = [](float beyond) { return kAir * tween::clamp01(1.0f - beyond / 8.0f); };
     if (at.overflow)
-        list.push_clip({bounds_.x, at.row.y - 16.0f, bounds_.w, at.row.h + 32.0f});
+    {
+        const float before = air(bounds_.x - at.row.x);
+        const float after = air(at.row.x + at.row.w - bounds_.x - bounds_.w);
+        list.push_clip({bounds_.x - before, at.row.y - kAir, bounds_.w + before + after,
+                        at.row.h + 2.0f * kAir});
+    }
     // What of the row can be seen: the track and the ring are drawn around it.
     const float seen_left = std::max(at.row.x, bounds_.x);
     const float seen_right = std::min(at.row.x + at.row.w, bounds_.x + bounds_.w);
@@ -339,12 +376,15 @@ void TabBar::draw(Canvas &canvas) const
         if (style.track)
             list.rounded_rect({bounds_.x, at.row.y + at.row.h - 2.0f, bounds_.w, 2.0f}, 0.0f,
                               muted.with_alpha(0.3f));
-        const float reach = std::min(style.padding * 0.5f, indicator.w * 0.25f);
+        const float reach = std::min(at.padding * 0.5f, indicator.w * 0.25f);
         const Rect bar{indicator.x + reach, at.row.y + at.row.h - style.thickness,
                        indicator.w - 2.0f * reach, style.thickness};
-        if (theme.style == SurfaceStyle::glow)
-            list.glow(bar, 0.0f, 10.0f, bar_ink.with_alpha(0.6f));
-        paint.fill(bar, theme.radius > 4.0f ? style.thickness * 0.5f : 0.0f, bar_ink);
+        if (style.thickness > 0.0f)
+        {
+            if (theme.style == SurfaceStyle::glow)
+                list.glow(bar, 0.0f, 10.0f, bar_ink.with_alpha(0.6f));
+            paint.fill(bar, theme.radius > 4.0f ? style.thickness * 0.5f : 0.0f, bar_ink);
+        }
         ring = {indicator.x, indicator.y, indicator.w, indicator.h - style.thickness - 4.0f};
         ring_radius = paint.control_radius(ring);
         break;
@@ -426,12 +466,12 @@ void TabBar::draw(Canvas &canvas) const
         list.push_opacity(alpha);
         const Color ink = inks[static_cast<std::size_t>(i)];
 
-        const float room = tab.w - 2.0f * style.padding;
+        const float room = tab.w - 2.0f * at.padding;
         float extras = 0.0f;
         if (style.glyph_width > 0.0f)
             extras += style.glyph_width + (item.label.empty() ? 0.0f : style.glyph_gap);
-        const float badge = item.badge > 0 ? badge_width(paint, style, item.badge) : 0.0f;
-        if (item.badge > 0)
+        const float badge = counted(item) ? badge_width(paint, style, item.badge) : 0.0f;
+        if (counted(item))
             extras += kBadgeGap + badge;
         // A pixel to spare: a tab sized from its label must not cut that label
         // because two sums of the same numbers rounded differently.
@@ -451,7 +491,7 @@ void TabBar::draw(Canvas &canvas) const
         }
         paint.label(label, x, cy + style.text_size * 0.35f, style.text_size, ink);
         x += label_w;
-        if (item.badge > 0)
+        if (counted(item))
         {
             // On the plate the badge takes the label's ink, so it never
             // disappears into a plate of its own colour.

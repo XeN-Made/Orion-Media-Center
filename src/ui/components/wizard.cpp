@@ -4,6 +4,8 @@
 
 #include "ui/components/wizard.hpp"
 
+#include "ui/components/overlay.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -295,6 +297,23 @@ void Wizard::draw_track(Canvas &canvas, float value) const
     list.rounded_rect(filled, inset > 0.0f ? 0.0f : radius, theme.accent);
 }
 
+// One size for all the labels: the largest at which each fits its room.
+float Wizard::label_size_in(const Painter &paint, float room) const
+{
+    const bool folds = style.kind == WizardKind::horizontal && style.label_lines > 1;
+    float size = style.label_size;
+    for (const WizardStep &step : steps_)
+    {
+        const float fits = label_size_for(paint, step.label, style.label_size, room);
+        // One that is still too long takes a second line instead, and the
+        // others keep their size.
+        if (folds && step.caption.empty() && paint.label_width(step.label, fits) > room)
+            continue;
+        size = std::min(size, fits);
+    }
+    return size;
+}
+
 void Wizard::draw_marker(Canvas &canvas, int index) const
 {
     const Theme &theme = style.theme;
@@ -387,15 +406,16 @@ void Wizard::draw_marker(Canvas &canvas, int index) const
     {
         const float x = cx + reach + style.label_gap;
         const float room = std::max(in.x + in.w - x, 40.0f);
+        const float label_size = label_size_in(paint, room);
         if (step.caption.empty())
         {
-            paint.label(fit_label(paint, step.label, style.label_size, room), x,
-                        cy + style.label_size * 0.35f, style.label_size, title);
+            paint.label(fit_label(paint, step.label, label_size, room), x, cy + label_size * 0.35f,
+                        label_size, title);
         }
         else
         {
-            paint.label(fit_label(paint, step.label, style.label_size, room), x, cy - 3.0f,
-                        style.label_size, title);
+            paint.label(fit_label(paint, step.label, label_size, room), x, cy - 3.0f, label_size,
+                        title);
             paint.body(fit_body(paint, step.caption, style.caption_size, room), x,
                        cy + style.caption_size + 3.0f, style.caption_size, note);
         }
@@ -403,8 +423,15 @@ void Wizard::draw_marker(Canvas &canvas, int index) const
     }
     const float room = std::max(in.w / static_cast<float>(count()) - 12.0f, 40.0f);
     const float baseline = cy + reach + style.label_gap + style.label_size * 0.8f;
-    paint.label(fit_label(paint, step.label, style.label_size, room), cx, baseline,
-                style.label_size, title, gfx::Align::center);
+    const float label_size = label_size_in(paint, room);
+    const int lines = step.caption.empty() ? std::max(style.label_lines, 1) : 1;
+    float line_y = baseline;
+    for (const std::string &line : wrap_text(step.label, room, lines, [&](std::string_view s)
+                                             { return paint.label_width(s, label_size); }))
+    {
+        paint.label(line, cx, line_y, label_size, title, gfx::Align::center);
+        line_y += label_size * 1.2f;
+    }
     if (!step.caption.empty())
         paint.body(fit_body(paint, step.caption, style.caption_size, room), cx,
                    baseline + style.caption_size * 1.4f, style.caption_size, note,
