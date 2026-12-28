@@ -52,6 +52,10 @@ constexpr const char *marked(const char *english)
 
 // The text in the current language (the English when it has none).
 std::string tr(std::string_view english);
+// The same in a language of the caller's own (nullptr: English), for what
+// another thread says: the current one is the main thread's, which changes
+// it as the player does.
+std::string tr_in(const Language *language, std::string_view english);
 // The same for a sentence with {0}, {1}... in it, filled with args.
 std::string trf(std::string_view english, std::initializer_list<std::string_view> args);
 // Fills {0}, {1}... of text with args; what is past the last arg stays.

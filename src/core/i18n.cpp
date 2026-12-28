@@ -124,15 +124,20 @@ const Language *current()
     return g_current;
 }
 
-std::string tr(std::string_view english)
+std::string tr_in(const Language *language, std::string_view english)
 {
-    if (g_current != nullptr)
+    if (language != nullptr)
     {
-        const auto found = g_current->strings.find(std::string(english));
-        if (found != g_current->strings.end())
+        const auto found = language->strings.find(std::string(english));
+        if (found != language->strings.end())
             return found->second;
     }
     return std::string(english);
+}
+
+std::string tr(std::string_view english)
+{
+    return tr_in(g_current, english);
 }
 
 std::string fill(std::string_view text, std::initializer_list<std::string_view> args)

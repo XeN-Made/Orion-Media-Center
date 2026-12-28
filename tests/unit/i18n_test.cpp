@@ -7,13 +7,18 @@
 #include "font_loader.hpp"
 #include "orion/languages.hpp"
 #include "orion/playtime.hpp"
+#include "orion/romm.hpp"
 
 #include <gtest/gtest.h>
 
+#include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef HUI_SOURCE_DIR
@@ -75,6 +80,15 @@ TEST_F(I18n, TranslatesFillsAndCounts)
     EXPECT_EQ(i18n::trf("{0} of {1}", {"3", "9"}), "9: 3");
     EXPECT_EQ(i18n::plural(2, "{0} game", "{0} games"), "2 juegos");
     EXPECT_EQ(i18n::fill("{0} and {2}", {"a"}), "a and {2}");
+
+    // In a language of the caller's own, whichever is in use.
+    i18n::Language other;
+    other.code = "yy";
+    other.strings["Settings"] = "Indstillinger";
+    EXPECT_EQ(i18n::tr_in(&other, "Settings"), "Indstillinger");
+    EXPECT_EQ(i18n::tr_in(&other, "Not in the file"), "Not in the file");
+    EXPECT_EQ(i18n::tr_in(nullptr, "Settings"), "Settings");
+    EXPECT_EQ(i18n::tr("Settings"), "Ajustes");
 }
 
 TEST_F(I18n, PicksTheConsolesLanguageOrTheChosenOne)
@@ -93,6 +107,23 @@ TEST_F(I18n, PicksTheConsolesLanguageOrTheChosenOne)
     ASSERT_GE(choices.size(), 4u);
     EXPECT_EQ(choices[0].code, "");
     EXPECT_EQ(choices[1].name, "English");
+
+    // The others by their names, a player's own among them.
+    const std::string own = ::testing::TempDir() + "orion-own-languages";
+    ASSERT_TRUE(save::ensure_directory(own));
+    ASSERT_TRUE(save::write_atomic(own + "/cs.lang", "code = cs\nname = Čeština\n"
+                                                     "\"Settings\" = \"Nastavení\"\n")
+                    .empty());
+    languages.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", own);
+    EXPECT_TRUE(languages.problems().empty());
+    std::vector<std::string> names;
+    for (const orion::LanguageChoice &choice : languages.choices("es"))
+        names.push_back(choice.name);
+    ASSERT_GE(names.size(), 3u);
+    EXPECT_EQ(std::vector<std::string>(names.begin() + 2, names.end()),
+              (std::vector<std::string>{"Čeština", "Deutsch", "Español", "Magyar",
+                                        "Português (Brasil)", "Svenska"}));
+    std::filesystem::remove_all(own);
 }
 
 TEST_F(I18n, TheBuiltInLanguagesCoverTheTemplate)
@@ -131,6 +162,112 @@ TEST_F(I18n, TheBuiltInLanguagesCoverTheTemplate)
         ASSERT_NE(language, nullptr) << code;
         for (const std::string &key : english)
             EXPECT_EQ(language->strings.count(key), 1u) << code << ": " << key;
+    }
+}
+
+// A note that sends the player to Activity calls it what the page is called:
+// three Hungarian ones had another word for it.
+TEST_F(I18n, ANoteNamesActivityAsThePageDoes)
+{
+    orion::LanguageLibrary languages;
+    languages.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
+    for (const char *code : {"de", "es", "hu", "pt-BR", "sv"})
+    {
+        const i18n::Language *language = languages.pick(code, "");
+        ASSERT_NE(language, nullptr) << code;
+        const std::string page = language->strings.at("Activity") + " (L3)";
+        int notes = 0;
+        for (const auto &[english, text] : language->strings)
+        {
+            if (english.find("Activity (L3)") == std::string::npos)
+                continue;
+            ++notes;
+            EXPECT_NE(text.find(page), std::string::npos) << code << ": " << text;
+        }
+        EXPECT_GE(notes, 4) << code;
+    }
+}
+
+// A button has one name in a language. Cross was "Cruz" and "Equis" in the
+// Spanish texts and "X", "Xis" and "Cruz" in the Portuguese ones: a player who
+// knows the one looks for the other.
+TEST_F(I18n, AButtonHasOneNameInEachLanguage)
+{
+    using Names = std::vector<std::pair<std::string, std::string>>;
+    const std::vector<std::pair<std::string, Names>> spoken = {
+        {"de",
+         {{"Cross", "Kreuz"},
+          {"Circle", "Kreis"},
+          {"Square", "Quadrat"},
+          {"Triangle", "Dreieck"},
+          {"Options", "Optionen"}}},
+        {"es",
+         {{"Cross", "Cruz"},
+          {"Circle", "Círculo"},
+          {"Square", "Cuadrado"},
+          {"Triangle", "Triángulo"},
+          {"Options", "Options"}}},
+        {"hu",
+         {{"Cross", "Kereszt"},
+          {"Circle", "Kör"},
+          {"Square", "Négyzet"},
+          {"Triangle", "Háromszög"},
+          {"Options", "Options"}}},
+        {"pt-BR",
+         {{"Cross", "X"},
+          {"Circle", "Círculo"},
+          {"Square", "Quadrado"},
+          {"Triangle", "Triângulo"},
+          {"Options", "Options"}}},
+        {"sv",
+         {{"Cross", "Kryss"},
+          {"Circle", "Cirkel"},
+          {"Square", "Fyrkant"},
+          {"Triangle", "Triangel"},
+          {"Options", "Alternativ"}}},
+    };
+    // A word of the text begins with the name, however it goes on ("Keresztet");
+    // one of a single letter is all of its word. Small letters are as good.
+    const auto has = [](std::string text, std::string name)
+    {
+        const auto letter = [](char c)
+        { return std::isalnum(static_cast<unsigned char>(c)) != 0 || (c & 0x80) != 0; };
+        for (std::string *one : {&text, &name})
+        {
+            for (char &c : *one)
+                c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        }
+        for (std::size_t at = text.find(name); at != std::string::npos;
+             at = text.find(name, at + 1))
+        {
+            const std::size_t end = at + name.size();
+            if ((at == 0 || !letter(text[at - 1])) &&
+                (name.size() > 1 || end == text.size() || !letter(text[end])))
+                return true;
+        }
+        return false;
+    };
+    orion::LanguageLibrary languages;
+    languages.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
+    for (const auto &[code, names] : spoken)
+    {
+        const i18n::Language *language = languages.pick(code, "");
+        ASSERT_NE(language, nullptr) << code;
+        int texts = 0;
+        for (const auto &[english, text] : language->strings)
+        {
+            // The shape of a cover, not the button.
+            if (english.starts_with("Square for ") || english.starts_with("Square suits "))
+                continue;
+            for (const auto &[button, name] : names)
+            {
+                if (!has(english, button))
+                    continue;
+                ++texts;
+                EXPECT_TRUE(has(text, name)) << code << ", " << button << ": " << text;
+            }
+        }
+        EXPECT_GE(texts, 30) << code;
     }
 }
 
@@ -199,6 +336,69 @@ TEST_F(I18n, EveryFaceHasTheLettersOfEveryLanguage)
     }
 }
 
+// A sentence around two counts takes each in its own number, in the
+// language too: the nouns are translated with their counts, not in the
+// sentence, where "on 1 systems" could not be put right.
+TEST_F(I18n, ASyncsLineReadsInEachLanguage)
+{
+    orion::LanguageLibrary languages;
+    languages.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
+    orion::RommSync::Progress one;
+    one.listed = true;
+    one.games = 1;
+    one.platforms = 1;
+    one.saves = 1;
+    orion::RommSync::Progress many = one;
+    many.games = 120;
+    many.platforms = 3;
+    many.saves = 4;
+    const auto reads = [&](const char *code, const char *single, const char *several)
+    {
+        i18n::use(languages.pick(code, ""));
+        EXPECT_EQ(orion::romm_result_text(one), single) << code;
+        EXPECT_EQ(orion::romm_result_text(many), several) << code;
+    };
+    reads("de", "Letzter Abgleich: 1 Spiel auf 1 System, 1 Spielstand",
+          "Letzter Abgleich: 120 Spiele auf 3 Systemen, 4 Spielstände");
+    reads("es", "Última sincronización: 1 juego en 1 sistema, 1 partida",
+          "Última sincronización: 120 juegos en 3 sistemas, 4 partidas");
+    reads("hu", "Utolsó szinkronizálás: 1 játék 1 rendszeren, 1 mentés",
+          "Utolsó szinkronizálás: 120 játék 3 rendszeren, 4 mentés");
+    reads("pt-BR", "Última sincronização: 1 jogo em 1 sistema, 1 save",
+          "Última sincronização: 120 jogos em 3 sistemas, 4 saves");
+    reads("sv", "Senaste synkronisering: 1 spel på 1 system, 1 sparning",
+          "Senaste synkronisering: 120 spel på 3 system, 4 sparningar");
+    many.resumed = 2;
+    i18n::use(languages.pick("de", ""));
+    EXPECT_EQ(orion::romm_progress_text(one), "Bisher 1 Spiel auf 1 System…");
+    EXPECT_EQ(orion::romm_progress_text(many),
+              "Bisher 120 Spiele auf 3 Systemen, weiter ab den 2 bereits gelesenen…");
+    i18n::use(nullptr);
+    EXPECT_EQ(orion::romm_progress_text(one), "1 game on 1 system so far…");
+}
+
+// A language goes with the library it was loaded by, and text with it back
+// to English; another library's goes on being used.
+TEST_F(I18n, ALanguageThatIsGoneIsNotUsed)
+{
+    orion::LanguageLibrary stays;
+    stays.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
+    {
+        orion::LanguageLibrary goes;
+        goes.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
+        i18n::use(goes.pick("de", ""));
+        EXPECT_EQ(i18n::tr("Settings"), "Einstellungen");
+    }
+    EXPECT_EQ(i18n::current(), nullptr);
+    EXPECT_EQ(i18n::tr("Settings"), "Settings");
+    i18n::use(stays.pick("de", ""));
+    {
+        orion::LanguageLibrary goes;
+        goes.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
+    }
+    EXPECT_EQ(i18n::tr("Settings"), "Einstellungen");
+}
+
 TEST_F(I18n, PlayTimesReadInTheLanguage)
 {
     orion::LanguageLibrary languages;
@@ -206,8 +406,9 @@ TEST_F(I18n, PlayTimesReadInTheLanguage)
     i18n::use(languages.pick("es", ""));
     EXPECT_EQ(orion::play_time_text(2 * 3600 + 5 * 60), "2 h 5 min");
     EXPECT_EQ(orion::ago_text(0, 3 * 86400), "hace 3 días");
+    EXPECT_EQ(orion::ago_text(0, 5 * 3600), "hace 5 horas");
     i18n::use(nullptr);
-    EXPECT_EQ(orion::ago_text(0, 86400), "yesterday");
+    EXPECT_EQ(orion::ago_text(0, 86400), "a day ago");
 }
 
 } // namespace
