@@ -20,6 +20,13 @@ bool exists(const std::string &file)
     return ::stat(file.c_str(), &info) == 0;
 }
 
+// The system keeps files of the titles it can start: not of a game for an
+// emulator, nor of a program for the ELF loader.
+bool system_knows(const library::Title &title)
+{
+    return !title.is_rom() && title.source != library::Source::payload;
+}
+
 } // namespace
 
 Cells cells_near(int focus, int columns, int count, int rows_before, int rows_after)
@@ -52,7 +59,7 @@ std::vector<std::string> backdrops_wanted(const std::vector<library::Title> &tit
     std::vector<std::string> ids;
     for (const library::Title &title : titles)
     {
-        if (title.is_rom())
+        if (!system_knows(title))
             continue;
         if (title.source == library::Source::folder &&
             (exists(title.path + "/sce_sys/pic0.png") || exists(title.path + "/sce_sys/pic1.png")))
@@ -70,16 +77,32 @@ std::vector<std::string> icons_wanted(const std::vector<library::Title> &titles,
     std::vector<std::string> ids;
     for (const library::Title &title : titles)
     {
+        // Before any file is looked for: there may be thousands of games.
+        if (!system_knows(title))
+            continue;
         // A copy made before is in the run too: it is fetched again when
         // the system's picture changed (orion/backdrop_copies.hpp).
         const bool copied = exists(folder + "/" + title.id + ".png");
         // "The system has none" holds for a while only, as it does for the
         // backgrounds: held for good, a game marked so in a bad moment
         // never got its picture.
-        if (title.is_rom() || (!copied && title.icon.find("/icon-cache/") == std::string::npos) ||
+        if ((!copied && title.icon.find("/icon-cache/") == std::string::npos) ||
             still_none(folder + "/" + title.id + ".none"))
             continue;
         ids.push_back(title.id);
+    }
+    return ids;
+}
+
+std::vector<std::string> songs_wanted(const std::vector<library::Title> &titles,
+                                      const std::string &folder)
+{
+    std::vector<std::string> ids;
+    for (const library::Title &title : titles)
+    {
+        if (system_knows(title) && !exists(title.path + "/sce_sys/snd0.at9") &&
+            !still_none(folder + "/" + title.id + ".none"))
+            ids.push_back(title.id);
     }
     return ids;
 }

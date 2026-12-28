@@ -1,11 +1,11 @@
-// ORION Media Center - ORION's box art downloader: libretro thumbnails for RetroArch's games.
+// ORION Media Center - ORION's box art downloader: covers, whole sleeves, discs and cartridges.
 // Copyright (C) 2026 BlackBearReloaded
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
 
 #include "library/icon.hpp"
-#include "orion/steamgriddb.hpp"
+#include "orion/art_sources.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -26,7 +26,8 @@ struct ArtJob
     std::string system;   // "Nintendo - Nintendo DS": the thumbnail set's folder
     std::string rom_file; // "3055 - Chrono Trigger (U)(XenoPhobia).nds"
     std::string target;   // where the PNG goes: <state>/art/<system>/<rom stem>.png
-    std::string name;     // as the library shows it: what a Switch game is matched by
+    std::string name;     // as the library shows it: what a Switch game is matched by, and
+                          // any game its file's name does not find
     std::string serial;   // GameTDB's ID, where the emulator knows it ("ALZE01")
     // Asked before the other sources (with these headers): a RomM game's
     // own cover on its server. Empty for none.
@@ -40,10 +41,10 @@ struct ArtJob
     // The box art it has (a file), for a source that keeps a back and a
     // spine apart from the front: the full cover is put together with it.
     std::string front_file;
-    // Where its disc's picture goes (GameTDB's, for the launch scene), when
-    // one is wanted; empty for none. With full_only and no full_target, only
-    // the disc is asked.
-    std::string disc_target;
+    // Where the picture of its disc or cartridge goes (for the opened case),
+    // when one is wanted; empty for none. With full_only and no full_target,
+    // only that is asked.
+    std::string medium_target;
     // A console title of the PS5's own, not a game for an emulator: system
     // is "ps4" or "ps5", it has no file, and only the art server knows it.
     bool console = false;
@@ -56,21 +57,26 @@ struct ArtJob
 // is asked. "https://art.example.org", no slash at its end.
 std::string art_server_address(const std::string &state_dir);
 
+enum class ArtKind : std::uint8_t
+{
+    front,  // box art (ArtJob::target)
+    full,   // a case's full cover (ArtJob::full_target)
+    medium, // a disc or cartridge (ArtJob::medium_target)
+};
+
 struct ArtFound
 {
     std::string id;
     std::string path;
-    bool full = false; // a full cover (ArtJob::full_target), not box art
+    ArtKind kind = ArtKind::front;
 };
 
-// Fetches a URL into *body (at most limit bytes). False with *error set when
-// it could not; a missing page is an error too.
-using HttpGet = std::function<bool(const std::string &url, std::size_t limit, std::string *body,
-                                   std::string *error)>;
-
 // Downloads box art on a thread of its own, so the library keeps moving while
-// it works: per system, one index page of Named_Boxarts, then one picture per
-// game it matches (library/art_match.hpp). Pictures are written where
+// it works. A game is asked of one place after another until one has it: the
+// server it came from (RomM), XboxUnity and GameTDB by its ID, libretro's
+// thumbnails by its file name (one list a system, library/art_match.hpp; from
+// its server, or from the repositories that is filled from), the art server,
+// and SteamGridDB with the player's key. Pictures are written where
 // library::attach_rom_art looks first, so the next start finds them without
 // the network.
 //
@@ -88,12 +94,14 @@ class ArtFetcher
     {
         int total = 0;     // games box art is asked for
         int jobs = 0;      // every game the run looks at: those, and the ones
-                           // asked only a full cover or a disc picture
+                           // asked only a full cover or a disc's picture
         int done = 0;      // of jobs: looked for, found or not
         int found = 0;     // downloaded
-        int missing = 0;   // no picture in the set
-        int failed = 0;    // the network or the console said no
+        int missing = 0;   // no place has one, or none just now
+        int failed = 0;    // some place could not say, or the console said no
         int full = 0;      // full covers downloaded (not counted in found)
+        bool over = false; // a picture could not be kept, and no other would
+                           // be: the run ended there
         std::string error; // the first failure, for the report
     };
 
@@ -117,6 +125,13 @@ class ArtFetcher
     {
         art_server_ = std::move(address);
     }
+    // The folder the pictures go into, made with the first of them. Missing
+    // later in a run, its drive was pulled out: nothing is made in the empty
+    // slot. Takes effect at the next start.
+    void set_folder(std::string folder)
+    {
+        folder_ = std::move(folder);
+    }
     // False while a run is going (the jobs are not taken). log_path, when
     // not empty, gets a line per game.
     bool start(std::vector<ArtJob> jobs, std::string log_path);
@@ -132,13 +147,13 @@ class ArtFetcher
     std::vector<ArtFound> take_found();
     // True once after a run ended.
     bool take_finished();
-    // The ids a run found nothing for (missing, not failed): not worth asking
-    // again on every start.
+    // The ids no place has a picture for (missing, not failed): not worth
+    // asking again on every start (orion/tried_list.hpp).
     std::vector<std::string> take_missing();
     // The same for full covers.
     std::vector<std::string> take_missing_full();
-    // The same for disc pictures.
-    std::vector<std::string> take_missing_disc();
+    // The same for the pictures of discs and cartridges.
+    std::vector<std::string> take_missing_medium();
     // Stops after the request in flight; waits for the thread.
     void cancel();
     // Stops after the request in flight, without waiting (a RomM game
@@ -151,14 +166,11 @@ class ArtFetcher
     void wait();
 
   private:
+    class Run; // what the thread does, and knows while it does it
     void run(std::vector<ArtJob> jobs, std::string log_path);
-    // The index of GameTDB's Switch titles (library::gametdb_title_index),
-    // loaded once a run: from its copy beside job's target, else downloaded.
-    const std::string &switch_ids(const ArtJob &job, const std::string &log_path);
-    std::string switch_index_; // the run's thread alone uses these two
-    bool switch_loaded_ = false;
 
     HttpGet get_;
+    std::string folder_;
     std::string art_server_;
     std::string grid_key_; // SteamGridDB: the player's key, and how to ask it
     HttpGetWith grid_get_;
@@ -172,7 +184,7 @@ class ArtFetcher
     std::vector<ArtFound> found_;
     std::vector<std::string> missing_;
     std::vector<std::string> missing_full_;
-    std::vector<std::string> missing_disc_;
+    std::vector<std::string> missing_medium_;
     bool finished_ = false;
 };
 

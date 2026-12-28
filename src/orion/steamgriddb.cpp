@@ -7,8 +7,12 @@
 #include "core/save_file.hpp"
 #include "library/art_match.hpp"
 #include "library/json.hpp"
+#include "orion/art_fetcher.hpp"
+
+#include <sys/stat.h>
 
 #include <cctype>
+#include <cerrno>
 
 namespace hui::orion
 {
@@ -37,6 +41,16 @@ bool is_picture(const std::string &bytes)
     return (bytes.size() > 8 && bytes.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0) ||
            (bytes.size() > 3 && static_cast<unsigned char>(bytes[0]) == 0xFF &&
             static_cast<unsigned char>(bytes[1]) == 0xD8);
+}
+
+// Downloads a picture to a file. "", or why it is not there.
+std::string fetch_picture(const HttpGetWith &get, const std::string &url, const std::string &path)
+{
+    std::string bytes;
+    std::string error;
+    if (!get(url, {}, kMaxPicture, &bytes, &error) || !is_picture(bytes))
+        return error.empty() ? "not a picture" : error;
+    return save::write_atomic(path, bytes);
 }
 
 std::string trim(std::string_view text)
@@ -90,8 +104,19 @@ std::string write_service_key(const std::string &state_dir, std::string_view ser
     const std::string value = trim(key);
     if (value.find_first_of("\r\n") != std::string::npos)
         return "a key is one line";
+    // The page for a phone writes here from a thread of its own: one change
+    // after the other, or the later one brings back what it read before.
+    static std::mutex turn;
+    const std::lock_guard<std::mutex> lock(turn);
+    // The other services' keys are in it too: one that is there and cannot be
+    // read is not written anew.
+    const std::string file = state_dir + "/keys.txt";
     std::string text;
-    save::read_file(state_dir + "/keys.txt", &text, 64u << 10);
+    errno = 0;
+    const bool read = save::read_file(file, &text, 64u << 10);
+    const int why = errno;
+    if (struct stat info = {}; !read && ::stat(file.c_str(), &info) == 0)
+        return "cannot read " + file + " (errno " + std::to_string(why) + ")";
     std::string out;
     bool written = false;
     std::size_t start = 0;
@@ -113,7 +138,7 @@ std::string write_service_key(const std::string &state_dir, std::string_view ser
         out = "# ORION's keys for other services, one a line.\n";
     if (!written && !value.empty())
         out += std::string(service) + " = " + value + "\n";
-    return save::write_atomic(state_dir + "/keys.txt", out);
+    return save::write_atomic(file, out);
 }
 
 std::string grid_query(std::string_view name)
@@ -156,9 +181,8 @@ bool parse_grid_search(std::string_view json, std::vector<long long> *games)
     const json::Value &data = root["data"];
     for (std::size_t i = 0; i < data.size(); ++i)
     {
-        const double id = data[i]["id"].number_or(0.0);
-        if (id > 0.0)
-            games->push_back(static_cast<long long>(id));
+        if (const long long id = data[i]["id"].count_or(0); id > 0)
+            games->push_back(id);
     }
     return true;
 }
@@ -280,18 +304,27 @@ bool GridPicker::search(std::string key, std::string name, std::string folder, s
                 if (!asked)
                     error_ = error;
             }
-            save::ensure_directory(folder);
+            // And the one above it: that is made for the first box art kept in
+            // ORION's own folder, and there may be none.
+            make_directories(folder);
+            bool any = false;
             for (std::size_t i = 0; i < covers.size() && !cancelled_.load(); ++i)
             {
-                std::string bytes;
-                if (!get_(covers[i].thumb, {}, kMaxPicture, &bytes, &error) || !is_picture(bytes))
-                    continue;
                 const std::string path = folder + "/" + id + "-" + std::to_string(i) +
                                          picture_extension(covers[i].thumb);
-                if (!save::write_atomic(path, bytes).empty())
+                error = fetch_picture(get_, covers[i].thumb, path);
+                if (!error.empty())
                     continue;
+                any = true;
                 std::lock_guard<std::mutex> lock(mutex_);
                 ready_.emplace_back(i, path);
+            }
+            // There are some, and none can be shown: why, and not that there
+            // are none.
+            if (!covers.empty() && !any)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                error_ = error;
             }
         });
     return true;
@@ -313,13 +346,8 @@ bool GridPicker::keep(std::size_t index, std::string target_stem)
     begin(
         [this, cover = std::move(cover), target_stem = std::move(target_stem)]
         {
-            std::string bytes;
-            std::string error;
             const std::string path = target_stem + picture_extension(cover.url);
-            if (!get_(cover.url, {}, kMaxPicture, &bytes, &error) || !is_picture(bytes))
-                error = error.empty() ? std::string("not a picture") : error;
-            else
-                error = save::write_atomic(path, bytes);
+            const std::string error = fetch_picture(get_, cover.url, path);
             std::lock_guard<std::mutex> lock(mutex_);
             if (error.empty())
                 kept_ = path;
@@ -329,22 +357,16 @@ bool GridPicker::keep(std::size_t index, std::string target_stem)
     return true;
 }
 
-std::vector<std::pair<std::size_t, std::string>> GridPicker::take_ready()
+GridPicker::News GridPicker::take()
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return std::exchange(ready_, {});
+    return {std::exchange(ready_, {}), std::exchange(finished_, false)};
 }
 
 std::size_t GridPicker::count() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return covers_.size();
-}
-
-bool GridPicker::take_finished()
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    return std::exchange(finished_, false);
 }
 
 std::string GridPicker::error() const

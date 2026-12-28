@@ -151,7 +151,8 @@ TEST_F(PictureWishes, BackgroundsAreAskedForTitlesThatShipNone)
                                           app("PPSA90004"),
                                           app("PPSA90005"),
                                           game("marsh"),
-                                          app("PPSA90006", library::Source::installed)};
+                                          app("PPSA90006", library::Source::installed),
+                                          app("elf-0123", library::Source::payload)};
     put(titles[0].path + "/sce_sys/pic0.png");
     put(titles[1].path + "/sce_sys/pic1.png");
     none("PPSA90004", 60);                     // the system had none a minute ago
@@ -186,6 +187,25 @@ TEST_F(PictureWishes, IconsAreAskedForSmallCopiesAndForCopiesMadeBefore)
     put(root_ + "/copies/PPSA90004.png");
     EXPECT_EQ(orion::icons_wanted(titles, root_ + "/copies"),
               (std::vector<std::string>{"PPSA90001", "PPSA90003", "PPSA90005"}));
+}
+
+// A title's own music is asked for where its folder has none: not of games
+// for emulators, nor of programs for the ELF loader.
+TEST_F(PictureWishes, SongsAreAskedForTitlesThatShipNone)
+{
+    const std::vector<library::Title> titles = {app("PPSA90001"),
+                                                app("PPSA90002"),
+                                                app("PPSA90003", library::Source::image),
+                                                app("PPSA90004", library::Source::installed),
+                                                app("PPSA90005", library::Source::installed),
+                                                game("marsh"),
+                                                app("elf-0123", library::Source::payload)};
+    put(titles[0].path + "/sce_sys/snd0.at9");
+    put(root_ + "/copies/PPSA90003.at9"); // copied before: the system's may have changed
+    none("PPSA90004", 60);
+    none("PPSA90005", 13 * 60 * 60);
+    EXPECT_EQ(orion::songs_wanted(titles, root_ + "/copies"),
+              (std::vector<std::string>{"PPSA90002", "PPSA90003", "PPSA90005"}));
 }
 
 // A wide copy is made of the title's own picture, else of the system's.

@@ -50,6 +50,12 @@ std::vector<std::string> backdrops_wanted(const std::vector<library::Title> &tit
 std::vector<std::string> icons_wanted(const std::vector<library::Title> &titles,
                                       const std::string &folder);
 
+// The titles whose own music is asked of the system: the ones with none in
+// their own folder, unless the system said it has none either not long ago
+// (<folder>/<ID>.none).
+std::vector<std::string> songs_wanted(const std::vector<library::Title> &titles,
+                                      const std::string &folder);
+
 // The picture a title's wide copy is made of: its own pic0.png, else the
 // copy of the system's in backdrop_folder. Empty when it needs none made:
 // there is one in wide_folder, there was nothing to make it of not long ago,

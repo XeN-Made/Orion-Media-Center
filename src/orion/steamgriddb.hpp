@@ -28,8 +28,9 @@ namespace hui::orion
 
 // A key from <state_dir>/keys.txt; empty when there is none.
 std::string read_service_key(const std::string &state_dir, std::string_view service);
-// Writes (or, empty, removes) a key, keeping the file's other lines. Empty
-// when it worked, else why not.
+// Writes (or, empty, removes) a key, keeping the file's other lines: a file
+// that cannot be read stays as it is. Empty when it worked, else why not. Any
+// thread's.
 std::string write_service_key(const std::string &state_dir, std::string_view service,
                               std::string_view key);
 
@@ -73,9 +74,11 @@ bool find_grid_covers(const HttpGetWith &get, const std::string &key, std::strin
 //
 //   GridPicker picker(http_get_with);
 //   picker.search(key, "Moon Garden", "/data/orion/art/picks", "rom-…");
-//   ...every frame: show picker.take_ready(); when the player keeps one:
+//   ...every frame:
+//   const GridPicker::News news = picker.take(); // show news.covers
+//   if (news.finished) ... picker.kept() or picker.error()
+//   when the player keeps one:
 //   picker.keep(index, "/data/orion/custom-art/rom-…");   // + its extension
-//   if (picker.take_finished()) ... picker.kept() or picker.error()
 class GridPicker
 {
   public:
@@ -101,12 +104,21 @@ class GridPicker
     {
         cancelled_ = true;
     }
-    // Small copies written since the last call: (index, path).
-    std::vector<std::pair<std::size_t, std::string>> take_ready();
+    // What came since the last call.
+    struct News
+    {
+        // Small copies written: (index, path).
+        std::vector<std::pair<std::size_t, std::string>> covers;
+        // Once, after a search or a keep ended. A search's last cover comes
+        // with it at the latest.
+        bool finished = false;
+    };
+    // One answer for both: asked one after the other, a game's only cover
+    // could come between the two questions, and its search looked like one
+    // that had found nothing.
+    News take();
     // The covers the search found (0 until it has an answer).
     std::size_t count() const;
-    // True once after a search or a keep ended.
-    bool take_finished();
     std::string error() const;
     // Where keep wrote the picture; empty when it did not.
     std::string kept() const;
