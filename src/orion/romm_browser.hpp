@@ -26,6 +26,14 @@ enum class RommFilter : std::uint8_t
     all,
 };
 
+// Whether a game is on its way to the console.
+enum class RommComing : std::uint8_t
+{
+    no,
+    waiting, // behind the ones before it
+    now,
+};
+
 // One game of the server, as the screen shows it.
 struct RommEntry
 {
@@ -36,8 +44,15 @@ struct RommEntry
     std::string url;         // where it comes from
     bool owned = false;      // the console has it (another copy: OwnedGames)
     bool downloaded = false; // fetched from RomM already
+    RommComing coming = RommComing::no;
     int saves = 0;
     int states = 0;
+
+    // Whether it can be ticked: neither here nor on its way.
+    bool tickable() const
+    {
+        return !owned && !downloaded && coming == RommComing::no;
+    }
 };
 
 // The server's games ORION can play (a system it knows), with what the
@@ -83,9 +98,22 @@ class RommBrowser
     {
         return sheet_.is_open();
     }
+    // For what stands beside it, and beside its heading: the title and the
+    // line that counts the games, which goes on where the player looks for
+    // one by name.
+    const ui::Sheet &sheet() const
+    {
+        return sheet_;
+    }
+    float heading_end(const ui::Fonts &fonts) const;
     Choice handle(const InputFrame &input, ui::Feedback &feedback);
     // The ticked games; the ticks are cleared.
     std::vector<RommEntry> take_picked();
+    // The games on their way, by RommEntry::path: the one that comes now
+    // (empty: none) and those that wait. Their rows say so and take no tick: a
+    // game ticked again came twice. One that is no longer among them is here,
+    // or did not come and can be ticked. The rows stay where they are.
+    void set_coming(const std::string &now, const std::unordered_set<std::string> &waiting);
     // Words to look for in the games' names; empty shows them all.
     void set_query(std::string query);
     const std::string &query() const
@@ -99,6 +127,7 @@ class RommBrowser
     void show_system(int index);
     void rebuild_list();
     void draw_content(ui::Canvas &canvas, const gfx::Rect &area, float opacity) const;
+    std::string counted() const;
     std::string filter_name() const;
 
     ui::Sheet sheet_;
@@ -113,6 +142,9 @@ class RommBrowser
     bool saves_tab_ = true;   // the first tab is Saves
     bool saves_read_ = false; // ORION has the player's saves from RomM
     gfx::Rect area_;
+    // How many lines the button hints take, which only a draw can measure:
+    // the list ends above them.
+    mutable int hint_lines_ = 1;
 };
 
 } // namespace hui::orion

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "library/emulators.hpp"
+#include "orion/files_here.hpp"
 #include "orion/steamgriddb.hpp"
 
 #include <atomic>
@@ -48,7 +49,7 @@ struct RommGame
     std::string fs_name; // the file ("Moon Garden (USA).gba"), or the folder of a multi-file game
     std::uint64_t size = 0;
     std::string cover;  // the large cover's path on the server, or empty
-    bool multi = false; // several files: RomM sends them as one ZIP
+    bool multi = false; // a folder there, of one file or of several
 };
 
 // "192.168.1.20:3000", "http://nas:3000/" or "https://romm.example.com" as
@@ -59,7 +60,8 @@ std::string romm_base(std::string_view typed);
 
 std::string romm_platforms_url(const std::string &base);
 std::string romm_games_url(const std::string &base, long long platform_id, int offset, int limit);
-// The game's file (a ZIP of all of them for a multi-file game).
+// The game's file. Of one that is a folder there the ZIP of all of it, which
+// is not how it is fetched (orion/romm_copy.hpp), but what tells such a one.
 std::string romm_content_url(const std::string &base, const RommGame &game);
 // An address with what curl refuses in one (spaces, quotes, non-ASCII
 // bytes) escaped; what is escaped already stays as it is.
@@ -76,8 +78,9 @@ std::vector<std::string> romm_headers_for(const std::string &base, const std::st
 bool parse_romm_platforms(std::string_view json, std::vector<RommPlatform> *platforms);
 // One page of games; *total is the server's count of all of them (-1 when it
 // does not say) and *listed how many the page held, the ones left out (no
-// file name, no known system, a name that is a path) included: what tells a
-// short page, the last, from a full one with a game left out.
+// file name, no known system, a name that is a path, a game the server only
+// knows of and has no file for) included: what tells a short page, the last,
+// from a full one with a game left out.
 bool parse_romm_games(std::string_view json, const std::vector<RommPlatform> &platforms,
                       std::vector<RommGame> *games, long long *total, int *listed = nullptr);
 // The token from an exchanged pairing code's answer, or empty.
@@ -89,7 +92,7 @@ struct RommSave
     long long id = 0;
     long long rom_id = 0;
     bool state = false;   // a save state; else a save file
-    std::string emulator; // as RomM names it ("retroarch", "mgba"), or empty
+    std::string emulator; // as RomM names it ("mgba", "Beetle PSX HW"), or empty
     std::string slot;     // its slot, or empty
     std::string file_name;
     std::uint64_t size = 0;
@@ -112,9 +115,6 @@ std::vector<RommGame> read_romm_catalogue(std::string_view text);
 using HttpPost = std::function<bool(const std::string &url, const std::vector<std::string> &headers,
                                     const std::string &body, std::size_t limit, std::string *answer,
                                     std::string *error)>;
-using HttpDownloadWith =
-    std::function<bool(const std::string &url, const std::vector<std::string> &headers,
-                       const std::string &path, std::size_t limit, std::string *error)>;
 
 // Pairing: the code RomM shows (Profile, Client tokens, Pair) exchanged for
 // a token, which goes in keys.txt. Blocking. Empty when it worked, else why not.
@@ -139,7 +139,12 @@ class RommSync
         int total = 0;   // games the server counts on all its systems (0: not known yet)
         int saves = -1;  // saves and save states the player has there (-1: not read)
         bool saves_only = false;
-        std::string error; // the first failure; empty when it all worked
+        // The games' list was written: the library reads it again. It is
+        // written without the saves, and without a system that could not be
+        // read (that one keeps the games the last sync had).
+        bool listed = false;
+        std::string error;       // the first failure of the games' list; empty when it all worked
+        std::string saves_error; // why the saves were not read; the games are listed all the same
     };
 
     explicit RommSync(HttpGetWith get);
@@ -177,49 +182,27 @@ class RommSync
     Progress progress_;
 };
 
-// One file fetched on a thread of its own: a game from RomM the first time
-// it is played. The file grows at <path>.part until it is whole.
-//
-//   FileDownload download(http_download_with);
-//   download.start(url, headers, "/data/orion/romm/games/gba/Moon Garden.gba");
-//   ...every frame: if (download.take_finished()) download.error() or play it
-class FileDownload
-{
-  public:
-    explicit FileDownload(HttpDownloadWith download);
-    ~FileDownload();
-    FileDownload(const FileDownload &) = delete;
-    FileDownload &operator=(const FileDownload &) = delete;
+// What Settings says of a sync while it runs ("120 games on 3 systems so
+// far…") and of how it ended ("Last sync: 120 games on 3 systems, 4 saves",
+// then what could not be read), each count in its own number; and the note
+// of one that ended with something not read (empty when it all worked).
+std::string romm_progress_text(const RommSync::Progress &now);
+std::string romm_result_text(const RommSync::Progress &done);
+std::string romm_failure_note(const RommSync::Progress &done);
 
-    // False while one is running, or when the folder cannot be made.
-    bool start(std::string url, std::vector<std::string> headers, std::string path);
-    bool running() const
-    {
-        return running_.load();
-    }
-    bool take_finished()
-    {
-        return finished_.exchange(false);
-    }
-    // Empty when the last one worked.
-    std::string error() const;
-    // The bytes written so far (the .part file's size).
-    std::uint64_t written() const;
-    void wait();
-
-  private:
-    HttpDownloadWith download_;
-    std::thread worker_;
-    std::atomic<bool> running_{false};
-    std::atomic<bool> finished_{false};
-    mutable std::mutex mutex_;
-    std::string error_;
-    std::string path_;
-};
-
-// Where a game is kept once downloaded: <folder>/<system folder>/<file>
-// (a multi-file game as <file>.zip, which RetroArch opens).
+// Where a game is kept once downloaded: <folder>/<system folder>/<file>. One
+// that is a folder on the server is the list ORION makes of its files,
+// "<name>.m3u" (library/game_set.hpp).
 std::string romm_game_path(const std::string &folder, const RommGame &game);
+// The same, for as long as it is not here in the form an older ORION kept such
+// a game in: the server's ZIP of its folder, or, where there was one file in
+// that, the file under the folder's name.
+std::string romm_game_place(const std::string &folder, const RommGame &game, FilesHere *files);
+// Whether a title is a game in that older form. Once it is deleted it comes
+// the new way.
+bool is_older_copy(const library::Title &title);
+// Whether a game's file came from RomM.
+bool is_romm_copy(const std::string &state_dir, const std::string &file);
 
 // Where ORION keeps what comes from RomM: <state>/romm (games/, covers/).
 std::string romm_folder(const std::string &state_dir);
