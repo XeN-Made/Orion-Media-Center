@@ -116,4 +116,15 @@ struct Theme
 // The built-in themes, in gallery order.
 std::span<const Theme> themes();
 
+// How well one colour is told from another, as the web's accessibility
+// guidelines count it: 1 is not at all, 21 is black on white. Large text needs
+// 3, small text 4.5.
+float contrast_ratio(gfx::Color a, gfx::Color b);
+
+// An ink that can be read on this ground: the ink itself where it stands out
+// by `least`, else drawn toward white or black, no further than it takes. For
+// two colours a theme does not promise go together (its accent as text on the
+// page, its muted text in a well). The ground is taken as solid.
+gfx::Color readable(gfx::Color ink, gfx::Color ground, float least = 3.0f);
+
 } // namespace hui::ui

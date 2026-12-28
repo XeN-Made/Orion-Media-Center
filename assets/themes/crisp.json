@@ -18,7 +18,7 @@
     "surface": "#ffffff",
     "surface_high": "#f8f8f8",
     "text": "#333333",
-    "text_muted": "#999999",
+    "text_muted": "#7f7f7f",
     "primary": "#1e87f0",
     "on_primary": "#ffffff",
     "secondary": "#ffffff",

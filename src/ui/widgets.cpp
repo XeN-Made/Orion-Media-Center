@@ -46,6 +46,30 @@ float wobble(const Rect &r, int index)
     return (value - std::floor(value)) * 2.0f - 1.0f;
 }
 
+// How far inside the outer edge of a border the fill under it ends: where the
+// border hides it, a pixel under its inner edge. Drawn to the same outer edge,
+// the fill's colour shows through the border's last pixels, which are covered
+// in part: a white hairline round a black border, on a dark page.
+float tucked(float line, Color edge)
+{
+    return line > 0.0f && edge.a >= 1.0f ? std::max(line - 1.0f, line * 0.5f) : 0.0f;
+}
+
+// The light on the upper half of a glossy surface, two pixels inside it. Half
+// as high as that, it can be half as round: in the corners of a rounder one (a
+// pill, a disc) it would stick out. There it begins further in, where its
+// corners fit into the surface's.
+Rect shine(const Rect &r, float radius)
+{
+    constexpr float kIn = 2.0f;
+    const float high = r.h * 0.48f;
+    const float round = std::min(radius, std::min(r.w, r.h) * 0.5f);
+    const float own = std::min(std::max(round - kIn, 0.0f), high * 0.5f);
+    const float over = std::max(round - kIn - own, 0.0f);
+    const float in = std::max(kIn, over + kIn - std::sqrt(2.0f * over + 1.0f));
+    return {r.x + in, r.y + kIn, r.w - 2.0f * in, high};
+}
+
 bool stroke_only(SurfaceStyle style)
 {
     return style == SurfaceStyle::outline || style == SurfaceStyle::glow;
@@ -61,8 +85,10 @@ Painter::Painter(gfx::DrawList &list, const Fonts &fonts, const Theme &theme,
 
 gfx::Color Painter::on(gfx::Color background)
 {
-    const float luminance = 0.299f * background.r + 0.587f * background.g + 0.114f * background.b;
-    return luminance > 0.58f ? Color::rgb(0x000000) : Color::rgb(0xffffff);
+    // White as far as it reads, up to a middle grey; a bright green or teal is
+    // past that however little of it is red or blue.
+    const Color white = Color::rgb(0xffffff);
+    return contrast_ratio(white, background) >= 3.0f ? white : Color::rgb(0x000000);
 }
 
 // A bitmap face looks right when each of its 8 rows covers a whole number
@@ -198,29 +224,44 @@ float Painter::control_radius(const gfx::Rect &r) const
 
 void Painter::fill(const gfx::Rect &r, float radius, gfx::Color color)
 {
+    fill_within(r, radius, color, 0.0f);
+}
+
+void Painter::fill_within(const gfx::Rect &r, float radius, gfx::Color color, float in)
+{
     if (color.a <= 0.0f)
         return;
+    const Rect inner = r.inset(in);
+    const float round = std::max(radius - in, 0.0f);
     if (theme_.corner == Corner::chamfer)
     {
-        list_.chamfer_rect(r, radius, color);
+        list_.chamfer_rect(inner, round, color);
     }
     else if (theme_.corner == Corner::pixel)
     {
         // A plus-shaped fill leaves one notch in every corner.
         const float n = std::min(theme_.border, std::min(r.w, r.h) * 0.25f);
-        list_.rounded_rect({r.x + n, r.y, r.w - 2 * n, r.h}, 0, color);
-        list_.rounded_rect({r.x, r.y + n, n, r.h - 2 * n}, 0, color);
-        list_.rounded_rect({r.x + r.w - n, r.y + n, n, r.h - 2 * n}, 0, color);
+        list_.rounded_rect({r.x + n, inner.y, r.w - 2 * n, inner.h}, 0, color);
+        list_.rounded_rect({inner.x, r.y + n, n - in, r.h - 2 * n}, 0, color);
+        list_.rounded_rect({r.x + r.w - n, r.y + n, n - in, r.h - 2 * n}, 0, color);
     }
     else if (theme_.style == SurfaceStyle::sketch)
     {
-        // Paper cut by hand is never quite square to the page.
+        // Paper cut by hand is never quite square to the page, nor to the
+        // lines drawn round it.
         list_.rotated_rect(r, radius, wobble(r, 0) * 0.006f, color);
     }
     else
     {
-        list_.rounded_rect(r, radius, color);
+        list_.rounded_rect(inner, round, color);
     }
+}
+
+void Painter::bordered(const gfx::Rect &r, float radius, gfx::Color color, float line,
+                       gfx::Color edge)
+{
+    fill_within(r, radius, color, tucked(line, edge));
+    stroke(r, radius, line, edge);
 }
 
 void Painter::stroke(const gfx::Rect &r, float radius, float width, gfx::Color color)
@@ -273,8 +314,7 @@ gfx::Rect Painter::surface(const gfx::Rect &r, float radius, gfx::Color fill_col
     switch (theme_.style)
     {
     case SurfaceStyle::flat:
-        fill(r, radius, shade(fill_color, -0.12f * (1.0f - raise)));
-        stroke(r, radius, line, edge);
+        bordered(r, radius, shade(fill_color, -0.12f * (1.0f - raise)), line, edge);
         return r;
 
     case SurfaceStyle::soft:
@@ -282,8 +322,7 @@ gfx::Rect Painter::surface(const gfx::Rect &r, float radius, gfx::Color fill_col
         if (theme_.shadow.a > 0.0f)
             list_.shadow({r.x, r.y + offset * raise, r.w, r.h}, radius,
                          theme_.shadow_blur * (0.35f + 0.65f * raise), theme_.shadow);
-        fill(r, radius, shade(fill_color, -0.08f * (1.0f - raise)));
-        stroke(r, radius, line, edge);
+        bordered(r, radius, shade(fill_color, -0.08f * (1.0f - raise)), line, edge);
         return r;
 
     case SurfaceStyle::hard:
@@ -292,8 +331,7 @@ gfx::Rect Painter::surface(const gfx::Rect &r, float radius, gfx::Color fill_col
         const float travel = offset * (1.0f - raise);
         const Rect body{r.x + travel, r.y + travel, r.w, r.h};
         fill({r.x + offset, r.y + offset, r.w, r.h}, radius, theme_.shadow);
-        fill(body, radius, fill_color);
-        stroke(body, radius, line, edge);
+        bordered(body, radius, fill_color, line, edge);
         return body;
     }
 
@@ -335,11 +373,14 @@ gfx::Rect Painter::surface(const gfx::Rect &r, float radius, gfx::Color fill_col
         list_.shadow({r.x, r.y + offset * raise, r.w, r.h}, radius, theme_.shadow_blur,
                      theme_.shadow.with_alpha(0.4f + 0.6f * raise));
         const Color base = shade(fill_color, -0.14f * (1.0f - raise));
-        list_.gradient_rect(r, radius, shade(base, 0.2f), shade(base, -0.16f));
+        const Color rim = shade(fill_color, -0.5f);
+        const float in = tucked(line, rim);
+        list_.gradient_rect(r.inset(in), std::max(radius - in, 0.0f), shade(base, 0.2f),
+                            shade(base, -0.16f));
         // The glassy highlight: a lighter band over the top half.
-        list_.gradient_rect({r.x + 2, r.y + 2, r.w - 4, r.h * 0.48f}, std::max(0.0f, radius - 2),
-                            theme_.light, theme_.light.with_alpha(0.12f));
-        stroke(r, radius, line, shade(fill_color, -0.5f));
+        list_.gradient_rect(shine(r, radius), std::max(0.0f, radius - 2), theme_.light,
+                            theme_.light.with_alpha(0.12f));
+        stroke(r, radius, line, rim);
         return r;
     }
 
@@ -353,14 +394,12 @@ gfx::Rect Painter::surface(const gfx::Rect &r, float radius, gfx::Color fill_col
         return r;
 
     case SurfaceStyle::outline:
-        fill(r, radius, shade(fill_color, -0.2f * (1.0f - raise)));
-        stroke(r, radius, line, edge);
+        bordered(r, radius, shade(fill_color, -0.2f * (1.0f - raise)), line, edge);
         return r;
 
     case SurfaceStyle::glow:
         list_.glow(r, radius, 16.0f, edge.with_alpha(0.3f * raise));
-        fill(r, radius, shade(fill_color, -0.2f * (1.0f - raise)));
-        stroke(r, radius, line, edge);
+        bordered(r, radius, shade(fill_color, -0.2f * (1.0f - raise)), line, edge);
         return r;
 
     case SurfaceStyle::pixel:
@@ -369,7 +408,7 @@ gfx::Rect Painter::surface(const gfx::Rect &r, float radius, gfx::Color fill_col
         // cue of 8-bit buttons; pressed, the band jumps to the top and left.
         const float b = theme_.border;
         const Color band = shade(fill_color, -0.3f);
-        fill(r, radius, fill_color);
+        fill_within(r, radius, fill_color, tucked(b, edge));
         if (raise >= 0.5f)
         {
             list_.rounded_rect({r.x + b, r.y + r.h - 2 * b, r.w - 2 * b, b}, 0, band);
@@ -390,12 +429,27 @@ gfx::Rect Painter::surface(const gfx::Rect &r, float radius, gfx::Color fill_col
         list_.shadow({r.x + 4.0f, r.y + offset * raise * 0.7f, r.w - 8.0f, r.h}, 6.0f,
                      theme_.shadow_blur, theme_.shadow.with_alpha(0.7f * raise));
         const Rect body{r.x, r.y + 2.0f * (1.0f - raise), r.w, r.h};
-        fill(body, radius, fill_color);
-        stroke(body, radius, line, edge);
+        bordered(body, radius, fill_color, line, edge);
         return body;
     }
     }
     return r;
+}
+
+Color Painter::well_middle(Color fill_color) const
+{
+    Color middle = fill_color;
+    if (theme_.style == SurfaceStyle::neumorphic)
+    {
+        const Color dark{theme_.shadow.r, theme_.shadow.g, theme_.shadow.b, 1.0f};
+        middle = gfx::mix(gfx::mix(fill_color, dark, 0.5f), shade(fill_color, 0.35f), 0.5f);
+    }
+    else if (theme_.style == SurfaceStyle::gloss)
+    {
+        middle = gfx::mix(shade(fill_color, -0.22f), shade(fill_color, 0.1f), 0.5f);
+    }
+    const Color seen = gfx::mix(theme_.page, middle, tween::clamp01(middle.a));
+    return {seen.r, seen.g, seen.b, 1.0f};
 }
 
 void Painter::well(const gfx::Rect &r, float radius, gfx::Color fill_color)
@@ -420,17 +474,21 @@ void Painter::well(const gfx::Rect &r, float radius, gfx::Color fill_color)
         return;
     }
     case SurfaceStyle::gloss:
+    {
         // An inner shadow: darker at the top, where the rim would shade it.
-        list_.gradient_rect(r, radius, shade(fill_color, -0.22f), shade(fill_color, 0.1f));
-        stroke(r, radius, theme_.border, shade(fill_color, -0.45f));
+        const Color rim = shade(fill_color, -0.45f);
+        const float in = tucked(theme_.border, rim);
+        list_.gradient_rect(r.inset(in), std::max(radius - in, 0.0f), shade(fill_color, -0.22f),
+                            shade(fill_color, 0.1f));
+        stroke(r, radius, theme_.border, rim);
         return;
+    }
     case SurfaceStyle::glass:
         list_.rounded_rect(r, radius, fill_color);
         stroke(r, radius, theme_.border, theme_.outline);
         return;
     default:
-        fill(r, radius, fill_color);
-        stroke(r, radius, theme_.border, theme_.outline);
+        bordered(r, radius, fill_color, theme_.border, theme_.outline);
         return;
     }
 }
@@ -605,8 +663,7 @@ void Painter::toggle(const gfx::Rect &r, float value, const Look &look)
     case SurfaceStyle::hard:
     case SurfaceStyle::pixel:
     case SurfaceStyle::sketch:
-        fill(thumb, thumb_radius, kWhite);
-        stroke(thumb, thumb_radius, std::min(theme_.border, 4.0f), theme_.outline);
+        bordered(thumb, thumb_radius, kWhite, std::min(theme_.border, 4.0f), theme_.outline);
         break;
     case SurfaceStyle::neumorphic:
     case SurfaceStyle::bevel:
@@ -731,8 +788,7 @@ void Painter::slider(const gfx::Rect &r, float value, const Look &look)
     case SurfaceStyle::hard:
     case SurfaceStyle::pixel:
     case SurfaceStyle::sketch:
-        fill(thumb, thumb_radius, kWhite);
-        stroke(thumb, thumb_radius, std::min(theme_.border, 4.0f), theme_.outline);
+        bordered(thumb, thumb_radius, kWhite, std::min(theme_.border, 4.0f), theme_.outline);
         break;
     case SurfaceStyle::neumorphic:
     case SurfaceStyle::bevel:
@@ -743,8 +799,7 @@ void Painter::slider(const gfx::Rect &r, float value, const Look &look)
         // White with a ring in the accent colour, on a small shadow.
         list_.shadow({thumb.x, thumb.y + 3, thumb.w, thumb.h}, thumb_radius, 7,
                      Color::rgb(0x000000, 0.28f));
-        fill(thumb, thumb_radius, kWhite);
-        stroke(thumb, thumb_radius, 3.0f, theme_.accent);
+        bordered(thumb, thumb_radius, kWhite, 3.0f, theme_.accent);
         break;
     }
     focus_ring(thumb, thumb_radius, look.focus);
@@ -858,10 +913,17 @@ void Painter::tabs(const gfx::Rect &r, std::span<const char *const> labels, floa
     focus_ring(r, boxed ? 0.0f : radius, look.focus);
 }
 
-void Painter::field(const gfx::Rect &r, std::string_view value, bool caret, const Look &look)
+void Painter::field(const gfx::Rect &r, std::string_view value, bool caret, const Look &look,
+                    std::string_view hint, float hint_size)
 {
     const float radius = std::min(theme_.radius, 12.0f);
     const float baseline = baseline_for(r.cy(), 24);
+    // The hint starts clear of the caret, which waits at the field's start.
+    const auto ask = [&](float x, Color ground)
+    {
+        if (value.empty() && !hint.empty())
+            body(hint, x + 10.0f, baseline, hint_size, readable(theme_.text_muted, ground));
+    };
     if (theme_.underline_fields)
     {
         // A line that thickens and takes the primary colour when focused.
@@ -869,6 +931,7 @@ void Painter::field(const gfx::Rect &r, std::string_view value, bool caret, cons
         list_.rounded_rect({r.x, r.y + r.h - thick, r.w, thick}, 0,
                            gfx::mix(theme_.text_muted, theme_.primary, look.focus));
         const float end = body(value, r.x + 2.0f, baseline, 24, theme_.text);
+        ask(r.x + 2.0f, theme_.surface);
         if (caret)
             list_.rounded_rect({r.x + 5.0f + end, r.cy() - 15.0f, 2.5f, 30.0f}, 0, theme_.primary);
         return;
@@ -878,6 +941,7 @@ void Painter::field(const gfx::Rect &r, std::string_view value, bool caret, cons
     well(r, radius, face);
     const Color ink = white ? on(face) : theme_.text;
     const float end = body(value, r.x + 20.0f, baseline, 24, ink);
+    ask(r.x + 20.0f, well_middle(face));
     if (caret)
         list_.rounded_rect({r.x + 23.0f + end, r.cy() - 15.0f, 2.5f, 30.0f}, 0,
                            white || theme_.style == SurfaceStyle::pixel ? ink : theme_.accent);
@@ -894,16 +958,17 @@ void Painter::chip(const gfx::Rect &r, std::string_view value, float selected, c
     // Pills are always round, whatever corner type the language uses.
     if (theme_.pill_chips)
     {
-        list_.rounded_rect(r, radius, body_color);
+        const Color edge = gfx::mix(theme_.outline, theme_.accent, selected);
+        const float in = tucked(theme_.border, edge);
+        list_.rounded_rect(r.inset(in), std::max(radius - in, 0.0f), body_color);
         if (theme_.border > 0.0f)
-            list_.bordered_rect(r, radius, kClear, theme_.border,
-                                gfx::mix(theme_.outline, theme_.accent, selected));
+            list_.bordered_rect(r, radius, kClear, theme_.border, edge);
     }
     else
     {
-        fill(r, radius, body_color);
-        stroke(r, radius, theme_.style == SurfaceStyle::hard ? theme_.border - 1.0f : theme_.border,
-               strokes ? gfx::mix(theme_.outline, theme_.accent, selected) : theme_.outline);
+        bordered(r, radius, body_color,
+                 theme_.style == SurfaceStyle::hard ? theme_.border - 1.0f : theme_.border,
+                 strokes ? gfx::mix(theme_.outline, theme_.accent, selected) : theme_.outline);
     }
     const Color ink = strokes ? gfx::mix(theme_.text_muted, theme_.accent, selected)
                               : gfx::mix(theme_.text, on(theme_.accent), selected);

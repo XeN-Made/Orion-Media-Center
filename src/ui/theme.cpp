@@ -11,7 +11,9 @@
 
 #include "ui/theme.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace hui::ui
 {
@@ -774,7 +776,7 @@ Theme uikit()
                         "Square edges, small capitals, grey text, one bright blue");
     t.surface_high = rgb(0xf8f8f8);
     t.text = rgb(0x333333);
-    t.text_muted = rgb(0x999999);
+    t.text_muted = rgb(0x7f7f7f);
     t.primary = rgb(0x1e87f0);
     t.on_secondary = rgb(0x333333);
     t.accent = rgb(0x1e87f0);
@@ -804,7 +806,7 @@ Theme materialize()
     t.page = rgb(0xfafafa);
     t.surface_high = rgb(0xe0e0e0);
     t.text = rgb(0x212121);
-    t.text_muted = rgb(0x9e9e9e);
+    t.text_muted = rgb(0x757575);
     t.primary = rgb(0x26a69a);
     t.secondary = rgb(0xee6e73);
     t.on_secondary = rgb(0xffffff);
@@ -893,7 +895,7 @@ Theme milligram()
                   "Almost nothing: thin grey rules and small purple capitals with wide tracking");
     t.surface_high = rgb(0xf4f5f6);
     t.text = rgb(0x606c76);
-    t.text_muted = rgb(0x9aa5ae);
+    t.text_muted = rgb(0x7b848b);
     t.primary = rgb(0x9b4dca);
     t.secondary = rgb(0xffffff, 0.0f);
     t.on_secondary = rgb(0x9b4dca);
@@ -974,6 +976,48 @@ std::span<const Theme> themes()
         orion(),
     };
     return kThemes;
+}
+
+float contrast_ratio(Color a, Color b)
+{
+    // The light a colour gives off, as the eye weighs it: green most, blue
+    // least. The channels are stored for a display and straightened first.
+    const auto light = [](Color c)
+    {
+        const auto linear = [](float v)
+        {
+            v = std::clamp(v, 0.0f, 1.0f);
+            return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+        };
+        return 0.2126f * linear(c.r) + 0.7152f * linear(c.g) + 0.0722f * linear(c.b);
+    };
+    const float one = light(a) + 0.05f;
+    const float two = light(b) + 0.05f;
+    return std::max(one, two) / std::min(one, two);
+}
+
+Color readable(Color ink, Color ground, float least)
+{
+    const auto seen = [ground](Color c)
+    {
+        const Color drawn = gfx::mix(ground, c, std::clamp(c.a, 0.0f, 1.0f));
+        return Color{drawn.r, drawn.g, drawn.b, 1.0f};
+    };
+    const Color drawn = seen(ink);
+    if (contrast_ratio(drawn, ground) >= least)
+        return ink;
+    const Color white = rgb(0xffffff);
+    const Color black = rgb(0x000000);
+    const Color away =
+        contrast_ratio(white, ground) >= contrast_ratio(black, ground) ? white : black;
+    constexpr int kSteps = 20;
+    for (int i = 1; i < kSteps; ++i)
+    {
+        const Color c = gfx::mix(drawn, away, static_cast<float>(i) / static_cast<float>(kSteps));
+        if (contrast_ratio(c, ground) >= least)
+            return c;
+    }
+    return away;
 }
 
 } // namespace hui::ui

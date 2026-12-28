@@ -80,6 +80,9 @@ class Painter
                       float raise, float border = -1.0f);
     // A sunken surface: tracks, fields, check boxes.
     void well(const gfx::Rect &r, float radius, gfx::Color fill);
+    // The colour half way down such a well, where a line of text lies: some
+    // styles shade it from top to bottom, and glass lets the page through.
+    gfx::Color well_middle(gfx::Color fill) const;
     // The theme's focus indicator around r, at an opacity.
     void focus_ring(const gfx::Rect &r, float radius, float amount);
     // Light spreading outward from a shape's edge; its inside stays clear.
@@ -101,7 +104,10 @@ class Painter
     // active: the selected tab's index, animated (1.4 is between tabs 1 and 2).
     void tabs(const gfx::Rect &r, std::span<const char *const> labels, float active,
               const Look &look);
-    void field(const gfx::Rect &r, std::string_view text, bool caret, const Look &look);
+    // hint: what an empty field asks for, in the muted colour; smaller than
+    // what is typed where it is long (shrink_body in components/component.hpp).
+    void field(const gfx::Rect &r, std::string_view text, bool caret, const Look &look,
+               std::string_view hint = {}, float hint_size = 24.0f);
     void chip(const gfx::Rect &r, std::string_view text, float selected, const Look &look);
     void row(const gfx::Rect &r, std::string_view text, std::string_view value, float selected,
              const Look &look);
@@ -119,6 +125,12 @@ class Painter
     static gfx::Color on(gfx::Color background);
 
   private:
+    // A fill and the border round it: the fill ends inside a border that
+    // hides it.
+    void bordered(const gfx::Rect &r, float radius, gfx::Color color, float line, gfx::Color edge);
+    // fill(), this much inside r; its notches stay where they are.
+    void fill_within(const gfx::Rect &r, float radius, gfx::Color color, float in);
+
     gfx::DrawList &list_;
     const Fonts &fonts_;
     const Theme &theme_;

@@ -60,7 +60,7 @@ and set `frame.glass = true` (see `src/concepts/themes.cpp`).
 | `slider(rect, value, look)` | Track, fill and thumb |
 | `progress(rect, value)` | Progress bar (blocks in bevelled and pixel themes) |
 | `tabs(rect, labels, active, look)` | Segmented control, boxed tabs or underlined tabs, by theme |
-| `field(rect, text, caret, look)` | Text field (a box or an underline, by theme) |
+| `field(rect, text, caret, look)` | Text field (a box or an underline, by theme); a `hint` says what an empty one asks for, set smaller with `hint_size` where it is long |
 | `chip(rect, label, selected, look)` | Chip, tag, badge |
 | `row(rect, label, value, selected, look)` | List row |
 | `focus_ring(rect, radius, amount)` | The theme's focus indicator, for your own widgets |
@@ -546,6 +546,9 @@ asset is used, and the names of those projects belong to their owners.
    `build/snapshots/NN-themes-<id>.png`.
 3. Check contrast at a distance: body text against `surface`, `on_primary`
    against `primary`, and the focus ring against both the control and the page.
+   `ui::contrast_ratio` counts it as the web's guidelines do;
+   `tests/unit/theme_ink_test.cpp` and `library_reading_test.cpp` hold every
+   theme to it, on the components and on ORION's screens.
 
 If the look needs a construction the existing styles cannot give, add a
 `SurfaceStyle` and handle it in `Painter::surface`, `well` and `focus_ring`
