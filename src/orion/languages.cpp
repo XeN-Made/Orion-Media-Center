@@ -4,6 +4,7 @@
 
 #include "orion/languages.hpp"
 
+#include "core/letters.hpp"
 #include "core/save_file.hpp"
 
 #include <algorithm>
@@ -18,6 +19,14 @@ constexpr std::size_t kMaxLanguageFile = 512u << 10;
 constexpr std::size_t kMaxLanguages = 32;
 
 } // namespace
+
+LanguageLibrary::~LanguageLibrary()
+{
+    const bool mine = std::any_of(languages_.begin(), languages_.end(),
+                                  [](const auto &have) { return have.get() == i18n::current(); });
+    if (mine)
+        i18n::use(nullptr);
+}
 
 void LanguageLibrary::read_dir(const std::string &dir)
 {
@@ -53,7 +62,7 @@ void LanguageLibrary::load(const std::string &builtin_dir, const std::string &us
     if (!user_dir.empty())
         read_dir(user_dir);
     std::sort(languages_.begin(), languages_.end(),
-              [](const auto &a, const auto &b) { return a->name < b->name; });
+              [](const auto &a, const auto &b) { return name_before(a->name, b->name); });
 }
 
 const i18n::Language *LanguageLibrary::pick(const std::string &pref,

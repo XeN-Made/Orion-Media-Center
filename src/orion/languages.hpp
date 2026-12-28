@@ -28,6 +28,12 @@ struct LanguageChoice
 class LanguageLibrary
 {
   public:
+    LanguageLibrary() = default;
+    // Text is in English again when the language it was in goes with this.
+    ~LanguageLibrary();
+    LanguageLibrary(const LanguageLibrary &) = delete;
+    LanguageLibrary &operator=(const LanguageLibrary &) = delete;
+
     void load(const std::string &builtin_dir, const std::string &user_dir);
     // The language a pref asks for: a code, or "" for the console's own
     // (system, as sys::system_language says it). A code with no file of its
