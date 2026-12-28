@@ -111,7 +111,8 @@ struct Block {
 	int ExtensionUnit;
 	int QuantizationUnitsPrev;
 
-	int Gradient[31];
+	/* ORION: a gradient may end as late as unit 47, past the 30 a block has. */
+	int Gradient[48];
 	int GradientMode;
 	int GradientStartUnit;
 	int GradientStartValue;

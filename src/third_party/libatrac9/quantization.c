@@ -1,5 +1,6 @@
 #include "quantization.h"
 #include "tables.h"
+#include "utility.h"
 #include <string.h>
 
 static void DequantizeQuantUnit(Channel* channel, int band);
@@ -24,7 +25,8 @@ static void DequantizeQuantUnit(Channel* channel, int band)
 	const int subBandIndex = QuantUnitToCoeffIndex[band];
 	const int subBandCount = QuantUnitToCoeffCount[band];
 	const double stepSize = QuantizerStepSize[channel->Precisions[band]];
-	const double stepSizeFine = QuantizerFineStepSize[channel->PrecisionsFine[band]];
+	/* ORION: a damaged song asks for up to 17, and there are steps up to 15. */
+	const double stepSizeFine = QuantizerFineStepSize[Min(channel->PrecisionsFine[band], 15)];
 
 	for (int sb = 0; sb < subBandCount; sb++)
 	{

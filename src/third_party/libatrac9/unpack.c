@@ -149,6 +149,12 @@ static At9Status ReadBandParams(Block* block, BitReaderCxt* br)
 		}
 
 		block->ExtensionUnit = BandToQuantUnitCount[block->ExtensionBand];
+
+		/* ORION: BexGroupInfo knows how to go on from units 13 to 20 only. */
+		if (block->QuantizationUnitCount < 13 || block->QuantizationUnitCount > 20)
+		{
+			return ERR_UNPACK_BAND_PARAMS_INVALID;
+		}
 	}
 	else
 	{
@@ -243,6 +249,17 @@ static void BexReadData(Channel* channel, BitReaderCxt* br, int bexBand)
 	}
 }
 
+/* ORION: a frame may leave the values as an earlier one set them. Where that
+   one meant them otherwise (a damaged song), they can be past the end of the
+   tables of this one's mode. */
+static void BexKeepData(Channel* channel, int bexBand)
+{
+	for (int i = 0; i < channel->BexValueCount; i++)
+	{
+		channel->BexValues[i] &= (1 << BexDataLengths[channel->BexMode][bexBand][i]) - 1;
+	}
+}
+
 static At9Status ReadExtensionParams(Block* block, BitReaderCxt* br)
 {
 	int bexBand = 0;
@@ -272,7 +289,14 @@ static At9Status ReadExtensionParams(Block* block, BitReaderCxt* br)
 	BexReadHeader(&block->Channels[0], br, bexBand);
 
 	block->BexDataLength = ReadInt(br, 5);
-	if (block->BexDataLength == 0) return ERR_SUCCESS;
+	if (block->BexDataLength == 0)
+	{
+		for (int i = 0; i < block->ChannelCount; i++)
+		{
+			BexKeepData(&block->Channels[i], bexBand);
+		}
+		return ERR_SUCCESS;
+	}
 	const int bexDataEnd = br->Position + block->BexDataLength;
 
 	BexReadData(&block->Channels[0], br, bexBand);

@@ -55,10 +55,11 @@ int PeekInt(BitReaderCxt* br, const int bits)
 
 	if (bits <= 25)
 	{
-		int value = buffer[byteIndex] << 24
-			| buffer[byteIndex + 1] << 16
-			| buffer[byteIndex + 2] << 8
-			| buffer[byteIndex + 3];
+		/* ORION: put together as unsigned (128 << 24 is more than an int holds). */
+		int value = (int)((unsigned int)buffer[byteIndex] << 24
+			| (unsigned int)buffer[byteIndex + 1] << 16
+			| (unsigned int)buffer[byteIndex + 2] << 8
+			| (unsigned int)buffer[byteIndex + 3]);
 
 		value &= (int)(0xFFFFFFFF >> bitIndex);
 		value >>= 32 - bits - bitIndex;
