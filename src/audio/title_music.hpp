@@ -8,6 +8,7 @@
 #include "audio/stream_ring.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -46,8 +47,13 @@ class At9Track
 
     // Takes the whole file; returns an error, or "" on success. 48 kHz only.
     std::string open(std::string data);
+    // Its own rate, whether or not it could be opened at it; 0 for no song.
+    int rate() const
+    {
+        return info_.sample_rate;
+    }
     // Decodes stereo frames into out (mono is duplicated); fewer only when
-    // the stream is broken.
+    // the stream is broken, and from there on none.
     int decode(float *out, int frames);
 
   private:
@@ -63,7 +69,21 @@ class At9Track
     std::vector<short> pcm_;       // one superframe, interleaved
     std::size_t pcm_frames_ = 0;   // frames of it decoded
     std::size_t pcm_position_ = 0; // frames of it already given out
+    bool broken_ = false;
 };
+
+// The largest song file that is read, for a title's music.
+constexpr std::size_t kSongFile = 32u << 20;
+
+// Whether a file plays as a title's music. Asked before a song the player
+// chose is kept: "new music" that is never heard says nothing of why.
+enum class SongCheck : std::uint8_t
+{
+    plays,
+    rate,   // a song, but not one at 48 kHz
+    broken, // neither ATRAC9 nor Vorbis, or damaged
+};
+SongCheck check_song(const std::string &file);
 
 // The gain that brings a song's opening (interleaved stereo samples) to the
 // loudness a title's song plays at, a little over ORION's playlist. The

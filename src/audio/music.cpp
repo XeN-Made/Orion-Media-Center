@@ -9,9 +9,11 @@
 #include "third_party/stb/vorbis.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 namespace hui::audio
@@ -24,12 +26,12 @@ namespace
 // slider in Settings.
 constexpr float kBaseGain = 0.4f;
 constexpr float kDuckSeconds = 2.5f;
-constexpr float kDuckGain = 0.5f;     // -6 dB
-constexpr float kLowGain = 0.12f;     // under a title's own song
-constexpr float kGapSeconds = 1.5f;   // quiet breath between songs
-constexpr std::size_t kAhead = 32768; // frames kept buffered (~0.7 s)
-constexpr int kChunk = 2048;          // frames decoded per step
-constexpr std::size_t kMaxSongs = 64;
+constexpr float kDuckGain = 0.5f;        // -6 dB
+constexpr float kLowGain = 0.12f;        // under a title's own song
+constexpr float kGapSeconds = 1.5f;      // quiet breath between songs
+constexpr std::size_t kAhead = 32768;    // frames kept buffered (~0.7 s)
+constexpr int kChunk = 2048;             // frames decoded per step
+constexpr std::size_t kMaxSongs = 10000; // names alone are kept, so this is an end, no limit
 // What the decoder may be given to open a song, over the song's own size. Its
 // texts are in the file, so they are no longer than it, and its tables took
 // about 200 KiB for every song tried (third_party/stb/vorbis.c has the reason
@@ -49,6 +51,17 @@ bool comment_value(const stb_vorbis_comment &comments, const char *key, unsigned
         }
     }
     return false;
+}
+
+// "Song.OGG" is one too: a PC writes the end of a name as it likes.
+bool is_ogg(const std::string &name)
+{
+    constexpr std::string_view kEnd = ".ogg";
+    if (name.size() <= kEnd.size())
+        return false;
+    const std::string_view end = std::string_view(name).substr(name.size() - kEnd.size());
+    return std::equal(end.begin(), end.end(), kEnd.begin(), [](char a, char b)
+                      { return std::tolower(static_cast<unsigned char>(a)) == b; });
 }
 
 // splitmix64: the shuffle needs no cryptographic quality, just a fresh order.
@@ -77,6 +90,7 @@ std::string MusicTrack::open(std::string data)
     if (vorbis_ == nullptr)
         return "not a Vorbis stream (error " + std::to_string(error) + ")";
     const stb_vorbis_info info = stb_vorbis_get_info(vorbis_);
+    rate_ = static_cast<int>(info.sample_rate);
     if (info.sample_rate != static_cast<unsigned>(kSampleRate))
         return "sample rate " + std::to_string(info.sample_rate) + " (need 48000)";
     if (info.channels < 1 || info.channels > 2)
@@ -94,7 +108,7 @@ std::string MusicTrack::open(std::string data)
     {
         loop_start_ = start;
         if (comment_value(comments, "LOOPLENGTH", &length) && length > 0)
-            loop_end_ = std::min(total, start + length);
+            loop_end_ = start + std::min(total - start, length);
     }
     return {};
 }
@@ -168,8 +182,7 @@ int MusicPlayer::init(Mixer &mixer, const std::vector<std::string> &directories,
     {
         for (const std::string &name : save::list_files(directory))
         {
-            if (name.size() > 4 && name.compare(name.size() - 4, 4, ".ogg") == 0 &&
-                songs.size() < kMaxSongs)
+            if (is_ogg(name) && songs.size() < kMaxSongs)
                 songs.emplace_back(directory + "/" + name, name.substr(0, name.size() - 4));
         }
     }

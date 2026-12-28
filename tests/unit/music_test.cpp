@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -112,6 +113,36 @@ TEST(MusicTrack, ReadsLoopCommentsAndLoopsForever)
     for (float s : out)
         loudest = std::max(loudest, std::fabs(s));
     EXPECT_GT(loudest, 0.08f); // ffmpeg's test sine peaks at 1/8
+}
+
+// A loop said to be longer than numbers go ends with the song. Its end came
+// before its start, and the song was over as it began.
+TEST(MusicTrack, ALoopEndsWithItsSong)
+{
+    std::string song = fixture("puzzle_calm_02.ogg");
+    const std::size_t vendor = comment_header(song);
+    const std::size_t end = vendor + 4 + get32(song, vendor);
+    ASSERT_LT(end, song.size());
+    // Its comments written anew over the vendor's text and what follows,
+    // with the bit that ends them; the rest of the packet is passed over.
+    std::string comments(4, '\0'); // no vendor
+    const auto add = [&comments](const std::string &text)
+    {
+        std::string size(4, '\0');
+        put32(size, 0, static_cast<std::uint32_t>(text.size()));
+        comments += size + text;
+    };
+    comments += std::string("\x02\0\0\0", 4);
+    add("LOOPSTART=12000");
+    add("LOOPLENGTH=4294955297"); // 1 past the largest number, from 12000
+    comments += '\x01';
+    song.replace(vendor, comments.size(), comments);
+    MusicTrack track;
+    ASSERT_EQ(track.open(song), "");
+    EXPECT_EQ(track.loop_start(), 12000u);
+    EXPECT_EQ(track.loop_end(), 48000u);
+    std::vector<float> out(48000 * 2);
+    EXPECT_EQ(track.decode(out.data(), 48000), 48000);
 }
 
 TEST(MusicTrack, DuplicatesMonoAndRejectsOtherRates)
@@ -350,6 +381,31 @@ TEST(MusicPlayer, ASongThatCannotBePlayedLeavesThePlaylist)
     ASSERT_GE(heard.size(), 5u);
     for (std::size_t i = 0; i < heard.size(); ++i)
         EXPECT_EQ(heard[i], playable[i % playable.size()]) << "song " << i;
+}
+
+// Every song of the player's own folder is in the list, however many there
+// are and whatever capitals a PC gave their names: it ended at the 64th.
+TEST(MusicPlayer, TakesEverySongOfAFolder)
+{
+    const std::string folder = ::testing::TempDir() + "hui-music-many";
+    ASSERT_TRUE(hui::save::ensure_directory(folder));
+    std::vector<std::string> names;
+    for (int i = 0; i < 200; ++i)
+        names.push_back("song-" + std::to_string(i) + ".ogg");
+    names.emplace_back("LOUD.OGG");
+    names.emplace_back("cover.png");
+    for (const std::string &name : names)
+        ASSERT_TRUE(hui::save::write_atomic(folder + "/" + name, "a song").empty());
+    Mixer mixer;
+    MusicPlayer player;
+    EXPECT_EQ(player.init(mixer, {kMusic, folder}, 7), 4 + 201);
+    const std::vector<std::string> &list = player.playlist();
+    EXPECT_EQ(std::count(list.begin(), list.end(), "LOUD"), 1);
+    EXPECT_EQ(std::count(list.begin(), list.end(), "song-199"), 1);
+    EXPECT_EQ(std::count(list.begin(), list.end(), "cover"), 0);
+    for (const std::string &name : names)
+        std::remove((folder + "/" + name).c_str());
+    std::remove(folder.c_str());
 }
 
 // With nothing playable the list empties, and the player falls silent

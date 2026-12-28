@@ -27,6 +27,11 @@ class MusicTrack
 
     // Takes the whole file; returns an error, or "" on success. 48 kHz only.
     std::string open(std::string data);
+    // Its own rate, whether or not it could be opened at it; 0 for no song.
+    int rate() const
+    {
+        return rate_;
+    }
     void set_looping(bool looping)
     {
         looping_ = looping;
@@ -48,6 +53,7 @@ class MusicTrack
     std::string data_;
     stb_vorbis *vorbis_ = nullptr;
     int channels_ = 0;
+    int rate_ = 0;
     bool looping_ = true;
     unsigned position_ = 0; // sample frames decoded so far
     unsigned loop_start_ = 0;
@@ -64,7 +70,7 @@ class MusicPlayer
   public:
     MusicPlayer();
 
-    // Lists the songs in directory (*.ogg, in a shuffled order from seed) and
+    // Lists the songs in directory (.ogg files, in a shuffled order from seed) and
     // attaches the music stream to the mixer (call before the audio thread
     // starts). Returns how many songs were found.
     int init(Mixer &mixer, const std::string &directory, std::uint64_t seed);
@@ -77,6 +83,10 @@ class MusicPlayer
     // Lowers it for as long as a title's own song plays over it
     // (audio/title_music.hpp), and brings it back.
     void set_lowered(bool lowered);
+    bool lowered() const
+    {
+        return lowered_;
+    }
     // Ends the song playing now; the next one starts after the usual breath
     // (what is already decoded, under a second, still plays).
     void skip();

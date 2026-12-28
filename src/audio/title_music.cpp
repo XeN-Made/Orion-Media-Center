@@ -31,7 +31,10 @@ constexpr float kFadeIn = 0.6f;
 constexpr float kFadeOut = 0.25f;
 constexpr std::size_t kAhead = 12288; // frames kept buffered (~0.25 s): a switch is quick
 constexpr int kChunk = 1024;
-constexpr std::size_t kMaxFile = 16u << 20;
+// The ATRAC9 decoder is told no size: it takes what a frame says of itself at
+// its word, and looks some bytes ahead. A damaged song's last frame may so
+// ask for more than there is, but no more than this.
+constexpr std::size_t kPastTheEnd = 64u << 10;
 
 std::uint32_t u32(std::string_view bytes, std::size_t at)
 {
@@ -88,13 +91,36 @@ bool parse_at9(std::string_view file, At9Info *info, std::string *error)
         }
         at = body + size + (size & 1);
     }
-    if (!format || info->data_size == 0 || info->block_align <= 0 || info->channels < 1 ||
+    // Less than one block is no song either: there is nothing to decode.
+    if (!format || info->block_align <= 0 ||
+        info->data_size < static_cast<std::size_t>(info->block_align) || info->channels < 1 ||
         info->channels > 2)
     {
         *error = format ? "no ATRAC9 audio in it" : "no format chunk";
         return false;
     }
     return true;
+}
+
+SongCheck check_song(const std::string &file)
+{
+    std::string error;
+    int rate = 0;
+    if (file.compare(0, 4, "OggS") == 0)
+    {
+        MusicTrack track;
+        error = track.open(file);
+        rate = track.rate();
+    }
+    else
+    {
+        At9Track track;
+        error = track.open(file);
+        rate = track.rate();
+    }
+    if (error.empty())
+        return SongCheck::plays;
+    return rate != 0 && rate != kSampleRate ? SongCheck::rate : SongCheck::broken;
 }
 
 At9Track::~At9Track()
@@ -111,6 +137,7 @@ std::string At9Track::open(std::string data)
         return error;
     if (info_.sample_rate != kSampleRate)
         return "ATRAC9 at " + std::to_string(info_.sample_rate) + " Hz (48000 only)";
+    data_.append(kPastTheEnd, '\0');
     decoder_ = Atrac9GetHandle();
     if (decoder_ == nullptr || Atrac9InitDecoder(decoder_, info_.config) != 0)
         return "the ATRAC9 decoder refused its config";
@@ -127,6 +154,8 @@ std::string At9Track::open(std::string data)
 
 bool At9Track::next_superframe()
 {
+    if (broken_)
+        return false;
     if (position_ + static_cast<std::size_t>(info_.block_align) > info_.data_size)
         position_ = 0; // the song loops from its start
     // A superframe is several frames; each call decodes one and says how
@@ -143,7 +172,12 @@ bool At9Track::next_superframe()
                              static_cast<std::size_t>(frame * frame_samples_ * info_.channels),
                          &used) != 0 ||
             used <= 0)
+        {
+            // The decoder is left half way through a frame that made no
+            // sense, with what it said of itself: it is not asked again.
+            broken_ = true;
             return false;
+        }
         offset += static_cast<std::size_t>(used);
     }
     position_ += static_cast<std::size_t>(info_.block_align);
@@ -245,7 +279,7 @@ bool TitleMusic::open(const std::string &path)
     ogg_.reset();
     opened_ = path;
     std::string data;
-    if (!save::read_file(path, &data, kMaxFile) || data.size() < 12)
+    if (!save::read_file(path, &data, kSongFile) || data.size() < 12)
     {
         error_ = "cannot read " + path;
         return false;
@@ -333,8 +367,11 @@ void TitleMusic::pump(float dt)
         const int got = decode(buffer_.data(), room);
         if (got <= 0)
         {
+            // It breaks off here: the playlist comes back.
             at9_.reset();
             ogg_.reset();
+            if (playlist_ != nullptr)
+                playlist_->set_lowered(false);
             break;
         }
         ring_.write(buffer_.data(), static_cast<std::size_t>(got));
