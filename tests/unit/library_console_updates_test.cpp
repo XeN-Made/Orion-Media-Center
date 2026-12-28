@@ -472,6 +472,60 @@ TEST_F(ConsoleUpdates, WhatOpensByItselfWaitsForTheLibrary)
     }
 }
 
+// What changed since a version they never had is nothing to a new player, whom
+// the setup shows around: the page came up over the library as soon as the
+// setup was done or skipped. It waits for a player who had an older ORION, and
+// comes once.
+TEST_F(ConsoleUpdates, OnlyWhoHadAnOlderOrionIsToldWhatIsNew)
+{
+    const std::string news = "A lantern in the hall";
+    write(app_ + "/assets/whats-new.txt",
+          std::string("# ") + kThis + "\n" + news + " | It is lit at night\n");
+    releases(kThis);
+    serve();
+    library_.offer_setup = true;
+    for (const bool skipped : {true, false})
+    {
+        SCOPED_TRACE(skipped ? "skipped" : "to its end");
+        hui::orion::LibraryPrefs prefs;
+        prefs.setup_done = false;
+        auto design = show(prefs);
+        send(*design, idle(), 3.0f);
+        ASSERT_TRUE(says(*design, "Set up ORION")) << screen(*design);
+        if (skipped)
+        {
+            for (int row = 0; row < 4; ++row)
+                send(*design, nav(Direction::down));
+            send(*design, press(Action::confirm));
+        }
+        for (int step = 0; step < 12 && says(*design, "Set up ORION"); ++step)
+            send(*design, press(Action::page_next), 0.5f);
+        send(*design, idle(), 5.0f);
+        EXPECT_FALSE(says(*design, "Set up ORION")) << screen(*design);
+        EXPECT_FALSE(says(*design, news)) << screen(*design);
+        EXPECT_TRUE(saved().setup_done);
+        EXPECT_EQ(saved().whats_new_seen, kThis);
+        design = show(saved()); // the next start
+        send(*design, idle(), 5.0f);
+        EXPECT_FALSE(says(*design, "Set up ORION")) << screen(*design);
+        EXPECT_FALSE(says(*design, news)) << screen(*design);
+    }
+    for (const char *seen : {"", "01.202.000"})
+    {
+        SCOPED_TRACE(std::string("last saw ") + seen);
+        hui::orion::LibraryPrefs prefs;
+        prefs.setup_done = true;
+        prefs.whats_new_seen = seen;
+        auto design = show(prefs);
+        ASSERT_TRUE(until(*design, [&]() { return says(*design, news); })) << screen(*design);
+        send(*design, press(Action::back));
+        EXPECT_FALSE(says(*design, news)) << screen(*design);
+        design = show(saved());
+        send(*design, idle(), 5.0f);
+        EXPECT_FALSE(says(*design, news)) << screen(*design);
+    }
+}
+
 // What is asked is over a note that is up: a menu, and a question.
 TEST_F(ConsoleUpdates, AMenuAndAQuestionStayOverANote)
 {

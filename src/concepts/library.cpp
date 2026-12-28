@@ -1250,6 +1250,9 @@ class Library final : public app::Concept
         if (setup_pending_)
         {
             setup_pending_ = false;
+            // It shows a new player around. What changed since a version they
+            // never had would else come up over the library once it is done.
+            count_as_seen(whats_new_notes());
             setup_.open(look_, prefs_, feedback);
         }
         poll_preview(feedback);
@@ -1309,14 +1312,8 @@ class Library final : public app::Concept
                                       prefs_.setup_done))
                 whats_new_.open(notes, feedback);
             // Seen, or nothing to see (a new install): not asked again for it.
-            // Only for this version's notes: a test build still numbered as
-            // the last release must not mark the next one's notes seen.
-            if (!notes.version.empty() && notes.version == context_.version &&
-                prefs_.whats_new_seen != notes.version)
-            {
-                prefs_.whats_new_seen = notes.version;
+            if (count_as_seen(notes))
                 save_prefs();
-            }
         }
         follow_drive_space();
         // The console's free space for the header: the last answer at once,
@@ -5412,6 +5409,17 @@ class Library final : public app::Concept
             save::read_file("assets/whats-new.txt", &text, 256u << 10))
             orion::parse_whats_new(text, &notes);
         return notes;
+    }
+    // These notes do not come up by themselves any more; false when they did
+    // not before. Only this version's: a test build still numbered as the last
+    // release must not mark the next one's notes seen.
+    bool count_as_seen(const orion::WhatsNewNotes &notes)
+    {
+        if (notes.version.empty() || notes.version != context_.version ||
+            prefs_.whats_new_seen == notes.version)
+            return false;
+        prefs_.whats_new_seen = notes.version;
+        return true;
     }
 
     // ---- RomM (orion/romm.hpp) ----
