@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -309,6 +310,141 @@ class ToolTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, expected, label)
+
+    def package_check(self, sandbox, *places, user):
+        """The check run by that user, in a copy of the repository in `sandbox`."""
+        (sandbox / "tools").mkdir(exist_ok=True)
+        shutil.copy2(ROOT / "tools/package-check.py", sandbox / "tools")
+        return subprocess.run(
+            ["python3", str(sandbox / "tools/package-check.py"), *map(str, places)],
+            env={**os.environ, "HOME": f"/home/{user}", "LOGNAME": user, "USER": user},
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_package_check_finds_whose_pc_a_build_was_made_on(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Path(directory)
+            app = sandbox / "dist/PPSA12345"
+            (app / "assets").mkdir(parents=True)
+            archive = sandbox / "dist/PPSA12345.zip"
+            holds = {
+                # As the compiler left it, between other bytes.
+                "eboot.bin": b"\x7fELF\x00/home/lantern-keeper/orion/src/a.c\x00\xff"
+                             b"/home/runner/openssl/b.c\x00",
+                "assets/notes.txt": b"Drawn by Lantern-Keeper\n",
+                "assets/lantern-keeper.png": b"a picture",
+                "assets/lang.txt": b"The lantern-keepers of /home/lantern-keepers2/a\n",
+            }
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as target:
+                for name, data in holds.items():
+                    (app / name).write_bytes(data)
+                    target.writestr(f"PPSA12345/{name}", data)
+            for place, inside in ((app, ""), (archive, "PPSA12345/")):
+                result = self.package_check(sandbox, place, user="lantern-keeper")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                found = [line.split(": ", 1)[1] for line in result.stdout.splitlines()[:-1]]
+                self.assertEqual(sorted(found), sorted([
+                    f"{inside}eboot.bin: <home>/orion/src/a.c",
+                    f"{inside}assets/notes.txt: <user>",
+                    f"{inside}assets/<user>.png: <user>.png",
+                ]))
+                self.assertIn("3 to put right", result.stdout)
+                self.assertNotIn("lantern", (result.stdout + result.stderr).lower())
+            # Another PC's build of the same: these names are nobody's there.
+            result = self.package_check(sandbox, app, archive, user="tide-watcher")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("8 files", result.stdout)
+
+    def test_package_check_knows_a_name_from_a_word(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Path(directory)
+            app = sandbox / "app"
+            app.mkdir()
+            program = app / "eboot.bin"
+            # A short name is a word, and turns up by chance: only a folder of it counts.
+            program.write_bytes(b"a kit of parts\x00kit\x00/home/kitchen/a.c\x00")
+            self.assertEqual(self.package_check(sandbox, app, user="kit").returncode, 0)
+            for path, shown in ((b"C:\\Users\\Kit\\a.c", "<user>\\a.c"),
+                                (b"/home/kit/a.c", "<home>/a.c")):
+                program.write_bytes(b"\x01" + path + b"\x00")
+                result = self.package_check(sandbox, app, user="kit")
+                self.assertEqual(result.returncode, 1, path)
+                self.assertIn(f"eboot.bin: {shown}\n", result.stdout)
+            # A name many PCs share says nothing; the folder it was built in does.
+            program.write_bytes(b"/home/runner/openssl/a.c\x00")
+            self.assertEqual(self.package_check(sandbox, app, user="runner").returncode, 0)
+            program.write_bytes(f"-I{sandbox.resolve()}/src/a.hpp".encode())
+            result = self.package_check(sandbox, app, user="runner")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("eboot.bin: <repository>/src/a.hpp\n", result.stdout)
+            # Nothing looked at is nothing proved.
+            program.write_bytes(b"a kit of parts")
+            result = self.package_check(sandbox, app, sandbox / "app.zip", user="kit")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("app.zip: nothing to look through", result.stdout)
+            self.assertEqual(self.package_check(sandbox, user="kit").returncode, 2)
+        # The release check looks at both: what is copied and what is published.
+        release = (ROOT / "tools/release-check.sh").read_text(encoding="utf-8")
+        check = '\nstep names python3 tools/package-check.py "dist/$title" "dist/$title.zip"\n'
+        self.assertLess(release.index("\nstep build make\n"), release.index(check))
+
+    def test_app_names_its_source_files_from_the_repository_on(self):
+        compiler = shutil.which("clang-18") or shutil.which("clang")
+        if not compiler:
+            self.skipTest("Clang is required")
+        with tempfile.TemporaryDirectory(prefix="a folder ") as directory:
+            sandbox = Path(directory)
+            for folder in ("tooling", "src"):
+                (sandbox / folder).mkdir()
+            shutil.copy2(ROOT / "tooling/prospero-clang18", sandbox / "tooling")
+            source = sandbox / "src/named.c"
+            source.write_text("const char *const name = __FILE__;\n", encoding="utf-8")
+            built = sandbox / "named.o"
+            result = subprocess.run(
+                ["sh", str(sandbox / "tooling/prospero-clang18"), "-O2", "-c", str(source),
+                 "-o", str(built)],
+                env={**os.environ, "PS5_CLANG": compiler, "PS5_PAYLOAD_SDK": str(sandbox / "sdk"),
+                     "USE_CCACHE": "0"},
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"src/named.c\0", built.read_bytes())
+            self.assertNotIn(directory.encode(), built.read_bytes())
+
+    def test_payloads_name_their_source_files_from_the_repository_on(self):
+        scripts = sorted((ROOT / "payload").glob("*/build.sh"))
+        self.assertGreaterEqual(len(scripts), 6)
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Path(directory)
+            sdk = sandbox / "sdk"
+            compiler = sdk / "bin/prospero-clang"
+            compiler.parent.mkdir(parents=True)
+            compiler.write_text(
+                "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > \"$ASKED\"\n", encoding="utf-8"
+            )
+            compiler.chmod(0o755)
+            # One of them looks for its library first.
+            for name in ("lib/libsqlite3.a", "include/sqlite3.h"):
+                file = sandbox / "sysroot/user/homebrew" / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            for script in scripts:
+                name = script.parent.name
+                asked = sandbox / f"{name}.txt"
+                needs = [str(sandbox / "sysroot")] if name == "playtime" else []
+                result = subprocess.run(
+                    ["bash", str(script), str(sdk), *needs, str(sandbox / f"out/{name}.elf")],
+                    env={**os.environ, "ASKED": str(asked)},
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"-ffile-prefix-map={ROOT}=.", asked.read_text().splitlines(), name)
 
     def test_native_writer_anchors_relro_and_checks_load_congruence(self):
         source = (ROOT / "tooling/native/sce_module_writer.cpp").read_text(

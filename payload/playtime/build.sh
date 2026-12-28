@@ -28,5 +28,6 @@ homebrew="$sysroot/user/homebrew"
     exit 2
 }
 mkdir -p "$(dirname -- "$output")"
-"$compiler" -Wall -Wextra -Werror -O2 -I"$homebrew/include" -o "$output" "$here/main.c" \
-    "$homebrew/lib/libsqlite3.a" -lkernel_sys
+# No name of a source file says where on this PC it is (tooling/prospero-clang18).
+"$compiler" -Wall -Wextra -Werror -O2 "-ffile-prefix-map=${here%/payload/*}=." \
+    -I"$homebrew/include" -o "$output" "$here/main.c" "$homebrew/lib/libsqlite3.a" -lkernel_sys

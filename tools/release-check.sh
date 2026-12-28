@@ -9,9 +9,9 @@
 # yet) and is the one assets/whats-new.txt describes; the working tree has
 # nothing uncommitted; the tests pass, also under the race checker; the
 # inputs that once found a fault (tests/fuzz/found) find none; the PS5 build
-# and lint pass; the music meets its loudness rules. It changes nothing, tags
-# nothing and pushes nothing. One line a check, then the verdict; exit status
-# 1 if any failed.
+# and lint pass, and nothing in the build names the PC it was made on; the
+# music meets its loudness rules. It changes nothing, tags nothing and pushes
+# nothing. One line a check, then the verdict; exit status 1 if any failed.
 
 set -uo pipefail
 
@@ -38,6 +38,7 @@ step() { # step <name> <command...>
 }
 
 version=$(python3 -c 'import json; print(json.load(open("sce_sys/param.json"))["contentVersion"])')
+title=$(python3 -c 'import json; print(json.load(open("sce_sys/param.json"))["titleId"])')
 described=$(sed -n '1s/^# *//p' assets/whats-new.txt | tr -d '\r')
 last_tag=$(git tag --list '[0-9][0-9].[0-9][0-9][0-9].[0-9][0-9][0-9]' --sort=-version:refname |
     head -n 1)
@@ -66,6 +67,8 @@ step races make test-race
 # once, the ones that found a fault among them.
 step found env FUZZ_SECONDS=0 make fuzz
 step build make
+# This build is the one that is published, so it must not say whose PC this is.
+step names python3 tools/package-check.py "dist/$title" "dist/$title.zip"
 step lint make lint
 step music python3 tools/audio-check.py
 

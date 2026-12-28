@@ -21,5 +21,6 @@ export PS5_PAYLOAD_SDK="$sdk"
     exit 2
 }
 mkdir -p "$(dirname -- "$output")"
-"$compiler" -Wall -Wextra -Werror -O2 -o "$output" "$here/main.c" "$here/smb_server.c" \
-    "$here/smb_crypto.c" -lkernel_sys
+# No name of a source file says where on this PC it is (tooling/prospero-clang18).
+"$compiler" -Wall -Wextra -Werror -O2 "-ffile-prefix-map=${here%/payload/*}=." \
+    -o "$output" "$here/main.c" "$here/smb_server.c" "$here/smb_crypto.c" -lkernel_sys

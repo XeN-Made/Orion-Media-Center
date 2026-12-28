@@ -18,6 +18,10 @@ if [ -z "$compiler" ]; then
     echo "clang-18 was not found; set PS5_CLANG to the Clang 18 executable." >&2
     exit 2
 fi
+# assert() writes the name of its source file into the program, with the folder
+# it is in: the home folder, and so the user name, of whoever builds ORION. The
+# names start at the repository instead.
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 
 set -- \
     -target x86_64-sie-ps5 \
@@ -26,6 +30,7 @@ set -- \
     -isystem "$sdk_root/target/include/c++/v1" \
     -isystem "$sdk_root/target/include" \
     -fno-stack-protector -fno-plt -femulated-tls \
+    "-ffile-prefix-map=$root=." \
     "$@"
 
 if [ "${USE_CCACHE:-0}" != 0 ]; then
