@@ -141,7 +141,7 @@ InputFrame InputTracker::update(std::span<const PadSample> samples, std::uint64_
     // shorter than a frame still fires through the accumulated press edge.
     Direction current = direction_from_actions(held_);
     bool from_stick = false;
-    if (current == Direction::none && connected_ && have_state_)
+    if (current == Direction::none && connected_ && have_state_ && usable_)
     {
         current = stick_direction(last_);
         from_stick = current != Direction::none;

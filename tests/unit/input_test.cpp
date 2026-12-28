@@ -120,6 +120,28 @@ TEST(Input, InterceptOrDisconnectReleasesEverythingAndLosesFocus)
     EXPECT_FALSE(frame.connected);
 }
 
+// The stick still held over as the system's menu opens: ORION is told of
+// nothing until it closes, so its focus stays. It went on behind the menu.
+TEST(Input, AStickHeldAsTheOverlayOpensMovesNothing)
+{
+    InputTracker tracker;
+    const std::vector<PadSample> held = {sample(0, 250, 128)};
+    EXPECT_EQ(tracker.update(held, 0).nav, Direction::right);
+    const std::vector<PadSample> overlay = {sample(bits::kIntercepted, 250, 128)};
+    std::uint64_t now = 0;
+    int moves = 0;
+    for (int frame = 0; frame < 120; ++frame)
+        moves += tracker.update(overlay, now += 16667).nav != Direction::none ? 1 : 0;
+    EXPECT_EQ(moves, 0);
+    // Nor when no more is heard of the controller at all.
+    for (int frame = 0; frame < 120; ++frame)
+        moves += tracker.update({}, now += 16667).nav != Direction::none ? 1 : 0;
+    EXPECT_EQ(moves, 0);
+    // The menu closes, and it is held over to this day: one step, as anew.
+    EXPECT_EQ(tracker.update(held, now += 16667).nav, Direction::right);
+    EXPECT_EQ(tracker.update(held, now += 16667).nav, Direction::none);
+}
+
 TEST(Input, FocusLostFiresOnceWhileOverlayOwnsInput)
 {
     InputTracker tracker;
