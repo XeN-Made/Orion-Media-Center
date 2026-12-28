@@ -122,6 +122,60 @@ std::string fit_label(const Painter &paint, std::string_view text, float size, f
 std::string fit_text(std::string_view text, float width,
                      const std::function<float(std::string_view)> &measure);
 std::string fit_body(const Painter &paint, std::string_view text, float size, float width);
+// The other way round, for a text whose end says more than its beginning (a
+// path): characters come off the front, and "..." stands there for them.
+std::string fit_end(std::string_view text, float width,
+                    const std::function<float(std::string_view)> &measure);
+// And for one that says something at both ends (a file's name: what it is,
+// and its version): "..." stands in the middle.
+std::string fit_middle(std::string_view text, float width,
+                       const std::function<float(std::string_view)> &measure);
+// The name of one thing among others of that name: what it ends in, in
+// brackets, tells which it is ("Quiet Bay (Disc 2)", "Moor Lane (Europe)
+// (Rev 1)"), so "..." stands before them. Where that would leave too little
+// of the name only the last brackets stay, or none: the end is cut then, as
+// fit_text cuts it.
+std::string fit_name(std::string_view name, float width,
+                     const std::function<float(std::string_view)> &measure);
+std::string fit_name(const Painter &paint, std::string_view name, float size, float width);
+// For a text with a name in it and something after that says more
+// ("Installing <a game>  ·  1.2 GB of 31.8 GB"): only `part`, the name, is
+// cut, and the words around it stay. A text the part is not in, or whose
+// other words leave it no room, is cut at its end. `cut` is how the part is
+// cut: fit_name for the name of one thing, fit_text for several in a row.
+using TextCut = std::string (*)(std::string_view text, float width,
+                                const std::function<float(std::string_view)> &measure);
+std::string fit_part(std::string_view text, std::string_view part, float width,
+                     const std::function<float(std::string_view)> &measure, TextCut cut = fit_text);
+// The same for a measure that does not add up letter by letter (the lines a
+// text takes once it is wrapped): the longest start of `part`, a name, with
+// which the whole measures no more than `most`; the brackets it ends in stay,
+// as fit_name has it. A text the part is not in stays as it is.
+std::string shorten_part(std::string_view text, std::string_view part, float most,
+                         const std::function<float(std::string_view)> &measure);
+// A name as a paragraph of at most `max_lines` lines. One they cannot hold is
+// cut like that too, and `truncated` says so.
+ParagraphLines name_lines(const FontRef &font, std::string_view name, float size, float width,
+                          int max_lines);
+// The first `count` characters of a name, whole UTF-8 characters only.
+std::string first_letters(std::string_view name, std::size_t count);
+
+// The size at which a text fits a width: its own where it does, else a little
+// less, never under three quarters of it or 15. Labels that stand together
+// all take the smallest of theirs.
+float label_size_for(const Painter &paint, std::string_view text, float size, float width);
+float body_size_for(const Painter &paint, std::string_view text, float size, float width);
+
+// Text in the room it has: a little smaller where it is too long (another
+// language, a wider face), and cut only where that is not enough. Draw `text`
+// at `size`, on the baseline it would have had.
+struct FittedText
+{
+    std::string text;
+    float size = 0.0f;
+};
+FittedText shrink_label(const Painter &paint, std::string_view text, float size, float width);
+FittedText shrink_body(const Painter &paint, std::string_view text, float size, float width);
 
 // ---- the focus highlight ---------------------------------------------------
 

@@ -436,10 +436,17 @@ void CoachMark::draw(Canvas &canvas) const
     const float line = std::max(theme.border, 0.0f);
     const float tip_x = laid.at.tip_x + dx;
     const float tip_y = laid.at.tip_y + dy;
-    if (line > 0.0f)
+    // With no room on any side the bubble lies over what it is about, and
+    // has nothing to point at.
+    const bool points = laid.at.placement == TooltipPlacement::above   ? tip_y <= hole.y
+                        : laid.at.placement == TooltipPlacement::below ? tip_y >= hole.y + hole.h
+                        : laid.at.placement == TooltipPlacement::left  ? tip_x <= hole.x
+                                                                       : tip_x >= hole.x + hole.w;
+    if (points && line > 0.0f)
         draw_pointer(list, theme, laid.at.placement, tip_x, tip_y, style.pointer,
                      opaque_over(fill, theme.outline));
     draw_overlay_panel(canvas, theme, box, false);
+    if (points)
     {
         // The pointer again in the panel's colour, moved in by the stroke.
         const float inward = line * 1.6f;

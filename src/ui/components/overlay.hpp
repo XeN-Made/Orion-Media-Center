@@ -55,7 +55,8 @@ float heading_width(const Canvas &canvas, const Theme &theme, std::string_view t
 // Text broken into at most max_lines lines no wider than width, in the face
 // Painter::body / Painter::heading / Painter::label uses. A '\n' forces a
 // break; a word wider than a line goes on over the next ones, a path after a
-// slash where it can; the last line ends in "..." when text was left over.
+// slash where it can; a short group in brackets ("(Disc 2)") stays together;
+// the last line ends in "..." when text was left over.
 std::vector<std::string> wrap_body(const Painter &paint, std::string_view text, float size,
                                    float width, int max_lines);
 std::vector<std::string> wrap_heading(const Canvas &canvas, const Theme &theme,

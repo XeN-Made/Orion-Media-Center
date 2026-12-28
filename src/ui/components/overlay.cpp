@@ -126,6 +126,9 @@ std::vector<std::string> wrap_text(std::string_view text, float width, int max_l
         std::size_t end = text.find_first_of(" \n", at);
         if (end == std::string_view::npos)
             end = text.size();
+        if (const std::size_t group = gfx::group_end(text, at);
+            group > end && measure(text.substr(at, group - at)) <= width)
+            end = group;
         std::string_view word = text.substr(at, end - at);
         if (!line.empty())
         {

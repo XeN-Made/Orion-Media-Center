@@ -568,7 +568,23 @@ Rectangles come from the layout helpers (`ui::Row`, `ui::Column`,
   screen position, and the standard soft refusal (quiet error, short rumble,
   shake, silent on a held direction).
 - **`ui::fit_label`** / **`ui::fit_body`**: text cut to a width in the
-  theme's faces.
+  theme's faces. **`ui::fit_end`** keeps the end instead of the beginning,
+  for a path; **`ui::fit_middle`** keeps both and cuts between them, for a
+  file's name; **`ui::fit_name`** cuts before the brackets a name ends in
+  ("Quiet... (Disc 2)"), which tell it from the others of its name: cards,
+  lists and sheets write their titles with it; **`ui::fit_part`** cuts only
+  the name in a text, where the end says how far something is.
+- **`ui::shorten_part`**: the same for a text that wraps, measured by the
+  lines it takes; words that follow the name stay. **`ui::name_lines`** is a
+  name alone as a paragraph.
+- **`ui::shrink_label`** / **`ui::shrink_body`**: text for a place whose words
+  the player must be able to read whole. It is written a little smaller where
+  another language or a wide face makes it too long, and cut only where three
+  quarters of its size are still too much. For words that stand together, take
+  the smallest `ui::label_size_for` of them all.
+- **`ui::readable`** (`theme.hpp`): an ink that can be read on a ground, for two
+  colours a theme does not promise go together (its accent as text on the page,
+  its muted text in a well: `Painter::well_middle` is the colour of one).
 - **`ui::StatusKind`** (`overlay.hpp`) says what a message is (info, success,
   warning, danger, question) and has an icon; **`ui::Status`**
   (`progress.hpp`) is a colour role for indicators (neutral, primary, accent,

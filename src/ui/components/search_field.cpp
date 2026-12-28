@@ -6,6 +6,7 @@
 
 #include "ui/components/focus_frame.hpp"
 #include "ui/components/overlay.hpp"
+#include "ui/symbols.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -74,12 +75,11 @@ std::size_t find_match(std::string_view text, std::string_view query)
     return std::string_view::npos;
 }
 
-// A magnifier from a ring and a stroke; r is the radius of the lens.
+// A magnifier; r is the radius of the lens.
 void draw_magnifier(gfx::DrawList &list, float cx, float cy, float r, Color ink)
 {
-    const float pen = std::max(2.0f, r * 0.3f);
-    list.ring(cx - r * 0.25f, cy - r * 0.25f, r, pen, ink);
-    list.line(cx + r * 0.55f, cy + r * 0.55f, cx + r * 1.25f, cy + r * 1.25f, pen * 1.15f, ink);
+    const float side = r * kMagnifierBox;
+    draw_symbol(list, Symbol::search, {cx - r * 1.25f, cy - r * 1.25f, side, side}, ink);
 }
 
 // A clock: "you searched for this before".

@@ -426,7 +426,7 @@ void InventoryGrid::draw_item(Canvas &canvas, const Entry &entry) const
         if (style.letters && !item.name.empty())
         {
             const float text = art.h * 0.5f;
-            paint.label(item.name.substr(0, 1), art.cx(), art.cy() + text * 0.36f, text,
+            paint.label(first_letters(item.name, 1), art.cx(), art.cy() + text * 0.36f, text,
                         Painter::on(tint), gfx::Align::center);
         }
     }

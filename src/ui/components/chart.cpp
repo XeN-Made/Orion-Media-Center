@@ -35,19 +35,6 @@ Color series_ink(const ComponentStyle &style, const Color &given, int index, boo
     return series_color(style.theme, index, on_panel);
 }
 
-// The first `count` characters of a name, whole UTF-8 characters only.
-std::string first_letters(const std::string &name, std::size_t count)
-{
-    std::size_t end = 0;
-    for (std::size_t seen = 0; end < name.size() && seen < count; ++seen)
-    {
-        ++end;
-        while (end < name.size() && (static_cast<unsigned char>(name[end]) & 0xc0) == 0x80)
-            ++end;
-    }
-    return name.substr(0, end);
-}
-
 std::string with_unit(float value, const std::string &unit)
 {
     return format_value(value) + unit;
