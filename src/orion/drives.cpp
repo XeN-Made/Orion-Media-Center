@@ -5,11 +5,15 @@
 #include "orion/drives.hpp"
 
 #include "core/i18n.hpp"
+#include "core/save_file.hpp"
+#include "library/drive_games.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <unordered_map>
+
+#include <sys/stat.h>
 
 namespace hui::orion
 {
@@ -112,6 +116,39 @@ std::vector<Drive> find_drives(const std::vector<library::Title> &titles, const 
             ++drives[found->second].titles;
     }
     return drives;
+}
+
+std::vector<Drive> drives_seen(const std::string &state_dir)
+{
+    std::string report;
+    save::read_file(state_dir + "/drives-space.txt", &report, 64u << 10);
+    return find_drives({}, space_from_report(report));
+}
+
+bool drive_there(const std::string &path, const std::string &drives_root)
+{
+    struct stat info = {};
+    if (path.compare(0, drives_root.size(), drives_root) != 0 || ::stat(path.c_str(), &info) == 0)
+        return true;
+    const std::string drive = drive_of(path.substr(drives_root.size()));
+    return drive.rfind("/mnt/", 0) != 0 ||
+           library::folder_is_there(drives_root + drive, drives_root + "/mnt");
+}
+
+bool DrivesThere::has(const std::string &path, const std::string &drives_root)
+{
+    const bool under = path.compare(0, drives_root.size(), drives_root) == 0;
+    const std::string slot = under ? drive_of(path.substr(drives_root.size())) : std::string();
+    if (drive_there(path, drives_root))
+    {
+        filled_.insert(slot);
+        return true;
+    }
+    if (filled_.count(slot) > 0)
+        return false;
+    return known_ ? std::any_of(seen_.begin(), seen_.end(),
+                                [&](const Drive &drive) { return drive.path == slot; })
+                  : given_up_;
 }
 
 std::string drive_name(const std::string &root)

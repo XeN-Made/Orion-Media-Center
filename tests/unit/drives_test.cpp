@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -67,6 +69,65 @@ TEST(Drives, ListsTheDrivesThatAnswerWithTheirTitles)
     EXPECT_EQ(drives[1].number, 1); // USB drive 2
     EXPECT_EQ(drives[1].titles, 1);
     EXPECT_TRUE(orion::find_drives(titles, {}).empty());
+}
+
+// A drive is there when anything is on it. The console keeps an empty folder for
+// a slot with none, and one with nothing on it is told from that by the helper.
+TEST(Drives, TellsWhetherADriveIsPluggedIn)
+{
+    namespace fs = std::filesystem;
+    const std::string root = ::testing::TempDir() + "hui-drives-there";
+    fs::remove_all(root);
+    fs::create_directories(root + "/mnt/usb0");
+    fs::create_directories(root + "/mnt/usb1/roms");
+    const auto there = [&](const char *path) { return orion::drive_there(root + path, root); };
+    EXPECT_FALSE(there("/mnt/usb0/ORION/art"));
+    EXPECT_TRUE(there("/mnt/usb1/ORION/art"));
+    EXPECT_TRUE(there("/mnt/usb1/roms"));
+    EXPECT_FALSE(there("/mnt/usb2/ORION/art"));
+    EXPECT_FALSE(there("/mnt/ext0/ORION/art"));
+    EXPECT_TRUE(there("/data/orion/art")); // never made, and on no drive
+    EXPECT_TRUE(orion::drive_there("/elsewhere/art", root));
+    // The empty one, as the helper saw it, until something was on it: when it is
+    // empty again it was pulled out.
+    std::ofstream(root + "/drives-space.txt")
+        << "/mnt/usb0\t64000000000\t64000000000\n/mnt/usb2\t2097152\t0\n";
+    const std::vector<orion::Drive> seen = orion::drives_seen(root);
+    EXPECT_EQ(seen.size(), 1u);
+    EXPECT_TRUE(orion::drives_seen(root + "/nowhere").empty());
+    orion::DrivesThere drives;
+    const auto has = [&](const char *path) { return drives.has(root + path, root); };
+    EXPECT_FALSE(has("/mnt/usb0/ORION/art"));
+    EXPECT_TRUE(has("/mnt/usb1/ORION/art"));
+    EXPECT_TRUE(has("/data/orion/art"));
+    drives.seen(seen);
+    for (int times = 0; times < 2; ++times)
+    {
+        EXPECT_TRUE(has("/mnt/usb0/ORION/art"));
+        EXPECT_FALSE(has("/mnt/usb2/ORION/art"));
+        EXPECT_FALSE(has("/mnt/usb01/ORION/art"));
+    }
+    fs::create_directories(root + "/mnt/usb0/ORION/art");
+    EXPECT_TRUE(has("/mnt/usb0/ORION/art"));
+    fs::remove_all(root + "/mnt/usb0/ORION");
+    EXPECT_FALSE(has("/mnt/usb0/ORION/art"));
+    drives.seen(seen); // another empty one
+    EXPECT_TRUE(has("/mnt/usb0/ORION/art"));
+    // With nobody to ask, any slot may have one in it, but for one that something
+    // was on. Later the last answer is the better one.
+    drives = {};
+    EXPECT_FALSE(has("/mnt/usb0/ORION/art"));
+    drives.unanswered();
+    EXPECT_TRUE(has("/mnt/usb0/ORION/art"));
+    EXPECT_TRUE(has("/mnt/usb1/ORION/art"));
+    fs::remove_all(root + "/mnt/usb1/roms");
+    EXPECT_FALSE(has("/mnt/usb1/ORION/art")) << "it was pulled out";
+    EXPECT_TRUE(has("/mnt/usb0/ORION/art"));
+    drives.seen({});
+    EXPECT_FALSE(has("/mnt/usb0/ORION/art"));
+    drives.unanswered();
+    EXPECT_FALSE(has("/mnt/usb0/ORION/art"));
+    fs::remove_all(root);
 }
 
 // The launch helper's answer (drives-space.txt): a line per drive; a broken

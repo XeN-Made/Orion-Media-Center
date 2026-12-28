@@ -8,7 +8,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hui::orion
@@ -53,6 +55,42 @@ std::string drive_of(const std::string &path);
 // storage and the USB drives in order, each with the titles on it. An empty
 // mount point (a few megabytes of placeholder) is no drive.
 std::vector<Drive> find_drives(const std::vector<library::Title> &titles, const SpaceOf &space_of);
+// The ones the launch helper saw when it was last asked (drives-space.txt).
+std::vector<Drive> drives_seen(const std::string &state_dir);
+
+// Whether the drive a path is on is plugged in: the path is there, or anything
+// else on that drive. False for one with nothing on it, which looks like a slot
+// with none in it. True for a path that is on no drive. drives_root: what comes
+// before /mnt (Library::drives_root).
+bool drive_there(const std::string &path, const std::string &drives_root = {});
+
+// The same, and an empty one is told from none by what the launch helper saw. It
+// is asked now and then, and a drive may have been pulled out since: once
+// something was on it, that it is empty says so.
+class DrivesThere
+{
+  public:
+    // What the helper has just answered.
+    void seen(std::vector<Drive> drives)
+    {
+        seen_ = std::move(drives);
+        filled_.clear();
+        known_ = true;
+    }
+    // It does not answer. Where it never did, any slot may have a drive with
+    // nothing on it, and only writing there can tell.
+    void unanswered()
+    {
+        given_up_ = true;
+    }
+    bool has(const std::string &path, const std::string &drives_root = {});
+
+  private:
+    std::vector<Drive> seen_;
+    std::set<std::string> filled_; // where something was since then
+    bool known_ = false;
+    bool given_up_ = false;
+};
 
 // A drive as ORION names it: "The console's storage", "Extended storage",
 // "Extended storage 2", "USB drive 1" (usb0) ...; empty for no drive.
