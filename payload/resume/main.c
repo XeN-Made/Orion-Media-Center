@@ -306,6 +306,7 @@ int main(void)
             say("a user is in front again: the console woke");
         open_orion();
         last = time(NULL);
+        last_up = uptime_s();
     }
     close(held);
     return 0;

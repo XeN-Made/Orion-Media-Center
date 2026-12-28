@@ -89,9 +89,6 @@ static int exists(const char *path)
     return stat(path, &info) == 0;
 }
 
-// A start the system takes answers the new app's ID (positive); a refusal
-// is a negative error code. A refusal straight after the browser closed is
-// the system still tearing it down, so it is tried again a few times.
 // The title ORION has now, as it last wrote it; ORION_TITLE without one.
 static void orion_title(char *title, size_t size)
 {
@@ -114,11 +111,6 @@ static void orion_title(char *title, size_t size)
     snprintf(title, size, "%s", text);
 }
 
-// Right after a jailbreak, the loader that lists the homebrew apps
-// (ShadowMountPlus) may not have listed ORION yet: asked to start it then,
-// the system says it does not know it (0x80940031, "could not find the game
-// or application") and shows that every time. So first wait for ORION to be
-// listed: its folder in /user/app, which the system makes when it registers it.
 // Whether ShadowMountPlus answers on its port yet (it mounts the homebrew
 // apps ORION is one of).
 static int shadowmount_up(void)
@@ -136,6 +128,11 @@ static int shadowmount_up(void)
     return up;
 }
 
+// Right after a jailbreak, the loader that lists the homebrew apps
+// (ShadowMountPlus) may not have listed ORION yet: asked to start it then,
+// the system says it does not know it (0x80940031, "could not find the game
+// or application") and shows that every time. So first wait for ORION to be
+// listed: its folder in /user/app, which the system makes when it registers it.
 static void wait_registered(const char *title)
 {
     char app[64];
@@ -161,6 +158,9 @@ static void wait_registered(const char *title)
         usleep(3000 * 1000); // and a moment for it to mount what it found
 }
 
+// A start the system takes answers the new app's ID (positive); a refusal
+// is a negative error code. A refusal straight after the browser closed is
+// the system still tearing it down, so it is tried again a few times.
 static int open_orion(void)
 {
     char title[16];
