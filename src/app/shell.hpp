@@ -6,6 +6,7 @@
 
 #include "app/concept.hpp"
 #include "core/tween.hpp"
+#include "gfx/uploads.hpp"
 
 #include "library/animation.hpp"
 #include "library/icon.hpp"
@@ -34,7 +35,8 @@ namespace hui::app
 //   L1 / R1    previous / next design (cross-fade and slide)
 //   touchpad   info panel: what the design demonstrates and where its code is
 //
-// Everything else goes to the active design. The shell also keeps the
+// Everything else goes to the active design, and these too where there is but
+// one: nothing to switch, and no gallery to explain. The shell also keeps the
 // settings on disk and feeds the telemetry the designs may display.
 class Shell
 {
@@ -51,8 +53,8 @@ class Shell
     {
         return context_.exit_requested;
     }
-    // Pictures the designs found since the last call (title id, PNG path).
-    std::vector<std::pair<std::string, std::string>> take_new_icons()
+    // Pictures the designs found, or try on, since the last call.
+    std::vector<library::NewIcon> take_new_icons()
     {
         return std::exchange(context_.new_icons, {});
     }
@@ -68,6 +70,7 @@ class Shell
         wishes.wide = context_.wide_icons;
         wishes.full = context_.full_covers;
         wishes.disc = context_.disc_wanted;
+        wishes.machine = context_.machine_wanted;
         return wishes;
     }
     // Full covers downloaded since the last call (title id, path).
@@ -86,6 +89,11 @@ class Shell
     {
         return std::exchange(context_.skip_song, false);
     }
+    // Straight to a place, for a program that tests ORION (Context::go_to).
+    void go(std::string place)
+    {
+        context_.go_to = std::move(place);
+    }
     // True once since a design asked for the emulators to be scanned again.
     bool take_rescan_request()
     {
@@ -96,6 +104,11 @@ class Shell
     void set_rescan_running(bool running)
     {
         context_.rescan_running = running;
+    }
+    // The apps a search for the emulators' games leaves out.
+    const std::unordered_set<std::string> &apps_gone() const
+    {
+        return context_.apps_gone;
     }
     bool take_registered_change()
     {
@@ -116,6 +129,10 @@ class Shell
     bool take_kinds_change()
     {
         return std::exchange(context_.kinds_changed, false);
+    }
+    std::vector<std::string> take_installed_games()
+    {
+        return std::exchange(context_.installed_games, {});
     }
     std::vector<std::pair<std::string, std::string>> take_downloaded_games()
     {
@@ -185,6 +202,22 @@ class Shell
     {
         return transition_.running;
     }
+    // The picture read for Context::backdrop_path, until upload_backdrop()
+    // has taken it.
+    const library::Image &backdrop_read() const
+    {
+        return backdrop_.image;
+    }
+    // The pictures read for Context::backdrop_path and wallpaper_path go to
+    // the graphics chip, a frame's part of them: once a frame, by compose().
+    void upload_backdrop(gfx::Textures &textures);
+    // Whether the player's own background is there, or none is to come: what
+    // a design would show without it until then is not theirs.
+    bool wallpaper_ready() const
+    {
+        return context_.wallpaper_path.empty() ||
+               (!wallpaper_.decoding.empty() && wallpaper_.shown == wallpaper_.decoding);
+    }
 
     ~Shell();
     Shell(const Shell &) = delete;
@@ -215,6 +248,14 @@ class Shell
         // which shows (advanced by update()).
         std::vector<std::uint32_t> textures;
         library::AnimationClock clock;
+        // On its way up, in as many frames as it takes: the picture, or the
+        // next frame of one that moves.
+        library::Image going_up;
+        int going_up_delay = 0;
+        gfx::RisingTexture rising;
+        bool moves = false;                 // ... it is one that moves
+        bool replaces = false;              // ... the first of another request:
+        std::string coming;                 // this one, once it is whole
         std::string shown;                  // the request the texture holds
         std::vector<std::uint32_t> retired; // freed a frame later: lists may still use them
     };
@@ -225,11 +266,11 @@ class Shell
     static bool stream_frames(PictureLoad &load, const std::string &bytes,
                               const library::AnimationPlan &plan, const std::string &wanted,
                               bool bounded);
-    // Uploads what was made; with let_go, frees the texture instead.
-    void upload_picture(PictureLoad &load, gfx::Renderer &renderer, bool let_go,
-                        std::uint32_t *texture, float *aspect);
+    // Sends what was made, as much as the frame has room for; with let_go,
+    // frees the texture instead.
+    static void upload_picture(PictureLoad &load, gfx::Textures &textures, bool let_go,
+                               std::uint32_t *texture, float *aspect);
     void load_backdrop();
-    void upload_backdrop(gfx::Renderer &renderer);
     void draw_chrome();
     void save_settings();
 

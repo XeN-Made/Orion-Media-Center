@@ -14,6 +14,7 @@
 #include "audio/title_music.hpp"
 #include "core/frame_stats.hpp"
 #include "core/input.hpp"
+#include "core/own_address.hpp"
 #include "core/save_file.hpp"
 #include "core/settings.hpp"
 #include "core/stack_thread.hpp"
@@ -22,6 +23,7 @@
 #include "demo/catalog.hpp"
 #include "gfx/canvas.hpp"
 #include "gfx/renderer.hpp"
+#include "library/drive_games.hpp"
 #include "library/emulators.hpp"
 #include "library/icon.hpp"
 #include "library/library.hpp"
@@ -32,7 +34,11 @@
 #include "orion/key_page.hpp"
 #include "orion/self_test.hpp"
 #include "orion/start_screen.hpp"
+#include "orion/share_copy.hpp"
 #include "orion/shares.hpp"
+#include "orion/start_times.hpp"
+#include "orion/test_mode.hpp"
+#include "orion/title_records.hpp"
 #include "orion/updates.hpp"
 #include "platform/ps5/audio_out.hpp"
 #include "platform/ps5/display_egl.hpp"
@@ -41,6 +47,7 @@
 #include "platform/ps5/smb.hpp"
 #include "platform/ps5/system.hpp"
 
+#include <cerrno>
 #include <csignal>
 #include "ui/fonts.hpp"
 #include "ui/theme.hpp"
@@ -85,8 +92,9 @@ constexpr const char *kDevRoot = "/download0/hui/dev";
 // write: /data/homebrew/<TITLE_ID>/dev/request.txt is /app0/dev/request.txt
 // here. One line: "tour <design id|all> <token>", "check <design id|-> <token>"
 // (orion/self_test.hpp, then that design's tour unless "-") or
-// "quit - <token>". A request is honoured once per token (the last one is
-// remembered in kDevRoot).
+// "quit - <token>". A request is honoured once per token (each file's last one
+// is remembered in kDevRoot). With ORION's test switch on there is "go <place>
+// <token>" too (orion/test_mode.hpp).
 constexpr const char *kRequestPath = "/app0/dev/request.txt";
 // The same request in ORION's folder (tools/console-check.py): writing there
 // leaves the install folder alone, which the console registers again after
@@ -103,6 +111,16 @@ constexpr double kCollectSeconds = 240.0;
 // hundreds of pictures. Enough to compare layout and colour with the PC's.
 constexpr int kCaptureWidth = 480;
 constexpr int kCaptureHeight = 270;
+// The titles' icons sent to the graphics chip in a frame of the start screen,
+// which draws little else: about 6 ms of it (docs/PERFORMANCE.md).
+constexpr int kIconsAFrame = 12;
+// Bytes of large pictures sent in a frame: about 4 ms of it, beside all that
+// ORION draws.
+constexpr std::size_t kPicturesAFrame = 2u << 20;
+// How long the start screen waits for the player's own background once all
+// else is ready, in microseconds. One that takes longer to decode comes into
+// the library when it comes.
+constexpr std::int64_t kWaitForBackground = 2'000'000;
 
 void log_heap(std::uint64_t frames)
 {
@@ -188,7 +206,8 @@ bool save_picture(const std::string &path, int width, int height)
     return std::fclose(file) == 0 && ok;
 }
 
-// Something answers on 127.0.0.1:<port> (the ELF loader, for the checks).
+// One of the console's own services answers on this port (the ELF loader,
+// for the checks).
 bool local_port_open(int port)
 {
     const int link = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -197,7 +216,7 @@ bool local_port_open(int port)
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<std::uint16_t>(port));
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_addr.s_addr = hui::net::own_address();
     const bool open =
         ::connect(link, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0;
     ::close(link);
@@ -206,12 +225,16 @@ bool local_port_open(int port)
 
 // How far start-up got, in /data/orion/boot.txt: klog is gone after a crash
 // that takes the console down, this file is not. Each step is flushed to
-// the disk before the next begins.
+// the disk before the next begins. The file of the time before stays beside
+// it as boot-before.txt: after a crash, or a game's start, the player opens
+// ORION again before anybody reads it.
 void boot_step(const char *step)
 {
     static const std::int64_t start = hui::sys::monotonic_us();
     static bool first = true;
     hui::save::ensure_directory("/data/orion");
+    if (first)
+        std::rename("/data/orion/boot.txt", "/data/orion/boot-before.txt");
     std::FILE *file = std::fopen("/data/orion/boot.txt", first ? "w" : "a");
     first = false;
     if (file == nullptr)
@@ -242,11 +265,16 @@ int main()
     // (/data/orion-backup), which FTP could otherwise not change or delete.
     // Until it has worked, it is tried again on the next start; what it is
     // refused is not ORION's (the launch helper's files), and the file says
-    // how it went.
+    // how it went. The number goes up when there is more to open: (4) for the
+    // folders of box art, icons and backgrounds, which were made shut until then.
     if (std::string done; save::ensure_directory("/data/orion") &&
-                          (!save::read_file("/data/orion/opened-up.txt", &done, 256) ||
-                           done.rfind("done (3)", 0) != 0))
+                          (!save::read_file("/data/orion/opened-up.txt", &done, 64u << 10) ||
+                           done.rfind("done (4)", 0) != 0))
     {
+        // (3) opened the files there were, and ORION writes its own open: with
+        // thousands of covers they are not gone over again. (A game downloaded
+        // between the two can be deleted, its folder being open.)
+        const bool files = done.rfind("done (3)", 0) != 0;
         int changed = 0;
         int failed = 0;
         std::string report;
@@ -266,7 +294,7 @@ int main()
             struct stat info = {};
             const int seen = ::stat(root.c_str(), &info);
             int missed = 0;
-            const int set = save::open_up_tree(root, &missed);
+            const int set = save::open_up_tree(root, &missed, files);
             changed += set;
             failed += missed;
             report += root + ": stat " + std::to_string(seen) + " mode " +
@@ -274,14 +302,15 @@ int main()
                       std::to_string(missed) + "\n";
         }
         save::write_atomic("/data/orion/opened-up.txt",
-                           std::string(changed > 0 ? "done (3)" : "not yet") + ": " +
+                           std::string(changed > 0 ? "done (4)" : "not yet") + ": " +
                                std::to_string(changed) + " opened up for FTP, " +
                                std::to_string(failed) + " refused\n" + report);
         sys::log("[HUI] opened up %d files and folders for FTP, %d refused", changed, failed);
     }
     // Where a player pastes keys for other services (orion/steamgriddb.hpp):
-    // there from the start, so it can be edited over FTP.
-    if (std::string keys; !save::read_file("/data/orion/keys.txt", &keys, 64u << 10))
+    // there from the start, so it can be edited over FTP. One that is there is
+    // the player's, also when it cannot be read.
+    if (struct stat info = {}; ::stat("/data/orion/keys.txt", &info) != 0 && errno == ENOENT)
         save::write_atomic("/data/orion/keys.txt",
                            "# ORION's keys for other services, one a line. Paste a key after\n"
                            "# the = and take the # away, then open ORION again.\n"
@@ -333,6 +362,7 @@ int main()
         sys::log("[HUI] fatal: renderer init failed");
         sys::park();
     }
+    ui::lend_letters(fonts, &display_font, &hand);
     boot_step("renderer and fonts");
     demo::Catalog catalog;
     const std::int64_t art_start = sys::monotonic_us();
@@ -345,6 +375,18 @@ int main()
     // here only because ShadowMountPlus mounts it into the titles it launches.
     boot_step("cover art");
     library::Library titles;
+    // A program that tests ORION may have it wait less and look for the
+    // console elsewhere: known before anything is asked or sent.
+    const orion::TestMode test_mode = orion::load_test_mode("/data/orion");
+    if (test_mode.on)
+    {
+        const bool moved = net::set_own_address(test_mode.address);
+        titles.start_pace = test_mode.quick ? 0.1f : 1.0f;
+        sys::log("[HUI] test mode: quick=%d address=%s%s", test_mode.quick ? 1 : 0,
+                 net::own_address_text().c_str(),
+                 moved || test_mode.address.empty() ? ""
+                                                    : " (the one given is not this machine's)");
+    }
     // The emulators' games: at start-up, and again when Settings asks (Scan
     // for emulators). The prefs hold the player's folders. This is the
     // search, everything that reads a drive: at start-up the reader's thread
@@ -361,12 +403,14 @@ int main()
         // (orion/romm.hpp). The drives first: the library lists only so many.
         std::vector<library::RemoteGame> remote;
         const std::vector<orion::Share> shares = orion::load_shares(state_dir);
+        const std::string base =
+            orion::romm_base(orion::read_service_key(state_dir, orion::kRommUrl));
+        if (starting)
+            orion::remove_lone_sheets(state_dir, shares, !base.empty());
         std::string listed;
         if (!shares.empty() && save::read_file(state_dir + "/share-games.tsv", &listed, 32u << 20))
             remote = orion::share_remote_games(orion::read_share_files(listed), shares, state_dir);
         std::string catalogue;
-        const std::string base =
-            orion::romm_base(orion::read_service_key(state_dir, orion::kRommUrl));
         if (!base.empty() && prefs.romm_show != "off" &&
             save::read_file(state_dir + "/romm-games.tsv", &catalogue, 32u << 20))
         {
@@ -385,6 +429,8 @@ int main()
         library::EmulatorGames found = library::find_emulator_games(
             installed, folders, orion::art_folder(prefs, state_dir), prefs.every_version,
             starting ? boot_step : std::function<void(const char *)>(), remote, true);
+        // A drive at another port: its games are the titles they were there.
+        library::keep_titles(&found, orion::read_title_records(state_dir));
         // RomM covers an older ORION fetched for every game: the ones no
         // title shows (its emulator has art, or it is not listed) go. The
         // titles are the installed ones and the games just found: those of
@@ -446,6 +492,7 @@ int main()
             save::read_file("/data/shadowmount/manual.lst", &manual, 256u << 10);
             library::follow_shadowmount(&scan, config, manual);
         }
+        titles.roots = scan.roots;
         std::string param;
         library::Title self;
         const bool known = save::read_file("/app0/sce_sys/param.json", &param) &&
@@ -486,7 +533,7 @@ int main()
         library::prefer_saved_icons(titles, titles.state_dir + "/icons");
         // Nothing else uses the library yet: found and taken in one go.
         library::take_emulator_games(titles, find_games(titles.titles, titles.state_dir, true));
-        library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names);
+        library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names.all());
         library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels);
         library::apply_custom_art(titles, titles.state_dir + "/custom-art");
         // How this sandbox sees /data: a separate device for /data/homebrew
@@ -538,13 +585,15 @@ int main()
         const bool christmas =
             orion::load_prefs("/data/orion").christmas &&
             orion::christmas_season(static_cast<std::int64_t>(std::time(nullptr)));
-        start.emplace(christmas, saved.reduced_motion);
+        start.emplace(christmas, saved.reduced_motion || test_mode.quick);
         const ui::Theme *orion_look = nullptr;
         for (const ui::Theme &theme : ui::themes())
         {
             if (std::string(theme.id) == "orion")
                 orion_look = &theme;
         }
+        // From here on a large picture goes up over several frames.
+        renderer.batch().uploads().limit(kPicturesAFrame);
         // Only the drawing thread on its core while the screen shows.
         const bool pinned = draw_core != all_cores && sys::set_thread_cores(draw_core);
         const std::int64_t shown_from = sys::monotonic_us();
@@ -558,13 +607,26 @@ int main()
         // Until the library is read and the mark is whole (a half-drawn ring
         // cut short looks like a fault).
         std::size_t pending = 1; // pictures still to upload (unknown until read)
-        while (!(library_read.load() && start->settled() && pending == 0))
+        // And until the player's own background is there: the library would
+        // begin over the drawn sky, and jump.
+        std::int64_t waiting_from = 0;
+        const auto dressed = [&]()
+        {
+            if (built->wallpaper_ready())
+                return true;
+            const std::int64_t now = sys::monotonic_us();
+            if (waiting_from == 0)
+                waiting_from = now;
+            return now - waiting_from > kWaitForBackground;
+        };
+        while (!(library_read.load() && start->settled() && pending == 0 && dressed()))
         {
             if (library_read.load())
             {
                 const std::size_t before = decoded.icons.size();
-                pending = library::upload_decoded(titles, &decoded, renderer.batch(), 3);
+                pending = library::upload_decoded(titles, &decoded, renderer.batch(), kIconsAFrame);
                 icons += static_cast<int>(before - decoded.icons.size());
+                built->upload_backdrop(renderer.batch()); // what the icons left room for
             }
             const std::int64_t now = sys::monotonic_us();
             if (!first)
@@ -693,7 +755,9 @@ int main()
     // written to kDevRoot, and the app closes itself a while later.
     std::unique_ptr<app::Tour> tour;
     save::ensure_directory(kDevRoot);
-    const std::string handled_path = std::string(kDevRoot) + "/handled.txt";
+    orion::DevRequests requests(
+        {{kRequestPath, std::string(kDevRoot) + "/handled.txt"},
+         {kStateRequestPath, std::string(kDevRoot) + "/handled-state.txt"}});
     const std::string report_path = std::string(kDevRoot) + "/tour/report.txt";
     bool quit_requested = false;
     // A check request: the checks run on a thread, then the design named
@@ -709,31 +773,23 @@ int main()
     };
     const auto poll_request = [&]()
     {
-        for (const char *path : {kRequestPath, kStateRequestPath})
+        while (const std::optional<orion::DevRequest> request = requests.take())
         {
-            std::string request;
-            if (!save::read_file(path, &request, 256))
-                continue;
-            char verb[16] = {};
-            char argument[64] = {};
-            char token[64] = {};
-            if (std::sscanf(request.c_str(), "%15s %63s %63s", verb, argument, token) != 3)
-                continue;
-            std::string handled;
-            save::read_file(handled_path, &handled, 128);
-            if (handled == token)
-                continue; // this request was honoured by an earlier launch (or frame)
-            save::write_atomic(handled_path, token);
-            if (std::strcmp(verb, "quit") == 0)
+            if (request->verb == "quit")
             {
                 quit_requested = true;
             }
-            else if (std::strcmp(verb, "tour") == 0 && !tour)
+            else if (request->verb == "go")
             {
-                start_tour(argument);
-                sys::log("[HUI] tour requested: %s token=%s", argument, token);
+                shell.go(orion::wanted_place(test_mode, *request));
             }
-            else if (std::strcmp(verb, "check") == 0 && !tour && !self_test.running())
+            else if (request->verb == "tour" && !tour)
+            {
+                start_tour(request->what);
+                sys::log("[HUI] tour requested: %s token=%s", request->what.c_str(),
+                         request->token.c_str());
+            }
+            else if (request->verb == "check" && !tour && !self_test.running())
             {
                 orion::SelfTestInput in;
                 in.state_dir = titles.state_dir;
@@ -757,9 +813,10 @@ int main()
                 in.list_shares = sys::smb_shares;
                 std::remove(kCheckReportPath); // a new report must not be taken for an old one
                 self_test.start(std::move(in));
-                check_token = token;
-                check_tour = argument;
-                sys::log("[HUI] checks requested: then %s token=%s", argument, token);
+                check_token = request->token;
+                check_tour = request->what;
+                sys::log("[HUI] checks requested: then %s token=%s", request->what.c_str(),
+                         request->token.c_str());
             }
         }
     };
@@ -776,9 +833,11 @@ int main()
     gfx::Canvas capture;
     std::int64_t last_frame_start = sys::monotonic_us();
     // The titles' pictures from here on (library/pictures.hpp): read and
-    // decoded on a thread of their own, a frame only uploads what is ready.
-    library::Pictures pictures(titles, renderer.batch(), {.threaded = true});
-    bool emulators_joined = false; // an emulator joined with the registered titles
+    // decoded on a thread of their own, a frame only uploads what is ready,
+    // and of that no more than it has the time for (the limit set above).
+    library::Pictures pictures(titles, renderer.batch(),
+                               {.threaded = true, .machines = std::string(kAssets) + "/machines"});
+    bool emulators_joined = false; // an emulator joined the titles since the start
     // Scan again, asked for while the app runs: the search on a thread of
     // its own, kept off the core that draws as the reader was.
     library::Rescan rescan(
@@ -789,17 +848,43 @@ int main()
             if ((all_cores & ~draw_core) != 0)
                 sys::set_thread_cores(all_cores & ~draw_core);
         });
+    // Titles joined the library, or are another name or picture now: what the
+    // player calls them, labelled them and chose for them goes over that.
+    const auto titles_changed = [&]()
+    {
+        const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
+        library::apply_names(titles, prefs.title_names.all());
+        library::apply_kinds(titles, prefs.title_labels);
+        library::apply_custom_art(titles, titles.state_dir + "/custom-art");
+        pictures.titles_joined();
+        ++titles.generation;
+        // An emulator installed while ORION ran: its games are looked for on
+        // the next frame.
+        for (const library::Title &title : titles.titles)
+        {
+            const std::string key = library::emulator_key(title);
+            if (!key.empty() && titles.emulator.app(key) == nullptr &&
+                shell.apps_gone().count(title.id) == 0)
+                emulators_joined = true;
+        }
+    };
     bool searching = false;     // a search was wanted or under way on the last frame
     bool frames_pinned = false; // drawing keeps to its core while one is
     // Games downloaded while a search ran, which may have passed where they
     // landed: they join again when its games are taken.
     std::vector<library::RemoteGame> joined_meanwhile;
+    // And the covers downloaded meanwhile, whose folder it may have passed.
+    std::vector<library::NewIcon> covers_meanwhile;
     // The library's generation full covers were matched for.
     int full_generation = warmed_generation;
     // The start screen stays until frames come steadily; early frames that
     // took long are written to boot.txt with where the time went.
     int steady = 0;
     int slow_logged = 0;
+    // A game's start, and where the time of its longest frame went: written
+    // as ORION closes, for the write takes time itself.
+    orion::StartTimes game_start;
+    std::string longest_frame;
     for (;;)
     {
         const std::int64_t now = sys::monotonic_us();
@@ -829,7 +914,8 @@ int main()
             if (!joined_meanwhile.empty())
                 games += library::add_downloaded_games(titles, std::exchange(joined_meanwhile, {}),
                                                        orion::art_folder(prefs, titles.state_dir));
-            library::apply_names(titles, prefs.title_names);
+            library::add_icons(titles, std::exchange(covers_meanwhile, {}));
+            library::apply_names(titles, prefs.title_names.all());
             library::apply_kinds(titles, prefs.title_labels);
             library::apply_custom_art(titles, titles.state_dir + "/custom-art");
             // A game still there keeps its pictures; the others' are freed.
@@ -841,7 +927,7 @@ int main()
         }
         // After the taking: one asked for while the last ran starts over the
         // titles as they are now.
-        rescan.start(titles.titles);
+        rescan.start(titles.titles, shell.apps_gone());
         shell.set_rescan_running(rescan.busy());
         // While a search runs the frames keep to one core and the search to
         // the others, as while the library was first read: two busy threads
@@ -864,29 +950,29 @@ int main()
         if (shell.take_kinds_change() &&
             library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels) > 0)
             ++titles.generation;
-        // The system's registered titles changed: the new ones join.
+        // PS5 games installed off a network drive: each is listed where it is.
+        if (const std::vector<std::string> installed = shell.take_installed_games();
+            !installed.empty())
+        {
+            const std::size_t joined =
+                library::add_titles(titles, installed, library::console_defaults().icon_cache)
+                    .size();
+            library::prefer_saved_icons(titles, titles.state_dir + "/icons");
+            if (joined > 0)
+                titles_changed();
+            sys::log("[ORION] %zu installed games joined the library", joined);
+        }
+        // The system's registered titles changed: the new ones join, and an
+        // image has the name and the picture the system knows it by.
         if (shell.take_registered_change())
         {
             std::string cache;
+            const std::string icons = titles.state_dir + "/icons";
             if (save::read_file(titles.state_dir + "/registered.tsv", &cache, 4u << 20) &&
-                library::merge_registered(titles, cache, titles.state_dir + "/icons",
-                                          titles.self_id) > 0)
-            {
-                const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
-                library::apply_names(titles, prefs.title_names);
-                library::apply_kinds(titles, prefs.title_labels);
-                library::apply_custom_art(titles, titles.state_dir + "/custom-art");
-                pictures.titles_joined();
-                ++titles.generation;
-                // An emulator installed while ORION ran (a package, so it
-                // joins only now): its games are looked for next frame.
-                for (const library::Title &title : titles.titles)
-                {
-                    const std::string key = library::emulator_key(title);
-                    if (!key.empty() && titles.emulator.app(key) == nullptr)
-                        emulators_joined = true;
-                }
-            }
+                library::merge_registered(titles, cache, icons, titles.self_id) +
+                        library::prefer_saved_icons(titles, icons) >
+                    0)
+                titles_changed();
         }
         // Games downloaded from RomM that the library did not list yet.
         if (auto downloaded = shell.take_downloaded_games(); !downloaded.empty())
@@ -912,7 +998,7 @@ int main()
                 joined_meanwhile.insert(joined_meanwhile.end(), games.begin(), games.end());
             if (added > 0)
             {
-                library::apply_names(titles, prefs.title_names);
+                library::apply_names(titles, prefs.title_names.all());
                 library::apply_kinds(titles, prefs.title_labels);
                 library::apply_custom_art(titles, titles.state_dir + "/custom-art");
                 pictures.titles_joined();
@@ -946,10 +1032,14 @@ int main()
         // (the newest wishes first), sharp copies of what is shown large,
         // wide copies, full covers, the disc of a game being started. Asked
         // of the decoder's thread; a few textures a frame of what is ready.
-        pictures.update(shell.take_picture_wishes());
+        const library::Pictures::Wishes wishes = shell.take_picture_wishes();
+        pictures.update(wishes);
         // Box art ORION downloaded: loaded as the scan's icons were (a
         // game's picture waits until it is wanted on screen).
-        pictures.icons_downloaded(shell.take_new_icons());
+        const std::vector<library::NewIcon> covers = shell.take_new_icons();
+        if (rescan.busy())
+            covers_meanwhile.insert(covers_meanwhile.end(), covers.begin(), covers.end());
+        pictures.icons_downloaded(covers);
         if (shell.take_settings_changed())
         {
             const Settings &settings = shell.settings();
@@ -1054,9 +1144,8 @@ int main()
         }
         ++frames;
         const std::int64_t presented = sys::monotonic_us();
-        if (frames < 900 && slow_logged < 16 && presented - now > 40000)
+        const auto where_its_time_went = [&]
         {
-            ++slow_logged;
             char line[200];
             std::snprintf(line, sizeof(line),
                           "frame %llu took %lld ms: before update %lld, update %lld, pictures "
@@ -1067,8 +1156,15 @@ int main()
                           static_cast<long long>((after_update - at_update) / 1000),
                           static_cast<long long>((at_compose - after_update) / 1000),
                           static_cast<long long>((presented - at_compose) / 1000));
-            boot_step(line);
+            return std::string(line);
+        };
+        if (frames < 900 && slow_logged < 16 && presented - now > 40000)
+        {
+            ++slow_logged;
+            boot_step(where_its_time_went().c_str());
         }
+        if (game_start.frame(wishes.machine, titles.machine_texture != 0, presented - now))
+            longest_frame = where_its_time_went();
         const float frame_ms = static_cast<float>(presented - previous) / 1000.0f;
         app::Telemetry &telemetry = shell.telemetry();
         if (frames == 1)
@@ -1146,10 +1242,13 @@ int main()
         if (shell.exit_requested())
         {
             sys::log("[HUI] closing: a launch was handed to the helper");
+            if (game_start.any())
+                boot_step((game_start.line() + "; the longest: " + longest_frame).c_str());
             pad.close();
             sys::quit();
         }
-        if (frames % 60 == 0)
+        // Once a second; a program that tests ORION waits for the answer.
+        if (frames % (test_mode.on ? 6 : 60) == 0)
         {
             poll_request();
             if (quit_requested || collect_wait > kCollectSeconds)

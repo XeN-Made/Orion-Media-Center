@@ -186,7 +186,8 @@ void Shell::load_picture(PictureLoad &load, const std::string &path, int version
     // (or none) stops it rather than waiting for it.
     if (load.busy.load() && wanted != load.decoding)
         load.cancel = true;
-    if (path.empty() || wanted == load.decoding || load.busy.load())
+    // Stopped half way and wanted after all, it is read again.
+    if (path.empty() || load.busy.load() || (wanted == load.decoding && !load.cancel.load()))
         return;
     if (load.worker.joinable())
         load.worker.join();
@@ -230,6 +231,7 @@ void Shell::load_picture(PictureLoad &load, const std::string &path, int version
             load.made = wanted;
             load.ready = true;
         }
+        load.cancel = false; // a still picture always comes whole
         load.busy = false;
     };
     // On a PC the tour runs faster than the clock: load on the spot there, so
@@ -243,10 +245,11 @@ void Shell::load_picture(PictureLoad &load, const std::string &path, int version
 
 void Shell::load_backdrop()
 {
-    // Home-screen pictures are 3840 x 2160: a third of that is enough under
-    // a veil, and a sixth of the memory. The player's own picture is shown
-    // whole, so it keeps the screen's size.
-    load_picture(backdrop_, context_.backdrop_path, 0, 1280, false);
+    // As large as the design shows it (Context::backdrop_size): one that is
+    // to be larger is read again. The player's own picture is shown whole,
+    // so it keeps the screen's size.
+    load_picture(backdrop_, context_.backdrop_path, context_.backdrop_size, context_.backdrop_size,
+                 false);
     load_picture(wallpaper_, context_.wallpaper_path, context_.wallpaper_version, 1920, true);
 }
 
@@ -261,15 +264,18 @@ void Shell::update(const InputFrame &input, float dt)
         feedback_.play(audio::Cue::welcome);
     }
 
+    // The switch and the info panel are for a gallery of designs. An app of
+    // one has L1, R1 and the touchpad for itself.
     const int count = static_cast<int>(concepts_.size());
-    if (count > 1 && (input.is_pressed(Action::page_next) || input.is_pressed(Action::page_prev)))
+    const bool gallery = count > 1;
+    if (gallery && (input.is_pressed(Action::page_next) || input.is_pressed(Action::page_prev)))
     {
         direction_ = input.is_pressed(Action::page_next) ? 1 : -1;
         show(static_cast<std::size_t>((static_cast<int>(current_) + direction_ + count) % count),
              true);
         feedback_.play(audio::Cue::tab, 1.0f, direction_ > 0 ? 0.3f : -0.3f);
     }
-    if (input.is_pressed(Action::touch))
+    if (gallery && input.is_pressed(Action::touch))
     {
         info_open_ = !info_open_;
         feedback_.play(info_open_ ? audio::Cue::modal_open : audio::Cue::modal_close);
@@ -282,11 +288,7 @@ void Shell::update(const InputFrame &input, float dt)
 
     // The active design sees everything the shell does not use; nothing at
     // all while the info panel covers it.
-    // A single design has no switch to make: L1 and R1 are its own then.
-    const std::uint32_t taken =
-        count > 1
-            ? kShellActions
-            : kShellActions & ~(action_bit(Action::page_next) | action_bit(Action::page_prev));
+    const std::uint32_t taken = gallery ? kShellActions : 0;
     InputFrame forwarded = input;
     forwarded.pressed &= ~taken;
     forwarded.released &= ~taken;
@@ -409,28 +411,39 @@ void Shell::draw_chrome()
             y += 34;
             ui::text(chrome_, fonts_.regular, line, left, y, 24, white.with_alpha(0.75f));
         }
-        y += 70;
-        ui::text(chrome_, fonts_.semibold, "WHAT IT SHOWS", left, y, 18, white.with_alpha(0.55f),
-                 gfx::Align::left, 3.0f);
-        y += 14;
+        // From here on it ends over the version, however much there is to say:
+        // a long list's lines stand closer.
+        constexpr float kVersionLine = 952.0f;
+        std::vector<std::vector<std::string>> shown;
+        float tall = 70 + 14 + 70 + 40 + 34;
         for (const char *technique : info.techniques)
         {
+            shown.push_back(fonts_.regular.font->wrap(technique, 22, kWidth - 150));
+            tall += 10 + 30 * static_cast<float>(shown.back().size());
+        }
+        const float step = std::min(1.0f, (kVersionLine - 28 - y) / tall);
+        y += 70 * step;
+        ui::text(chrome_, fonts_.semibold, "WHAT IT SHOWS", left, y, 18, white.with_alpha(0.55f),
+                 gfx::Align::left, 3.0f);
+        y += 14 * step;
+        for (const std::vector<std::string> &lines : shown)
+        {
             bool first = true;
-            for (const std::string &line : fonts_.regular.font->wrap(technique, 22, kWidth - 150))
+            for (const std::string &line : lines)
             {
-                y += first ? 40 : 30;
+                y += (first ? 40 : 30) * step;
                 if (first)
                     chrome_.circle(left + 6, y - 8, 4, info.accent);
                 first = false;
                 ui::text(chrome_, fonts_.regular, line, left + 28, y, 22, white.with_alpha(0.9f));
             }
         }
-        y += 70;
+        y += 70 * step;
         ui::text(chrome_, fonts_.semibold, "SOURCE", left, y, 18, white.with_alpha(0.55f),
                  gfx::Align::left, 3.0f);
-        y += 40;
+        y += 40 * step;
         ui::text(chrome_, fonts_.mono, info.source, left, y, 21, white.with_alpha(0.9f));
-        y += 34;
+        y += 34 * step;
         std::snprintf(text, sizeof(text), "sound set: %s", audio::sound_set_name(info.sounds));
         ui::text(chrome_, fonts_.mono, text, left, y, 21, white.with_alpha(0.6f));
 
@@ -448,7 +461,7 @@ void Shell::draw_chrome()
         if (!version_.empty())
         {
             std::snprintf(text, sizeof(text), "ORION Media Center %s", version_.c_str());
-            ui::text(chrome_, fonts_.regular, text, left, 952, 18, white.with_alpha(0.4f));
+            ui::text(chrome_, fonts_.regular, text, left, kVersionLine, 18, white.with_alpha(0.4f));
         }
         chrome_.pop_opacity();
     }

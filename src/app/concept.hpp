@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <unordered_set>
 #include <vector>
 
 namespace hui::app
@@ -71,9 +72,9 @@ struct Context
     // A design that needs the app gone (to hand the console to another
     // title) sets this; the app closes itself cleanly on the next frame.
     bool exit_requested = false;
-    // Pictures a design found while running (title id, PNG path): the app
-    // loads them as it loaded the scan's icons (see Shell::take_new_icons).
-    std::vector<std::pair<std::string, std::string>> new_icons = {};
+    // Pictures a design found while running, or tries on: the app loads them
+    // as it loaded the scan's icons (see Shell::take_new_icons).
+    std::vector<library::NewIcon> new_icons = {};
     // What a design wants of the titles' pictures; the app sees to it
     // (library/pictures.hpp, Shell::take_picture_wishes).
     // Titles whose icon a design is about to show (ids): games for an
@@ -84,7 +85,8 @@ struct Context
     // it lets go to make room.
     std::vector<int> covers_in_view = {};
     // Titles a design shows large right now (ids): the app keeps sharp
-    // copies of their pictures, and only theirs.
+    // copies of their pictures, and only theirs. The first is seen to first,
+    // here and in the two lists below: what the player looks at.
     std::vector<std::string> sharp_icons = {};
     // Titles a tab of wide covers shows now: their wide copies, and only
     // theirs.
@@ -95,9 +97,18 @@ struct Context
     // Full covers a design downloaded (title id, path): the app attaches
     // them to their titles (Title::full_cover).
     std::vector<std::pair<std::string, std::string>> new_full_covers = {};
-    // The picture of a disc a design shows now (a file; empty for none): the
-    // app keeps its texture in library.disc_texture.
+    // The picture of a disc or cartridge a design shows now, or the one
+    // printed on it (a file; empty for none): the app keeps its texture in
+    // library.disc_texture.
     std::string disc_wanted = {};
+    // The machine that disc or cartridge goes into (its name, by
+    // orion/machine_pictures.hpp; empty for none): the app keeps its picture
+    // in library.machine_texture.
+    std::string machine_wanted = {};
+    // Where a program that tests ORION wants it to be ("settings/RomM",
+    // orion/test_mode.hpp), empty for nowhere: the design goes there on its
+    // next update and takes the wish away.
+    std::string go_to = {};
     // This app's version (param.json's contentVersion, "01.000.010"); empty
     // when unknown (a PC).
     std::string version = {};
@@ -113,6 +124,10 @@ struct Context
     // or under way. A new generation meanwhile is something else's (a title
     // renamed, a game downloaded), not yet the search's.
     bool rescan_running = false;
+    // The apps the console has no longer since the library was read, by title
+    // ID. They stay in library.titles until ORION opens again: the app leaves
+    // them out of a search for the emulators' games. A design keeps the set.
+    std::unordered_set<std::string> apps_gone = {};
     // A design that found the system's registered titles changed
     // (orion/registered_titles.hpp) sets this; the app merges them between
     // frames and bumps library.generation.
@@ -130,6 +145,10 @@ struct Context
     // or took one away: the app applies the kinds they give between frames
     // (library::apply_kinds) and bumps library.generation.
     bool kinds_changed = false;
+    // PS5 games just installed where ShadowMountPlus looks (the folder or the
+    // image of each): the app lists them between frames (library::add_titles)
+    // and bumps library.generation.
+    std::vector<std::string> installed_games = {};
     // Games just downloaded that the library does not list yet (their file,
     // their name): the app adds them between frames and bumps
     // library.generation, without scanning everything again.
@@ -141,7 +160,11 @@ struct Context
     // A large picture a design wants behind it (a PNG path; empty for none).
     // The shell decodes it off the main thread and uploads it; backdrop_shown
     // says which picture backdrop_texture holds (it lags behind a change).
+    // Neither of its sides is more than backdrop_size: home-screen pictures
+    // are 3840 x 2160, of which a third is enough under a veil, at a ninth of
+    // the memory.
     std::string backdrop_path = {};
+    int backdrop_size = 1280;
     std::string backdrop_shown = {};
     std::uint32_t backdrop_texture = 0;
     float backdrop_aspect = 16.0f / 9.0f;
@@ -205,8 +228,9 @@ struct ConceptInfo
     std::span<const char *const> techniques; // listed in the info panel
 };
 
-// A complete, self-contained UI design. The shell owns the L1/R1 switch and
-// the touchpad info panel; every other input reaches the active design.
+// A complete, self-contained UI design. Among others the shell owns the L1/R1
+// switch and the touchpad info panel; every other input reaches the active
+// design, and one that is alone in its app (ORION's library) gets them all.
 class Concept
 {
   public:
