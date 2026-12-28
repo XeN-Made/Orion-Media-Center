@@ -17,16 +17,16 @@ body:
     id: version
     attributes:
       label: "Version or commit"
-      description: "Release tag or commit hash"
+      description: "The version Settings, About shows, or the commit hash of your own build"
     validations:
       required: true
   - type: input
     id: host
     attributes:
       label: "Build machine"
-      description: "Operating system and compiler, for example Ubuntu 24.04 in WSL, clang 18"
+      description: "Only if you built it yourself: operating system and compiler, for example Ubuntu 24.04 in WSL, clang 18"
     validations:
-      required: true
+      required: false
   - type: input
     id: system
     attributes:
@@ -71,14 +71,14 @@ body:
     id: steps
     attributes:
       label: "Steps or code to reproduce"
-      description: "The smallest example that shows it"
+      description: "What you did, step by step, or the smallest example that shows it"
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: "Build output or log"
-      render: text
+      label: "Log"
+      description: "On the console: Settings, About, Share your logs gives all of them as one ZIP (scan its code with a phone, or open its address on a PC); drop it here. It holds no keys or passwords, but names of your games and addresses of your servers: look through it first. For a build: its output"
     validations:
       required: false
   - type: checkboxes
