@@ -1,37 +1,9 @@
-# 01.400.000
+# 01.401.000
 ## New
-Full screen | The touchpad, or Settings, Library, Full screen: only your tabs and your games are left, each tab in its own view, and the 3D cases from one edge of the screen to the other. An emulator's games stand in one row, like on the console's own home screen, with the picture of the one in focus over the whole screen. Full screen layout, under that switch, gives every tab the row, or none.
-The real machines | Starting a game puts its disc, cartridge or card into a picture of the console or handheld it was made for, some 70 of them, each loaded the way the real one is.
-The game's own disc | An opened case shows the game's real disc, cartridge or card where there is a picture of it.
-Cases by region | Every system has its own case, in the shape its region had. A cardboard box takes the shape of its cover, and no cover is cut.
-Switch 2 games | Mariachii and EglantinePS5 start them from ORION.
-PS3 games start | Starting a PS3 game opens it in PS5SX3, not only the emulator.
-Games in several files | A game kept as a sheet with its tracks (.cue, .gdi, .ccd, .mds) or a list of discs (.m3u) is one game everywhere: copied whole from a network drive, shown with its true size, and erased whole.
-RomM's folder games | They come file by file, with every disc and track, instead of as a ZIP the emulator could not play whole.
-Beside the game | A game's menu opens beside its cover, not over it.
-Settings ask first | Deleting a tab or a label, removing a folder or a drive, and going back to the ORION look ask first, with the cursor on the answer that leaves all as it is.
-A box art folder that moves by itself | Choose another folder or drive and your box art is copied there while you go on. The old folder stays in use until all of it has arrived, and a drive that is not plugged in is waited for.
+日本語 · 简体中文 | ORION speaks Japanese and Simplified Chinese: by itself where the console does, or in Settings, System, Language. No native speaker has read the texts yet, so please tell us on Discord or GitHub what reads wrong.
+Japanese and Chinese names | Games, tabs, labels and files with such names are written as they are, in any language and any theme, not as question marks.
 ## Fixed
-Made ready for system software 14. ORION closed and no game started there, as the program that starts them did not know it. It knows 14.00 to 14.42 now, and ORION stays open and says why when it cannot run.
-Deleting a PS3, Xbox 360 or Wii U game that is a folder erases the whole folder. Only its start file went before: if you deleted one with an older ORION, the rest of it is still on your drive.
-Box art is found again: ORION looks where the covers are now, and asks again for what it did not find.
-Games of the same name say what tells them apart: the disc, the region or the version.
-Saves from RomM go under the name the emulator reads, and never replace a newer one on the console.
-Holding Circle to close a screen no longer closes ORION too.
-ORION asks before it closes over a download or an installation, and says at its next start what did not finish.
-A folder from a network drive arrives whole, or ORION says what could not be read. A PC that goes away ends the copy after some 20 seconds.
-Updating ORION changes nothing until every new file is on the console, and the download is removed afterwards.
-A new game or app is in the library at once, and one you uninstalled no longer comes back.
-Sharp pictures, a game's own music and an updated app's new icon come without an FTP server too.
-A picture you chose for a game stays on it, whatever box art ORION finds later.
-More than 32 tabs, 64 labels, 16 game folders or 4,000 hidden titles are all still there after a restart.
-Settings that ORION cannot read are kept beside the new ones, as a file ending in .unread.
-A song on a USB drive that is at another port now still plays.
-RetroArch on a USB drive or the M.2 starts its games.
-A PS2 game starts although PS5SX2 was never opened.
-Every theme's text can be read, in every language and over any picture behind it.
-A night in rest mode no longer counts as play time.
-ORION opens on your own background, not on the sky first.
-Notes stand at the top of the screen, out of the way of what you work on. In full screen they are at its foot.
-Going through the themes and back brings back the look you had made.
-Drawing takes less work, and large pictures go to the graphics chip in parts instead of all at once.
+Hiding a title says how to bring it back: Settings, Tabs, Hidden.
+Move to tab… offers Games, Homebrew and Media without a tab of your own too, and a hidden title you move is shown again.
+Names stay readable over bright, moving backgrounds.
+The picture no longer stands still for a moment while ORION saves or starts a game.
