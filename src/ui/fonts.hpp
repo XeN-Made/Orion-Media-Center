@@ -8,6 +8,7 @@
 #include "gfx/font.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -41,11 +42,52 @@ struct Fonts
 
 // Montserrat has no Greek, and Patrick Hand neither that nor Cyrillic. A name
 // in those letters is drawn with the body's face there, instead of question
-// marks. To be called once, when all of them are loaded.
+// marks. To be called when all of them are loaded.
 inline void lend_letters(const Fonts &fonts, gfx::Font *display, gfx::Font *hand)
 {
     display->add_fallback(fonts.semibold.font, fonts.semibold.texture);
     hand->add_fallback(fonts.regular.font, fonts.regular.texture);
+}
+
+// The six faces as they are loaded, to lend letters to, and the two that every
+// one of them borrows Japanese and Chinese characters from: they come in one
+// weight, as each has thousands (tools/font-baker/east_asian.py).
+struct Faces
+{
+    gfx::Font regular;
+    gfx::Font semibold;
+    gfx::Font display;
+    gfx::Font mono;
+    gfx::Font pixel;
+    gfx::Font hand;
+    gfx::Font japanese;
+    gfx::Font chinese;
+};
+
+// lend_letters, and the characters of Japanese and Chinese for all. Many
+// characters are in both faces, drawn as each country writes them: `code`, the
+// language ORION speaks (i18n::Language::code), decides whose is asked first.
+// To be called again when that changes.
+inline void lend_letters(const Fonts &fonts, Faces *faces, const FontRef &japanese,
+                         const FontRef &chinese, std::string_view code)
+{
+    const std::array all = {&faces->regular, &faces->semibold, &faces->display,
+                            &faces->mono,    &faces->pixel,    &faces->hand};
+    for (gfx::Font *face : all)
+        face->clear_fallbacks();
+    lend_letters(fonts, &faces->display, &faces->hand);
+    const bool chinese_first = code.starts_with("zh");
+    // The bitmap face is set small, its letters being so wide: characters with
+    // that many strokes could not be read across a room at that size.
+    constexpr float kBesideThePixelFace = 1.4f;
+    for (gfx::Font *face : all)
+    {
+        const FontRef &first = chinese_first ? chinese : japanese;
+        const FontRef &second = chinese_first ? japanese : chinese;
+        const float enlarge = face == &faces->pixel ? kBesideThePixelFace : 1.0f;
+        face->add_fallback(first.font, first.texture, enlarge);
+        face->add_fallback(second.font, second.texture, enlarge);
+    }
 }
 
 // Draws one line with its baseline at y; x is the left edge, centre or right

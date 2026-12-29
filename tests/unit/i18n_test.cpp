@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "core/i18n.hpp"
+#include "core/letters.hpp"
 #include "core/save_file.hpp"
 #include "font_loader.hpp"
 #include "orion/languages.hpp"
@@ -122,7 +123,7 @@ TEST_F(I18n, PicksTheConsolesLanguageOrTheChosenOne)
     ASSERT_GE(names.size(), 3u);
     EXPECT_EQ(std::vector<std::string>(names.begin() + 2, names.end()),
               (std::vector<std::string>{"Čeština", "Deutsch", "Español", "Magyar",
-                                        "Português (Brasil)", "Svenska"}));
+                                        "Português (Brasil)", "Svenska", "日本語", "简体中文"}));
     std::filesystem::remove_all(own);
 }
 
@@ -156,7 +157,7 @@ TEST_F(I18n, TheBuiltInLanguagesCoverTheTemplate)
 
     orion::LanguageLibrary languages;
     languages.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
-    for (const char *code : {"es", "pt-BR"})
+    for (const char *code : {"es", "pt-BR", "ja", "zh-Hans"})
     {
         const i18n::Language *language = languages.pick(code, "");
         ASSERT_NE(language, nullptr) << code;
@@ -165,17 +166,45 @@ TEST_F(I18n, TheBuiltInLanguagesCoverTheTemplate)
     }
 }
 
+// Without the face that draws all of its characters, a menu in Japanese or
+// Chinese would be half question marks: it is neither spoken nor offered then.
+TEST_F(I18n, ALanguageWithoutItsCharactersIsNotSpoken)
+{
+    orion::LanguageLibrary languages;
+    languages.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
+    const std::size_t offered = languages.choices("ja").size();
+    for (const bool japanese : {false, true})
+    {
+        for (const bool chinese : {false, true})
+        {
+            draw_east_asian(japanese, chinese);
+            for (const char *code : {"ja", "ja-JP", "zh-Hans", "zh-Hant"})
+            {
+                const bool there = code[0] == 'j' ? japanese : chinese;
+                EXPECT_EQ(languages.pick(code, "") != nullptr, there) << code;
+                EXPECT_EQ(languages.pick("", code) != nullptr, there) << code;
+            }
+            EXPECT_EQ(languages.pick("de", "ja")->code, "de");
+            EXPECT_EQ(languages.choices("ja").size(),
+                      offered - (japanese ? 0u : 1u) - (chinese ? 0u : 1u));
+        }
+    }
+    EXPECT_NE(languages.pick("ja", ""), nullptr); // both are there again
+}
+
 // A note that sends the player to Activity calls it what the page is called:
 // three Hungarian ones had another word for it.
 TEST_F(I18n, ANoteNamesActivityAsThePageDoes)
 {
     orion::LanguageLibrary languages;
     languages.load(std::string(HUI_SOURCE_DIR) + "/assets/lang", "");
-    for (const char *code : {"de", "es", "hu", "pt-BR", "sv"})
+    for (const char *code : {"de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         const i18n::Language *language = languages.pick(code, "");
         ASSERT_NE(language, nullptr) << code;
-        const std::string page = language->strings.at("Activity") + " (L3)";
+        const bool east_asian = std::string_view(i18n::full_stop_in(language)) != ".";
+        const std::string page =
+            language->strings.at("Activity") + (east_asian ? "（L3）" : " (L3)");
         int notes = 0;
         for (const auto &[english, text] : language->strings)
         {
@@ -319,10 +348,15 @@ TEST_F(I18n, EveryFaceHasTheLettersOfEveryLanguage)
     ASSERT_EQ(letters.count(0x00f6), 1u); // the "ö" of "Löschen"
     ASSERT_EQ(letters.count(0x0151), 1u); // the Hungarian "ő"
 
+    const gfx::Font japanese = testing::load_font("noto-sans-jp");
+    const gfx::Font chinese = testing::load_font("noto-sans-sc");
     for (const char *face : {"inter-regular", "inter-semibold", "montserrat-medium",
                              "dejavu-sans-mono", "press-start-2p", "patrick-hand"})
     {
-        const gfx::Font font = testing::load_font(face);
+        gfx::Font font = testing::load_font(face);
+        // Every face borrows those of Japanese and Chinese (ui::lend_letters).
+        font.add_fallback(&japanese, 7);
+        font.add_fallback(&chinese, 8);
         std::string missing;
         for (const std::uint32_t letter : letters)
         {

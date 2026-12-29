@@ -2652,7 +2652,7 @@ TEST_F(ConsoleRomm, AGamesMenuIsWholeInEveryLookAndLanguage)
     for (const char *look : {"orion", "pixel"})
     {
         write(dir_ + "/theme.json", std::string("{\"base\": \"") + look + "\"}");
-        for (const char *language : {"", "de", "es", "hu", "pt-BR", "sv"})
+        for (const char *language : {"", "de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
         {
             const std::string where = std::string(look) + ", " + language;
             hui::orion::LibraryPrefs prefs;

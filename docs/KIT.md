@@ -143,10 +143,19 @@ DejaVu Sans Mono, `█ ● ▲ ▶ ▼ ◀`), and on top of it the `european` se
 `tools/font-baker`: accented Latin, Greek, Cyrillic, typographic quotes and
 the trademark sign, as far as a face has the letters (Patrick Hand has no
 Greek and no Cyrillic, Montserrat no Greek: `ui::lend_letters` gives them
-Inter's, called once when the faces are loaded). All six faces carry it, so a
+Inter's, when the faces are loaded). All six faces carry it, so a
 translation reads the same in the Pixel theme as in any other;
 `tests/unit/i18n_test.cpp` checks every letter of every shipped language
 against every face.
+
+Japanese and Chinese come from two faces more, Noto Sans JP and SC, which all
+six borrow from (`ui::lend_letters` again, with `ui::Faces`): Kana and the
+characters of JIS X 0208 in one, those of GB 2312 and the everyday ones of Big5
+in the other (`tools/font-baker/east_asian.py`), in one weight and without a
+slot of their own. Characters that both have are drawn as the language in use
+writes them. `wrap()` ends a line between two such characters, except before a
+full stop or a small Kana and after an opening bracket (`gfx::may_break`).
+Korean has no face yet.
 
 A face that lacks a glyph skips it at baking. What reads the same is drawn in
 its place where there is such a thing (`look_alike` in `core/letters.hpp`:

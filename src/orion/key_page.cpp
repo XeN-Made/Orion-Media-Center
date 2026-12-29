@@ -447,7 +447,8 @@ std::string answer_key_request(std::string_view request, const std::string &stat
                 return shows("200 OK", "smb", false,
                              say(marked("Could not open {0}: {1}"),
                                  {share_address(share),
-                                  share_reason_in(language, error) + (sentence ? "." : "")}));
+                                  share_reason_in(language, error) +
+                                      (sentence ? i18n::full_stop_in(language) : "")}));
             }
         }
         std::vector<Share> all = load_shares(state_dir);

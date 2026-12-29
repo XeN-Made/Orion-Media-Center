@@ -5,6 +5,7 @@
 #include "core/letters.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <utility>
 
@@ -401,13 +402,51 @@ std::optional<std::string> look_alike(std::uint32_t c)
     return drawn;
 }
 
+namespace
+{
+
+// Asked by the scans, which have threads of their own.
+std::atomic<bool> east_asian_read{false};
+std::atomic<bool> japanese_there{true};
+std::atomic<bool> chinese_there{true};
+
+// Kana and the Chinese characters, with the marks that repeat one.
+bool is_east_asian(std::uint32_t c)
+{
+    return (c >= 0x3005 && c <= 0x3007) || (c >= 0x3041 && c <= 0x30FF) ||
+           (c >= 0x3105 && c <= 0x312F) || (c >= 0x4E00 && c <= 0x9FFF) ||
+           (c >= 0xFF66 && c <= 0xFF9F);
+}
+
+} // namespace
+
+void read_east_asian(bool read)
+{
+    east_asian_read.store(read);
+}
+
+void draw_east_asian(bool japanese, bool chinese)
+{
+    japanese_there.store(japanese);
+    chinese_there.store(chinese);
+}
+
+bool language_drawn(std::string_view code)
+{
+    if (code.starts_with("ja"))
+        return japanese_there.load();
+    return !code.starts_with("zh") || chinese_there.load();
+}
+
 bool can_be_read(std::string_view name)
 {
+    const bool east_asian = east_asian_read.load();
     for (std::size_t at = 0; at < name.size();)
     {
         const std::uint32_t c = next_codepoint(name, &at);
         const bool had = c < 0x180 || (c >= 0x386 && c <= 0x3CE) || c == 0x401 ||
-                         (c >= 0x410 && c <= 0x44F) || c == 0x451;
+                         (c >= 0x410 && c <= 0x44F) || c == 0x451 ||
+                         (east_asian && is_east_asian(c));
         // U+FFFD: the text is no UTF-8 there.
         if (c == 0xFFFD || (is_letter(c) && !had && !look_alike(c)))
             return false;

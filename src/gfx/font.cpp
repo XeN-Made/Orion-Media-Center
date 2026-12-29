@@ -162,11 +162,11 @@ bool Font::draws(std::uint32_t codepoint) const
 Font::Resolved Font::resolve(std::uint32_t codepoint) const
 {
     if (const ff::Glyph *glyph = find(codepoint))
-        return {this, glyph, 0};
+        return {this, glyph, 0, 1.0f};
     for (const Fallback &fallback : fallbacks_)
     {
         if (const ff::Glyph *glyph = fallback.face->find(codepoint))
-            return {fallback.face, glyph, fallback.texture};
+            return {fallback.face, glyph, fallback.texture, fallback.enlarge};
     }
     return {};
 }
@@ -228,7 +228,7 @@ float Font::measure(std::string_view text, float size, float tracking) const
         if (resolved.glyph == nullptr)
             return measure(drawable(text), size, tracking);
         // Each face has metrics of its own; pairs are kerned within one face.
-        const float scale = size / resolved.face->header_.pixel_size;
+        const float scale = size * resolved.enlarge / resolved.face->header_.pixel_size;
         if (previous != nullptr && previous_face == resolved.face)
             width += resolved.face->kern(*previous, codepoint) * scale;
         width += resolved.glyph->advance * scale;
@@ -262,7 +262,7 @@ float Font::layout(std::string_view text, float x, float y, float size, Align al
             return layout(drawable(text), x, y, size, align, quads, tracking);
         }
         const ff::Header &face = resolved.face->header_;
-        const float scale = size / face.pixel_size;
+        const float scale = size * resolved.enlarge / face.pixel_size;
         if (previous != nullptr && previous_face == resolved.face)
             pen += resolved.face->kern(*previous, codepoint) * scale;
         if (glyph->w > 0 && glyph->h > 0)
@@ -279,7 +279,7 @@ float Font::layout(std::string_view text, float x, float y, float size, Align al
             quad.u1 = static_cast<float>(glyph->x + glyph->w) * inverse_w;
             quad.v1 = static_cast<float>(glyph->y + glyph->h) * inverse_h;
             quad.texture = resolved.texture;
-            quad.range = resolved.face->sdf_range(size);
+            quad.range = resolved.face->sdf_range(size * resolved.enlarge);
             quads.push_back(quad);
         }
         pen += glyph->advance * scale + tracking;
@@ -305,6 +305,47 @@ std::size_t group_end(std::string_view text, std::size_t at)
     return end == std::string_view::npos ? text.size() : end;
 }
 
+bool may_break(std::uint32_t before, std::uint32_t after)
+{
+    const auto east_asian = [](std::uint32_t c)
+    {
+        return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) ||
+               (c >= 0xFF01 && c <= 0xFF9F) || (c >= 0x20000 && c <= 0x3FFFF);
+    };
+    if (!east_asian(before) && !east_asian(after))
+        return false;
+    constexpr std::u32string_view kNeverFirst =
+        U"、。，．・：；？！”’）〕］｝〉》」』】·…‥—゛゜ヽヾゝゞ々ー～〜％"
+        U"ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ"
+        U"｡｣､･ｧｨｩｪｫｬｭｮｯｰﾞﾟ!%),.:;?]}°";
+    constexpr std::u32string_view kNeverLast = U"“‘（〔［｛〈《「『【｢([{×○□△";
+    return kNeverFirst.find(after) == std::u32string_view::npos &&
+           kNeverLast.find(before) == std::u32string_view::npos;
+}
+
+namespace
+{
+
+// Where the part of a word ends that begins at `at` and may not be broken.
+std::size_t unbroken_end(std::string_view word, std::size_t at)
+{
+    if (at >= word.size())
+        return word.size();
+    std::uint32_t before = next_codepoint(word, &at);
+    while (at < word.size())
+    {
+        std::size_t next = at;
+        const std::uint32_t after = next_codepoint(word, &next);
+        if (may_break(before, after))
+            return at;
+        before = after;
+        at = next;
+    }
+    return at;
+}
+
+} // namespace
+
 std::vector<std::string> Font::wrap(std::string_view text, float size, float max_width) const
 {
     std::vector<std::string> lines;
@@ -317,6 +358,7 @@ std::vector<std::string> Font::wrap(std::string_view text, float size, float max
             index, newline == std::string_view::npos ? std::string_view::npos : newline - index);
         std::size_t word_start = 0;
         line.clear();
+        float line_width = 0.0f;
         while (word_start <= paragraph.size())
         {
             std::size_t word_end = paragraph.find(' ', word_start);
@@ -327,36 +369,50 @@ std::vector<std::string> Font::wrap(std::string_view text, float size, float max
                 measure(paragraph.substr(word_start, group - word_start), size) <= max_width)
                 word_end = group;
             const std::string_view word = paragraph.substr(word_start, word_end - word_start);
-            std::string candidate =
-                line.empty() ? std::string(word) : line + " " + std::string(word);
-            if (measure(candidate, size) <= max_width)
+            // Japanese and Chinese words stand together with no space: each
+            // part of this one that may not be broken goes on in turn.
+            std::size_t part_start = 0;
+            do
             {
-                line = std::move(candidate);
-            }
-            else
-            {
+                const std::size_t part_end = unbroken_end(word, part_start);
+                const std::string_view part = word.substr(part_start, part_end - part_start);
+                // Parts of one word are of faces without pairs, or of two
+                // faces: their widths add up, and the line is measured once.
+                const bool joined = part_start > 0;
+                std::string candidate = joined || line.empty() ? line + std::string(part)
+                                                               : line + " " + std::string(part);
+                const float wide =
+                    joined ? line_width + measure(part, size) : measure(candidate, size);
+                part_start = part_end;
+                if (wide <= max_width)
+                {
+                    line = std::move(candidate);
+                    line_width = wide;
+                    continue;
+                }
                 if (!line.empty())
                     lines.push_back(line);
-                // The word starts a line of its own. One wider than the line
-                // gives up as many code points as fit, line after line.
+                // It starts a line of its own. One wider than the line gives
+                // up as many code points as fit, line after line.
                 std::size_t start = 0;
-                while (measure(word.substr(start), size) > max_width)
+                while (measure(part.substr(start), size) > max_width)
                 {
                     std::size_t end = start;
-                    next_codepoint(word, &end);
-                    for (std::size_t next = end; next < word.size(); end = next)
+                    next_codepoint(part, &end);
+                    for (std::size_t next = end; next < part.size(); end = next)
                     {
-                        next_codepoint(word, &next);
-                        if (measure(word.substr(start, next - start), size) > max_width)
+                        next_codepoint(part, &next);
+                        if (measure(part.substr(start, next - start), size) > max_width)
                             break;
                     }
-                    if (end >= word.size())
+                    if (end >= part.size())
                         break;
-                    lines.emplace_back(word.substr(start, end - start));
+                    lines.emplace_back(part.substr(start, end - start));
                     start = end;
                 }
-                line.assign(word.substr(start));
-            }
+                line.assign(part.substr(start));
+                line_width = measure(line, size);
+            } while (part_start < word.size());
             word_start = word_end + 1;
         }
         lines.push_back(line);

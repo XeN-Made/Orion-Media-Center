@@ -24,7 +24,7 @@ inline gfx::Font load_font(const char *name)
     gfx::Font font;
     std::string data;
     const std::string path = std::string(HUI_SOURCE_DIR) + "/assets/fonts/" + name + ".huifont";
-    EXPECT_TRUE(save::read_file(path, &data)) << path;
+    EXPECT_TRUE(save::read_file(path, &data, gfx::font_format::kMostBytes)) << path;
     EXPECT_TRUE(font.load(data)) << font.error();
     return font;
 }

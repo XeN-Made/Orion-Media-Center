@@ -73,14 +73,15 @@ const i18n::Language *LanguageLibrary::pick(const std::string &pref,
         return nullptr;
     for (const auto &language : languages_)
     {
-        if (language->code == code)
+        if (language->code == code && language_drawn(language->code))
             return language.get();
     }
     // "pt" or "pt-PT": the family's language ("pt-BR").
     const std::string family = code.substr(0, code.find('-'));
     for (const auto &language : languages_)
     {
-        if (language->code.substr(0, language->code.find('-')) == family)
+        if (language->code.substr(0, language->code.find('-')) == family &&
+            language_drawn(language->code))
             return language.get();
     }
     return nullptr;
@@ -94,7 +95,10 @@ std::vector<LanguageChoice> LanguageLibrary::choices(const std::string &system) 
         {"", i18n::trf("Automatic ({0})", {automatic != nullptr ? automatic->name : "English"})});
     choices.push_back({"en", "English"});
     for (const auto &language : languages_)
-        choices.push_back({language->code, language->name});
+    {
+        if (language_drawn(language->code))
+            choices.push_back({language->code, language->name});
+    }
     return choices;
 }
 

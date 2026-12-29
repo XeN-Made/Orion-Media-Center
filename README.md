@@ -98,7 +98,7 @@ one takes it: onto a tray, under a lid, into a slot. ORION has a picture of some
 - Every setting in one place, Settings (R3), with a first-run setup that
   walks through the language, the look, emulators, which tabs show (and new
   ones of your own), the tab each game sits on, labels, box art and autoboot.
-- In English, German, Spanish, Portuguese (Brazil), Hungarian or Swedish, following the console's language
+- In English, German, Spanish, Portuguese (Brazil), Hungarian, Swedish, Japanese or Simplified Chinese, following the console's language
   or the one you pick; other languages can be added as files.
 - Themes and a look of your own: colours, the galaxy sky, glass, corners,
   focus ring, per tab if you like.

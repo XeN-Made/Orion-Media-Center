@@ -9,6 +9,7 @@
 #include "demo/catalog.hpp"
 #include "gfx/font.hpp"
 #include "ui/fonts.hpp"
+#include "font_loader.hpp"
 
 #include <gtest/gtest.h>
 
@@ -36,6 +37,14 @@ class ConceptFixture : public ::testing::Test
         load("press-start-2p", &pixel_, &fonts_.pixel);
         load("patrick-hand", &hand_, &fonts_.hand);
         ui::lend_letters(fonts_, &display_, &hand_);
+        // As in the app. They are large and never change: read once.
+        static const gfx::Font japanese = load_font("noto-sans-jp");
+        static const gfx::Font chinese = load_font("noto-sans-sc");
+        for (gfx::Font *face : {&regular_, &semibold_, &display_, &mono_, &pixel_, &hand_})
+        {
+            face->add_fallback(&japanese, 7);
+            face->add_fallback(&chinese, 8);
+        }
     }
 
     static InputFrame idle()

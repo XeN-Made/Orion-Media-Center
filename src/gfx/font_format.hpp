@@ -20,6 +20,8 @@ namespace hui::gfx::font_format
 // The SDF stores 128 on the glyph edge and falls by 128 / sdf_range per pixel
 // outward.
 
+// The largest file a face is read from: the Chinese one has 15 MB.
+constexpr std::size_t kMostBytes = 32u << 20;
 constexpr std::uint32_t kMagic = 0x46505a50; // "PZPF"
 constexpr std::uint32_t kVersion = 1;
 

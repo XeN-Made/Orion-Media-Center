@@ -466,7 +466,7 @@ TEST(KeyPage, IsInTheLanguageOrionIsIn)
 
     orion::LanguageLibrary languages;
     languages.load(HUI_SOURCE_DIR "/assets/lang", "");
-    for (const char *code : {"de", "es", "hu", "pt-BR", "sv"})
+    for (const char *code : {"de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         const i18n::Language *language = languages.pick(code, "");
         ASSERT_NE(language, nullptr) << code;
@@ -483,11 +483,13 @@ TEST(KeyPage, IsInTheLanguageOrionIsIn)
             return false;
         };
         // To the end of the sentence: why a drive did not open, and what to do.
-        EXPECT_TRUE(has(": " + i18n::tr_in(language, "no answer"))) << code;
-        EXPECT_TRUE(
-            has(": " + i18n::tr_in(language, orion::share_hint("ACCOUNT_RESTRICTION")) + "."))
+        // A Chinese colon is as wide as a character, with no space behind it.
+        const std::string colon = std::string_view(code) == "zh-Hans" ? "：" : ": ";
+        EXPECT_TRUE(has(colon + i18n::tr_in(language, "no answer"))) << code;
+        EXPECT_TRUE(has(colon + i18n::tr_in(language, orion::share_hint("ACCOUNT_RESTRICTION")) +
+                        i18n::full_stop_in(language)))
             << code;
-        EXPECT_TRUE(has(": " + i18n::tr_in(language, "a key is one line"))) << code;
+        EXPECT_TRUE(has(colon + i18n::tr_in(language, "a key is one line"))) << code;
         for (std::size_t page = 0; page < said.size(); ++page)
         {
             ASSERT_EQ(said[page].size(), english[page].size()) << code << ", page " << page;

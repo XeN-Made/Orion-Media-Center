@@ -391,8 +391,8 @@ TEST_P(LibraryWords, OfAGameWithItsSystemsEndingSayItOnce)
 
 INSTANTIATE_TEST_SUITE_P(Languages, LibraryWords,
                          ::testing::Combine(::testing::Values("orion", "hazard", "pixel"),
-                                            ::testing::Values("en", "de", "es", "hu", "pt-BR",
-                                                              "sv")),
+                                            ::testing::Values("en", "de", "es", "hu", "pt-BR", "sv",
+                                                              "ja", "zh-Hans")),
                          [](const auto &info)
                          {
                              std::string name = std::string(std::get<0>(info.param)) + "_" +

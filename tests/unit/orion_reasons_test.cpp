@@ -116,7 +116,7 @@ TEST_F(OrionReasons, OfADrivesServerAreInPlainWords)
     EXPECT_EQ(reason(gone), "Paper Boats: Datei oder Ordner fehlt");
     const std::string other = "Open failed with (0xc00000bb) STATUS_NOT_SUPPORTED.";
     EXPECT_EQ(reason(other), other);
-    for (const char *code : {"es", "hu", "pt-BR", "sv"})
+    for (const char *code : {"es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         speak(code);
         EXPECT_TRUE(reason(held).starts_with("a.ffpkg: ")) << code;
@@ -235,7 +235,7 @@ TEST_F(OrionReasons, HaveWordsInEveryLanguage)
         "cannot make /data/orion/themes",
         "the download failed: Timeout was reached",
     };
-    for (const char *code : {"de", "es", "hu", "pt-BR", "sv"})
+    for (const char *code : {"de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         speak(code);
         for (const std::string &one : given)

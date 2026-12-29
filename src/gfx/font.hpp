@@ -71,20 +71,22 @@ class Font
     float layout(std::string_view text, float x, float y, float size, Align align,
                  std::vector<GlyphQuad> &quads, float tracking = 0.0f) const;
 
-    // Breaks text into lines no wider than max_width, at word boundaries; a
-    // word wider than a line (a long address, text in a script that writes no
-    // spaces) breaks between code points. A short group in brackets is not
-    // broken where a line has room for it (group_end()).
+    // Breaks text into lines no wider than max_width, at word boundaries, and
+    // in Japanese and Chinese, which write no spaces, between any two
+    // characters that may be parted (may_break()); a word wider than a line (a
+    // long address) breaks between code points. A short group in brackets is
+    // not broken where a line has room for it (group_end()).
     std::vector<std::string> wrap(std::string_view text, float size, float max_width) const;
 
     // Another face for the code points this one lacks: a font for other
     // scripts shared by every weight. Faces are asked in the order they were
     // added; `texture` is what create_font_texture returned for that face.
-    // The caller keeps the face alive for as long as this font draws.
-    void add_fallback(const Font *face, std::uint32_t texture)
+    // The caller keeps the face alive for as long as this font draws. `enlarge`
+    // is how much larger than this font its characters are set.
+    void add_fallback(const Font *face, std::uint32_t texture, float enlarge = 1.0f)
     {
         if (face != nullptr && face != this)
-            fallbacks_.push_back({face, texture});
+            fallbacks_.push_back({face, texture, enlarge});
     }
     void clear_fallbacks()
     {
@@ -103,6 +105,12 @@ class Font
     {
         return atlas_;
     }
+    // The texture has it now: gives its memory back (the Chinese face's is
+    // 14 MB). Measuring and layout do not need it.
+    void drop_atlas()
+    {
+        atlas_ = {};
+    }
     // True when this face or one of its fallbacks has the code point.
     bool has_glyph(std::uint32_t codepoint) const;
     // True when it is drawn as what it is or as what reads the same
@@ -114,6 +122,7 @@ class Font
     {
         const Font *face;
         std::uint32_t texture;
+        float enlarge;
     };
     // A glyph and the face it is in.
     struct Resolved
@@ -121,6 +130,7 @@ class Font
         const Font *face = nullptr;
         const font_format::Glyph *glyph = nullptr;
         std::uint32_t texture = 0;
+        float enlarge = 1.0f;
     };
 
     const font_format::Glyph *find(std::uint32_t codepoint) const;
@@ -159,5 +169,11 @@ using hui::next_codepoint;
 // such a group ends that begins at `at`, with what stands right behind it
 // ("(Disc 2)?"); `at` itself where none begins there.
 std::size_t group_end(std::string_view text, std::size_t at);
+
+// Whether a line may end between two characters that stand together with no
+// space: where one of them is Japanese or Chinese, but no line begins with a
+// full stop, a closing bracket or a small Kana, nor ends with an opening
+// bracket or the sign of a button that is named behind it.
+bool may_break(std::uint32_t before, std::uint32_t after);
 
 } // namespace hui::gfx

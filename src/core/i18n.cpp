@@ -168,6 +168,13 @@ std::string trf(std::string_view english, std::initializer_list<std::string_view
     return fill(tr(english), args);
 }
 
+const char *full_stop_in(const Language *language)
+{
+    const bool wide = language != nullptr &&
+                      (language->code.starts_with("ja") || language->code.starts_with("zh"));
+    return wide ? "。" : ".";
+}
+
 std::string plural(long long count, std::string_view one, std::string_view many)
 {
     const std::string number = std::to_string(count);

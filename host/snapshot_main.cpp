@@ -43,6 +43,7 @@
 #include "orion/medium_art.hpp"
 #include "orion/prefs.hpp"
 #include "orion/start_screen.hpp"
+#include "platform/ps5/system.hpp"
 #include "ui/fonts.hpp"
 #include "ui/theme.hpp"
 
@@ -97,7 +98,7 @@ bool load_font(hui::gfx::Renderer &renderer, const std::string &path, hui::gfx::
                hui::ui::FontRef *ref)
 {
     std::string data;
-    if (!hui::save::read_file(path, &data) || !font->load(data))
+    if (!hui::save::read_file(path, &data, hui::gfx::font_format::kMostBytes) || !font->load(data))
     {
         std::fprintf(stderr, "cannot load font %s\n", path.c_str());
         return false;
@@ -191,24 +192,28 @@ int main(int argc, char **argv)
     hui::gfx::set_glsl_prefix("#version 450 core\n");
 
     hui::gfx::Renderer renderer;
-    hui::gfx::Font regular;
-    hui::gfx::Font semibold;
-    hui::gfx::Font display;
-    hui::gfx::Font mono;
-    hui::gfx::Font pixel;
-    hui::gfx::Font hand;
+    hui::ui::Faces faces;
     hui::ui::Fonts fonts;
+    hui::ui::FontRef japanese;
+    hui::ui::FontRef chinese;
     if (!renderer.init() ||
-        !load_font(renderer, assets + "/fonts/inter-regular.huifont", &regular, &fonts.regular) ||
-        !load_font(renderer, assets + "/fonts/inter-semibold.huifont", &semibold,
+        !load_font(renderer, assets + "/fonts/inter-regular.huifont", &faces.regular,
+                   &fonts.regular) ||
+        !load_font(renderer, assets + "/fonts/inter-semibold.huifont", &faces.semibold,
                    &fonts.semibold) ||
-        !load_font(renderer, assets + "/fonts/montserrat-medium.huifont", &display,
+        !load_font(renderer, assets + "/fonts/montserrat-medium.huifont", &faces.display,
                    &fonts.display) ||
-        !load_font(renderer, assets + "/fonts/dejavu-sans-mono.huifont", &mono, &fonts.mono) ||
-        !load_font(renderer, assets + "/fonts/press-start-2p.huifont", &pixel, &fonts.pixel) ||
-        !load_font(renderer, assets + "/fonts/patrick-hand.huifont", &hand, &fonts.hand))
+        !load_font(renderer, assets + "/fonts/dejavu-sans-mono.huifont", &faces.mono,
+                   &fonts.mono) ||
+        !load_font(renderer, assets + "/fonts/press-start-2p.huifont", &faces.pixel,
+                   &fonts.pixel) ||
+        !load_font(renderer, assets + "/fonts/patrick-hand.huifont", &faces.hand, &fonts.hand) ||
+        !load_font(renderer, assets + "/fonts/noto-sans-jp.huifont", &faces.japanese, &japanese) ||
+        !load_font(renderer, assets + "/fonts/noto-sans-sc.huifont", &faces.chinese, &chinese))
         return 1;
-    hui::ui::lend_letters(fonts, &display, &hand);
+    const std::string spoken = hui::sys::system_language();
+    hui::ui::lend_letters(fonts, &faces, japanese, chinese, spoken);
+    hui::read_east_asian(spoken.starts_with("ja") || spoken.starts_with("zh"));
     hui::demo::Catalog catalog;
     if (!catalog.build_covers(renderer, fonts))
     {

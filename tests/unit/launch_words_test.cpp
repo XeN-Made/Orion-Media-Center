@@ -192,7 +192,7 @@ TEST_F(LaunchWords, EverySentenceIsSaidInEveryLanguage)
         ++calls;
     EXPECT_EQ(calls, sentences.size() + 1);
 
-    for (const char *code : {"de", "es", "hu", "pt-BR", "sv"})
+    for (const char *code : {"de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         const hui::i18n::Language *language = languages_.pick(code, "");
         ASSERT_NE(language, nullptr) << code;

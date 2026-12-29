@@ -140,6 +140,21 @@ TEST(Letters, ANameCanBeReadWhereTheFacesHaveItsLetters)
         EXPECT_FALSE(can_be_read(name)) << name;
 }
 
+// On a console that speaks Japanese or Chinese such names are read, and a
+// game's own comes before its English one.
+TEST(Letters, AConsoleInJapaneseOrChineseReadsThoseNames)
+{
+    hui::read_east_asian(true);
+    for (const char *name :
+         {"星の庭", "Star 庭", "佐々木のカフェ", "ﾓﾁ", "星之花园", "Moon Garden"})
+        EXPECT_TRUE(can_be_read(name)) << name;
+    EXPECT_FALSE(can_be_read("별의 정원"));
+    EXPECT_FALSE(can_be_read("Caf\xE9 Row"));
+    EXPECT_EQ(name_to_show({"星の庭", "Star Garden"}), "星の庭");
+    hui::read_east_asian(false);
+    EXPECT_EQ(name_to_show({"星の庭", "Star Garden"}), "Star Garden");
+}
+
 TEST(Letters, TheFirstNameThatCanBeReadIsShown)
 {
     EXPECT_EQ(name_to_show({"星の庭", "", "Star Garden", "Sterngarten"}), "Star Garden");
@@ -149,7 +164,8 @@ TEST(Letters, TheFirstNameThatCanBeReadIsShown)
     EXPECT_EQ(name_to_show({"", ""}), "");
 }
 
-// Every letter of the languages ORION comes in can be searched for.
+// Every letter of the languages ORION comes in can be searched for, but for
+// Japanese and Chinese: its keyboard has none of theirs.
 TEST(Letters, EveryLetterOfOrionsLanguagesIsTyped)
 {
     std::size_t seen = 0;

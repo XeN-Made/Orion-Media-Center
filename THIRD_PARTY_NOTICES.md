@@ -12,8 +12,9 @@ ORION Media Center exists thanks to the maintainers and contributors of:
 - [Inter](https://github.com/rsms/inter),
   [Montserrat](https://github.com/JulietaUla/Montserrat),
   [DejaVu](https://dejavu-fonts.github.io/),
-  [Press Start 2P](https://fonts.google.com/specimen/Press+Start+2P) and
-  [Patrick Hand](https://fonts.google.com/specimen/Patrick+Hand) for the
+  [Press Start 2P](https://fonts.google.com/specimen/Press+Start+2P),
+  [Patrick Hand](https://fonts.google.com/specimen/Patrick+Hand) and
+  [Noto Sans CJK](https://github.com/notofonts/noto-cjk) for the
   interface typefaces, and
   [stb](https://github.com/nothings/stb) for music decoding, font baking and
   PNG writing;
@@ -41,6 +42,7 @@ project adds.
 | DejaVu Sans Mono | `third_party/fonts/DejaVuSansMono.ttf` | (c) 2003 Bitstream, Inc.; DejaVu changes are public domain | Bitstream Vera licence (`DejaVu-LICENSE.txt`) |
 | Press Start 2P | `third_party/fonts/PressStart2P-Regular.ttf` | (c) 2012 The Press Start 2P Project Authors | SIL Open Font License 1.1 (`PressStart2P-LICENSE.txt`) |
 | Patrick Hand | `third_party/fonts/PatrickHand-Regular.ttf` | (c) 2010-2012 Patrick Wagesreiter | SIL Open Font License 1.1 (`PatrickHand-LICENSE.txt`) |
+| Noto Sans JP, SC Medium | `third_party/fonts/NotoSans*-Medium.otf` | (c) 2014-2021 Adobe; Noto is a trademark of Google Inc. | SIL Open Font License 1.1 (`NotoSansCJK-LICENSE.txt`) |
 
 `assets/fonts/*.huifont` are distance-field renderings of these typefaces
 produced by `tools/bake-fonts.sh`; the licence texts ship beside them.

@@ -381,6 +381,117 @@ TEST(Font, WrapsAtWordsAndNewlines)
     EXPECT_EQ(lines.back(), "Next");
 }
 
+// Japanese and Chinese write no spaces: a line ends between characters, but
+// for those that may not begin or end one.
+TEST(Font, WrapsJapaneseAndChineseBetweenCharacters)
+{
+    hui::ui::Faces faces;
+    faces.regular = inter();
+    faces.semibold = hui::testing::load_font("inter-semibold");
+    faces.japanese = hui::testing::load_font("noto-sans-jp");
+    faces.chinese = hui::testing::load_font("noto-sans-sc");
+    hui::ui::Fonts fonts;
+    fonts.regular = {&faces.regular, 1};
+    fonts.semibold = {&faces.semibold, 2};
+    hui::ui::lend_letters(fonts, &faces, {&faces.japanese, 7}, {&faces.chinese, 8}, "ja");
+    const Font &font = faces.regular;
+    using Lines = std::vector<std::string>;
+    const float five = font.measure("星の庭の夜", 30) + 1.0f;
+    EXPECT_EQ(font.wrap("星の庭の夜星の庭", 30, five), (Lines{"星の庭の夜", "星の庭"}));
+    // No full stop, small Kana or long vowel begins a line, no bracket ends one.
+    EXPECT_EQ(font.wrap("星の庭の夜。星の庭", 30, five), (Lines{"星の庭の", "夜。星の庭"}));
+    EXPECT_EQ(font.wrap("星の庭「夜」", 30, font.measure("星の庭「", 30) + 1.0f),
+              (Lines{"星の庭", "「夜」"}));
+    EXPECT_EQ(font.wrap("これはカバー", 30, five), (Lines{"これはカ", "バー"}));
+    EXPECT_EQ(font.wrap("ゲームへ×ボタン", 30, font.measure("ゲームへ×", 30) + 1.0f),
+              (Lines{"ゲームへ", "×ボタン"}));
+    // A Latin word among them stays whole, and its spaces are where they were.
+    EXPECT_EQ(font.wrap("星のSteamGridDB", 30, font.measure("SteamGridDB", 30) + 1.0f),
+              (Lines{"星の", "SteamGridDB"}));
+    EXPECT_EQ(font.wrap("星 の庭", 30, 1000.0f), (Lines{"星 の庭"}));
+    const std::string text = "在 ORION 中启动游戏：请先添加 SteamGridDB 密钥。设置 > 封面图";
+    std::string all;
+    for (const std::string &line : font.wrap(text, 30, 200.0f))
+    {
+        EXPECT_LE(font.measure(line, 30), 200.0f + 1e-2f) << line;
+        all += line;
+    }
+    std::erase(all, ' ');
+    std::string plain = text;
+    std::erase(plain, ' ');
+    EXPECT_EQ(all, plain) << "nothing is lost";
+}
+
+// They are baked from outlines of another kind than the other faces', which a
+// baker that does not know them turns into shreds: a stroke is ink all along,
+// and between two there is none.
+TEST(Font, TheBakedChineseCharactersAreWhole)
+{
+    for (const char *name : {"noto-sans-jp", "noto-sans-sc"})
+    {
+        const Font font = hui::testing::load_font(name);
+        // How far inside the ink a place of the character's box is, 0 to 255.
+        const auto ink = [&font](const char *character, float x, float y)
+        {
+            std::vector<GlyphQuad> quads;
+            font.layout(character, 0.0f, 0.0f, 32.0f, Align::left, quads);
+            const GlyphQuad &q = quads.at(0);
+            const float u = (q.u0 + (q.u1 - q.u0) * x) * static_cast<float>(font.atlas_width());
+            const float v = (q.v0 + (q.v1 - q.v0) * y) * static_cast<float>(font.atlas_height());
+            return static_cast<int>(font.atlas()[static_cast<std::size_t>(v) * font.atlas_width() +
+                                                 static_cast<std::size_t>(u)]);
+        };
+        for (const float x : {0.2f, 0.35f, 0.5f, 0.65f, 0.8f})
+        {
+            EXPECT_GT(ink("一", x, 0.5f), 128) << name << " " << x;
+            EXPECT_LT(ink("二", x, 0.5f), 128) << name << " " << x;
+        }
+        EXPECT_LT(ink("口", 0.5f, 0.5f), 128) << name;
+        EXPECT_LT(ink("の", 0.02f, 0.02f), 128) << name;
+        EXPECT_GT(ink("●", 0.5f, 0.5f), 128) << name;
+    }
+}
+
+// Many characters are in both faces: the language says whose are drawn.
+TEST(Font, ChineseCharactersAreThoseOfTheLanguage)
+{
+    hui::ui::Faces faces;
+    faces.regular = inter();
+    faces.semibold = hui::testing::load_font("inter-semibold");
+    faces.japanese = hui::testing::load_font("noto-sans-jp");
+    faces.chinese = hui::testing::load_font("noto-sans-sc");
+    hui::ui::Fonts fonts;
+    fonts.regular = {&faces.regular, 1};
+    fonts.semibold = {&faces.semibold, 2};
+    for (const auto &[code, first] : {std::pair{"ja", 7u}, {"en", 7u}, {"zh-Hans", 8u}, {"ja", 7u}})
+    {
+        hui::ui::lend_letters(fonts, &faces, {&faces.japanese, 7}, {&faces.chinese, 8}, code);
+        std::vector<GlyphQuad> quads;
+        // One of both, one of simplified Chinese alone, one of Japanese alone.
+        faces.regular.layout("直戏ぉ", 0.0f, 0.0f, 30.0f, Align::left, quads);
+        ASSERT_EQ(quads.size(), 3u);
+        EXPECT_EQ(quads[0].texture, first) << code;
+        EXPECT_EQ(quads[1].texture, 8u) << code;
+    }
+    // Beside the bitmap face, which is set small, they are larger.
+    EXPECT_FLOAT_EQ(faces.pixel.measure("星の庭", 20), faces.regular.measure("星の庭", 28));
+    std::vector<GlyphQuad> beside;
+    std::vector<GlyphQuad> body;
+    faces.pixel.layout("庭", 0.0f, 0.0f, 20.0f, Align::left, beside);
+    faces.regular.layout("庭", 0.0f, 0.0f, 28.0f, Align::left, body);
+    ASSERT_EQ(beside.size(), 1u);
+    ASSERT_EQ(body.size(), 1u);
+    EXPECT_FLOAT_EQ(beside[0].x1, body[0].x1);
+    EXPECT_FLOAT_EQ(beside[0].range, body[0].range);
+    // Names of games in traditional Chinese are drawn as well.
+    EXPECT_TRUE(faces.regular.draws(U'戲'));
+    EXPECT_TRUE(faces.regular.draws(U'龍'));
+    // With the atlas given back to the system, all of it is as it was.
+    const float before = faces.regular.measure("星の庭", 30);
+    faces.japanese.drop_atlas();
+    EXPECT_FLOAT_EQ(faces.regular.measure("星の庭", 30), before);
+}
+
 TEST(Font, KeepsAShortGroupInBracketsOnOneLine)
 {
     const Font &font = inter();

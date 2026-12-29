@@ -63,6 +63,9 @@ std::string fill(std::string_view text, std::initializer_list<std::string_view> 
 // A count with its noun: plural(3, "{0} game", "{0} games") is "3 games",
 // each form translated on its own.
 std::string plural(long long count, std::string_view one, std::string_view many);
+// The full stop of a sentence that is put together in the code: Japanese and
+// Chinese have one of their own.
+const char *full_stop_in(const Language *language);
 // A table of marked texts, translated: the options of a choice.
 std::vector<std::string> tr_range(const char *const *first, const char *const *last);
 

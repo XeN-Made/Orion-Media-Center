@@ -255,7 +255,7 @@ class LibraryLanguages : public hui::testing::ConsoleScenes
 TEST_F(LibraryLanguages, TheHeadingOfTheRowIsInTheOneChosen)
 {
     std::set<std::string> headings;
-    for (const char *language : {"en", "de", "es", "hu", "pt-BR", "sv"})
+    for (const char *language : {"en", "de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         hui::orion::LibraryPrefs prefs;
         prefs.language = language;
@@ -273,7 +273,7 @@ TEST_F(LibraryLanguages, TheHeadingOfTheRowIsInTheOneChosen)
         EXPECT_TRUE(says(*design, tr("Continue playing"))) << language << ": " << screen(*design);
         EXPECT_FALSE(says(*design, heading)) << language << ": " << screen(*design);
     }
-    EXPECT_EQ(headings.size(), 6u);
+    EXPECT_EQ(headings.size(), 8u);
 }
 
 // So is the full screen view: its tabs, what its buttons and its icons say,
@@ -377,7 +377,7 @@ TEST_F(LibraryLanguages, TheLaunchHelperIsToldItsWords)
 // ("Not checked yet") was.
 TEST_F(LibraryLanguages, NothingIsInEnglishThatHasWordsInIt)
 {
-    for (const char *language : {"de", "es", "hu", "pt-BR", "sv"})
+    for (const char *language : {"de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         hui::orion::LibraryPrefs prefs;
         prefs.language = language;

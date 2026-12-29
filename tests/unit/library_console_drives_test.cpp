@@ -278,7 +278,7 @@ TEST_F(ConsoleDrives, ANetworkWithNoDriveSaysWhatToDo)
 TEST_F(ConsoleDrives, WhatIsWaitedForIsWholeInEveryLanguage)
 {
     library_.themes_dir = std::string(HUI_SOURCE_DIR) + "/assets/themes";
-    for (const char *language : {"de", "es", "hu", "pt-BR", "sv"})
+    for (const char *language : {"de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         hui::orion::LibraryPrefs prefs;
         prefs.language = language;

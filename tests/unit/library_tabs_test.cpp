@@ -74,7 +74,7 @@ TEST_F(LibraryTabs, TheTabsCloseUpBeforeOneIsCut)
             << at;
         closer += at < x - 0.5f && at > x - gives - 0.1f ? 1 : 0;
     };
-    for (const char *code : {"en", "de", "es", "hu", "pt-BR", "sv"})
+    for (const char *code : {"en", "de", "es", "hu", "pt-BR", "sv", "ja", "zh-Hans"})
     {
         LibraryPrefs prefs;
         prefs.language = code;

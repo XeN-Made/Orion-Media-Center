@@ -51,10 +51,19 @@ std::uint32_t with_accent(std::uint32_t letter, std::uint32_t accent);
 // room. None for what has no such look: the letters of most scripts, pictures.
 std::optional<std::string> look_alike(std::uint32_t c);
 
-// Whether a name can be read where ORION shows it. Its faces have the letters
-// of the Latin languages, of Greek and of Russian; a name in Japanese would be
-// a row of question marks.
+// Whether a player can read a name where ORION shows it: one in the letters of
+// the Latin languages, of Greek or of Russian. ORION's faces draw Japanese and
+// Chinese too, but a player whose console speaks neither is shown a game's
+// English name where it has one; where the console does, those are read as
+// well. That is said once, as ORION starts.
 bool can_be_read(std::string_view name);
+void read_east_asian(bool read);
+// Whether the face with the characters of each is there. An upload that broke
+// off can leave one out, and the other has not all of its characters: a menu
+// would be half question marks. Said as ORION starts; they are, unless it is.
+void draw_east_asian(bool japanese, bool chinese);
+// Whether the characters of a language, by its code, can all be drawn.
+bool language_drawn(std::string_view code);
 // Which of a game's names to show, given as they should be asked: the first
 // that can be read, or else the first there is.
 std::string name_to_show(const std::vector<std::string> &names);

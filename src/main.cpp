@@ -13,7 +13,9 @@
 #include "audio/music.hpp"
 #include "audio/title_music.hpp"
 #include "core/frame_stats.hpp"
+#include "core/i18n.hpp"
 #include "core/input.hpp"
+#include "core/letters.hpp"
 #include "core/own_address.hpp"
 #include "core/save_file.hpp"
 #include "core/saver.hpp"
@@ -157,13 +159,14 @@ bool load_font(hui::gfx::Renderer &renderer, const char *name, hui::gfx::Font *f
 {
     std::string data;
     const std::string path = std::string(kAssets) + "/fonts/" + name;
-    if (!hui::save::read_file(path, &data) || !font->load(data))
+    if (!hui::save::read_file(path, &data, hui::gfx::font_format::kMostBytes) || !font->load(data))
     {
         hui::sys::log("[HUI] font %s failed: %s", name, font->error().c_str());
         return false;
     }
     ref->font = font;
     ref->texture = renderer.batch().create_font_texture(*font);
+    font->drop_atlas();
     return true;
 }
 
@@ -345,25 +348,31 @@ int main()
 
     boot_step("display open");
     gfx::Renderer renderer;
-    gfx::Font regular;
-    gfx::Font semibold;
-    gfx::Font display_font;
-    gfx::Font mono;
-    gfx::Font pixel;
-    gfx::Font hand;
+    ui::Faces faces;
     ui::Fonts fonts;
     if (!renderer.init() ||
-        !load_font(renderer, "inter-regular.huifont", &regular, &fonts.regular) ||
-        !load_font(renderer, "inter-semibold.huifont", &semibold, &fonts.semibold) ||
-        !load_font(renderer, "montserrat-medium.huifont", &display_font, &fonts.display) ||
-        !load_font(renderer, "dejavu-sans-mono.huifont", &mono, &fonts.mono) ||
-        !load_font(renderer, "press-start-2p.huifont", &pixel, &fonts.pixel) ||
-        !load_font(renderer, "patrick-hand.huifont", &hand, &fonts.hand))
+        !load_font(renderer, "inter-regular.huifont", &faces.regular, &fonts.regular) ||
+        !load_font(renderer, "inter-semibold.huifont", &faces.semibold, &fonts.semibold) ||
+        !load_font(renderer, "montserrat-medium.huifont", &faces.display, &fonts.display) ||
+        !load_font(renderer, "dejavu-sans-mono.huifont", &faces.mono, &fonts.mono) ||
+        !load_font(renderer, "press-start-2p.huifont", &faces.pixel, &fonts.pixel) ||
+        !load_font(renderer, "patrick-hand.huifont", &faces.hand, &fonts.hand))
     {
         sys::log("[HUI] fatal: renderer init failed");
         sys::park();
     }
-    ui::lend_letters(fonts, &display_font, &hand);
+    // Without these two, names in Japanese and Chinese are question marks, and
+    // ORION still runs, in English where it would speak one of them. They are the last: the slots
+    // that text is drawn from without a change of texture belong to the six above.
+    ui::FontRef japanese;
+    ui::FontRef chinese;
+    const bool has_japanese =
+        load_font(renderer, "noto-sans-jp.huifont", &faces.japanese, &japanese);
+    const bool has_chinese = load_font(renderer, "noto-sans-sc.huifont", &faces.chinese, &chinese);
+    draw_east_asian(has_japanese, has_chinese);
+    std::string spoken = sys::system_language();
+    ui::lend_letters(fonts, &faces, japanese, chinese, spoken);
+    read_east_asian(spoken.starts_with("ja") || spoken.starts_with("zh"));
     boot_step("renderer and fonts");
     demo::Catalog catalog;
     const std::int64_t art_start = sys::monotonic_us();
@@ -905,6 +914,14 @@ int main()
                                           static_cast<std::uint64_t>(now));
         if (tour)
             input = tour->step(dt);
+
+        // The player chose another language: whose characters come first.
+        if (const i18n::Language *language = i18n::current();
+            spoken != (language != nullptr ? language->code : "en"))
+        {
+            spoken = language != nullptr ? language->code : "en";
+            ui::lend_letters(fonts, &faces, japanese, chinese, spoken);
+        }
 
         // Before the design's update, which rebuilds on the new generation
         // before it touches an index into the titles.
