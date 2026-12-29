@@ -63,7 +63,7 @@ TEST_F(HelperWatchTest, NoneIsWaitedForBeforeOneWasSent)
 
 TEST_F(HelperWatchTest, AHelperThatTookItsRequestRuns)
 {
-    watch_.expect(state_, app_);
+    watch_.expect(HelperWatch::look_before(state_, app_));
     EXPECT_EQ(after(1.0f), State::waiting);
     std::filesystem::remove(state_ + "/launch-request.txt");
     EXPECT_EQ(after(0.2f), State::runs);
@@ -76,7 +76,7 @@ TEST_F(HelperWatchTest, ARequestThatWasEmptiedWasTakenToo)
 {
     const std::string request = state_ + "/launch-request.txt";
     std::filesystem::permissions(request, std::filesystem::perms(0644));
-    watch_.expect(state_, app_);
+    watch_.expect(HelperWatch::look_before(state_, app_));
     struct stat info = {};
     ASSERT_EQ(::stat(request.c_str(), &info), 0);
     EXPECT_EQ(info.st_mode & 0777, 0666u);
@@ -92,7 +92,7 @@ TEST_F(HelperWatchTest, ALineMoreInEitherLogIsASignOfIt)
     for (const std::string &folder : {state_, app_})
     {
         add(folder + "/launch-helper.txt", "1798380000  helper  done\n");
-        watch_.expect(state_, app_);
+        watch_.expect(HelperWatch::look_before(state_, app_));
         EXPECT_EQ(after(1.0f), State::waiting) << folder;
         add(folder + "/launch-helper.txt", "1798381537  helper  asked");
         EXPECT_EQ(after(0.3f), State::waiting) << "half a line in " << folder;
@@ -105,7 +105,7 @@ TEST_F(HelperWatchTest, AFirmwareItDoesNotKnowIsTheAnswer)
 {
     for (const std::string &folder : {state_, app_})
     {
-        watch_.expect(state_, app_);
+        watch_.expect(HelperWatch::look_before(state_, app_));
         add(folder + "/launch-helper.txt", kRefusal);
         EXPECT_EQ(after(0.2f), State::refused) << folder;
         EXPECT_EQ(watch_.firmware(), "14.60") << folder;
@@ -118,7 +118,7 @@ TEST_F(HelperWatchTest, WhatAnEarlierOneSaidIsNotItsAnswer)
 {
     add(state_ + "/launch-helper.txt", kRefusal);
     add(app_ + "/launch-helper.txt", kRefusal);
-    watch_.expect(state_, app_);
+    watch_.expect(HelperWatch::look_before(state_, app_));
     EXPECT_EQ(after(1.0f), State::waiting);
     std::filesystem::remove(state_ + "/launch-request.txt");
     EXPECT_EQ(after(0.2f), State::runs);
@@ -126,11 +126,11 @@ TEST_F(HelperWatchTest, WhatAnEarlierOneSaidIsNotItsAnswer)
 
 TEST_F(HelperWatchTest, OneThatNeverShowsItselfIsGivenUp)
 {
-    watch_.expect(state_, app_);
+    watch_.expect(HelperWatch::look_before(state_, app_));
     EXPECT_EQ(after(hui::orion::kHelperWait - 0.5f), State::waiting);
     EXPECT_EQ(after(1.0f), State::silent);
     // The next one is waited for as long again.
-    watch_.expect(state_, app_);
+    watch_.expect(HelperWatch::look_before(state_, app_));
     EXPECT_EQ(after(hui::orion::kHelperWait - 0.5f), State::waiting);
     watch_.forget();
     EXPECT_EQ(after(20.0f), State::idle);
@@ -141,7 +141,7 @@ TEST_F(HelperWatchTest, OneThatNeverShowsItselfIsGivenUp)
 TEST_F(HelperWatchTest, ItsLogIsMadeForItAndOpenToEveryUser)
 {
     const mode_t mask = ::umask(022);
-    watch_.expect(state_, app_);
+    watch_.expect(HelperWatch::look_before(state_, app_));
     ::umask(mask);
     struct stat info = {};
     ASSERT_EQ(::stat((state_ + "/launch-helper.txt").c_str(), &info), 0);
@@ -150,7 +150,7 @@ TEST_F(HelperWatchTest, ItsLogIsMadeForItAndOpenToEveryUser)
     EXPECT_FALSE(std::filesystem::exists(app_ + "/launch-helper.txt"));
     // One that is there keeps what it holds.
     add(state_ + "/launch-helper.txt", "1798380000  helper  done\n");
-    watch_.expect(state_, app_);
+    watch_.expect(HelperWatch::look_before(state_, app_));
     std::string log;
     ASSERT_TRUE(hui::save::read_file(state_ + "/launch-helper.txt", &log));
     EXPECT_EQ(log, "1798380000  helper  done\n");

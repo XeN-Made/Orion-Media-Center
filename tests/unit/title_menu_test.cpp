@@ -102,7 +102,6 @@ TEST(TitleMenu, EveryFactAddsItsItemInItsPlace)
                                                 kItemHdArt,
                                                 -1,
                                                 kItemMoveMenu,
-                                                kItemCopyMenu,
                                                 kItemSelect,
                                                 kItemArrange,
                                                 kItemUnplace,
@@ -147,6 +146,37 @@ TEST(TitleMenu, AConsoleTitleShownFromASmallCopyCanFetchItsHdPicture)
     facts.sharper = orion::TitleMenu::Sharper::hd;
     EXPECT_EQ(find(orion::title_menu(facts), kItemHdArt)->label, "Download HD picture");
     EXPECT_EQ(find(orion::title_menu({}), kItemHdArt), nullptr);
+}
+
+// ORION's own shelves are places to move to as well: without a tab of the
+// player's, the menu had only a new tab to offer.
+TEST(TitleMenu, WithoutTabsOfTheirOwnThereAreStillTheShelves)
+{
+    orion::TitleMenu facts;
+    facts.shelves = true;
+    const std::vector<ui::MenuItem> items = orion::title_menu(facts);
+    ASSERT_NE(find(items, kItemMoveMenu), nullptr);
+    EXPECT_EQ(find(items, kItemMoveMenu)->label, "Move to tab…");
+    EXPECT_EQ(find(items, kItemNewTab), nullptr);
+    EXPECT_EQ(find(items, kItemCopyMenu), nullptr); // only the player's tabs show copies
+    orion::SelectionMenu ticked;
+    ticked.shelves = true;
+    EXPECT_NE(find(orion::selection_menu(ticked), kItemMoveMenu), nullptr);
+}
+
+// A title shows on more tabs only while it is not hidden.
+TEST(TitleMenu, AHiddenTitleIsNotShownOnMoreTabs)
+{
+    orion::TitleMenu facts;
+    facts.tabs = true;
+    EXPECT_NE(find(orion::title_menu(facts), kItemCopyMenu), nullptr);
+    facts.hidden = true;
+    EXPECT_EQ(find(orion::title_menu(facts), kItemCopyMenu), nullptr);
+    orion::SelectionMenu ticked;
+    ticked.tabs = true;
+    EXPECT_NE(find(orion::selection_menu(ticked), kItemCopyMenu), nullptr);
+    ticked.on_hidden = true;
+    EXPECT_EQ(find(orion::selection_menu(ticked), kItemCopyMenu), nullptr);
 }
 
 // On the tab it is shown on as a copy, Remove takes the copy away, not the
@@ -453,8 +483,8 @@ TEST(TitleMenu, TheTickedTitlesMenuCountsThemAndOffersWhatTheyCanDoTogether)
     facts.removable = true;
     items = orion::selection_menu(facts);
     EXPECT_EQ(tags_of(items),
-              (std::vector<int>{0, kItemMoveMenu, kItemCopyMenu, kItemSelFavourite, kItemSelHide,
-                                kItemLabelMenu, kItemSelAll, -1, kItemSelDelete, kItemSelectDone}));
+              (std::vector<int>{0, kItemMoveMenu, kItemSelFavourite, kItemSelHide, kItemLabelMenu,
+                                kItemSelAll, -1, kItemSelDelete, kItemSelectDone}));
     EXPECT_EQ(items[0].label, "12 titles ticked");
     EXPECT_EQ(items[1].label, "Move to tab…");
     EXPECT_EQ(find(items, kItemSelFavourite)->label, "Remove from Favourites");

@@ -483,6 +483,100 @@ TEST(DrawList, KeepsWhereItsTextWasPut)
     EXPECT_FLOAT_EQ(list.kept_text_at()[0].y, 34.0f);
 }
 
+// Words on a ground that is dark here and bright there have a soft edge: a
+// glyph of its own for each letter, and all of them under all of the letters,
+// or one letter's edge would lie on the letter before it.
+TEST(DrawList, AHaloLiesUnderTheLettersItIsRound)
+{
+    const hui::gfx::Font font = hui::testing::load_font("inter-regular");
+    const Color ink = Color::rgb(0xffffff);
+    const Color halo = Color::rgb(0x102030, 0.5f);
+    DrawList list;
+    list.keep_text(true);
+    // How many shapes a text of three letters is.
+    const auto shapes = [&](Color color)
+    {
+        const std::size_t before = list.instances().size();
+        list.text(font, 1, "abc", 40.0f, 80.0f, 20.0f, color);
+        return list.instances().size() - before;
+    };
+    EXPECT_EQ(shapes(ink), 3u);
+    list.push_text_halo(halo);
+    EXPECT_FLOAT_EQ(list.text_halo().a, 0.5f);
+    ASSERT_EQ(shapes(ink), 6u);
+    for (std::size_t i = 3; i < 6; ++i)
+    {
+        const hui::gfx::Instance &edge = list.instances()[i];
+        const hui::gfx::Instance &letter = list.instances()[i + 3];
+        EXPECT_FLOAT_EQ(edge.params[1], 1.0f);
+        EXPECT_FLOAT_EQ(letter.params[1], 0.0f);
+        for (std::size_t side = 0; side < 4; ++side)
+        {
+            EXPECT_FLOAT_EQ(edge.rect[side], letter.rect[side]);
+            EXPECT_FLOAT_EQ(edge.extra[side], letter.extra[side]);
+        }
+        EXPECT_FLOAT_EQ(edge.color_top[2], halo.b);
+        EXPECT_FLOAT_EQ(edge.color_top[3], 0.5f);
+        EXPECT_FLOAT_EQ(letter.color_top[2], 1.0f);
+        EXPECT_FLOAT_EQ(letter.color_top[3], 1.0f);
+    }
+    // The text a test looks for is the letters.
+    ASSERT_EQ(list.kept_text_glyphs().size(), 2u);
+    EXPECT_EQ(list.kept_text_glyphs()[1].first, 6u);
+    EXPECT_EQ(list.kept_text_glyphs()[1].count, 3u);
+
+    // It fades with them. An ink that is quiet by being see-through has all of
+    // it still, one that is hardly there does not.
+    const auto edge_now = [&]()
+    { return list.instances()[list.instances().size() - 6].color_top[3]; };
+    list.push_opacity(0.5f);
+    shapes(ink);
+    EXPECT_FLOAT_EQ(edge_now(), 0.25f);
+    list.pop_opacity();
+    shapes(ink.with_alpha(0.6f));
+    EXPECT_FLOAT_EQ(edge_now(), 0.5f);
+    shapes(ink.with_alpha(0.2f));
+    EXPECT_FLOAT_EQ(edge_now(), 0.2f);
+
+    // None inside one, and then that one again.
+    list.push_text_halo(Color::rgb(0x102030, 0.0f));
+    EXPECT_EQ(shapes(ink), 3u);
+    list.pop_text_halo();
+    EXPECT_EQ(shapes(ink), 6u);
+    list.pop_text_halo();
+    EXPECT_EQ(shapes(ink), 3u);
+    list.pop_text_halo(); // one too many
+    EXPECT_EQ(shapes(ink), 3u);
+    // The next frame starts without, and none is left to come back in it.
+    list.push_text_halo(halo);
+    list.push_text_halo(halo);
+    list.clear();
+    EXPECT_EQ(shapes(ink), 3u);
+    list.pop_text_halo();
+    EXPECT_EQ(shapes(ink), 3u);
+}
+
+// Two see-through layers in one colour look as they do one over the other.
+TEST(Color, TwoLayersAsOne)
+{
+    const Color under = Color::rgb(0x0a0c14, 0.6f);
+    const Color top = Color::rgb(0xffffff, 0.25f);
+    const Color one = hui::gfx::laid_over(under, top);
+    for (const std::uint32_t tone : {0x000000u, 0xffffffu, 0x4a90d9u})
+    {
+        const Color ground = Color::rgb(tone);
+        const Color both = hui::gfx::mix(hui::gfx::mix(ground, under, under.a), top, top.a);
+        const Color once = hui::gfx::mix(ground, one, one.a);
+        EXPECT_NEAR(once.r, both.r, 1e-5f);
+        EXPECT_NEAR(once.g, both.g, 1e-5f);
+        EXPECT_NEAR(once.b, both.b, 1e-5f);
+    }
+    // Over nothing a layer is what it was, to the last bit.
+    const Color alone = hui::gfx::laid_over(Color::rgb(0x0a0c14, 0.0f), top);
+    EXPECT_EQ(alone.r, top.r);
+    EXPECT_EQ(alone.a, top.a);
+}
+
 TEST(Viewport, LetterboxesToAspect)
 {
     const auto exact = hui::gfx::fit_viewport(3840, 2160);

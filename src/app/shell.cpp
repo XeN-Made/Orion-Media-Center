@@ -5,6 +5,7 @@
 #include "app/shell.hpp"
 
 #include "core/save_file.hpp"
+#include "core/saver.hpp"
 #include "library/icon.hpp"
 #include "platform/ps5/system.hpp"
 #include "ui/glyphs.hpp"
@@ -86,8 +87,8 @@ bool Shell::take_settings_changed()
 void Shell::save_settings()
 {
     const std::string error =
-        save::write_atomic(settings_path(data_root_),
-                           save::encode(save::Kind::settings, 1, encode_settings(settings_)));
+        save::write_soon(settings_path(data_root_),
+                         save::encode(save::Kind::settings, 1, encode_settings(settings_)));
     if (!error.empty())
         sys::log("[HUI] settings save failed: %s", error.c_str());
 }

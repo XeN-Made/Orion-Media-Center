@@ -17,6 +17,7 @@
 #include "core/letters.hpp"
 #include "core/own_address.hpp"
 #include "core/save_file.hpp"
+#include "core/saver.hpp"
 #include "core/tween.hpp"
 #include "library/animation.hpp"
 #include "library/art_match.hpp"
@@ -36,6 +37,7 @@
 #include "orion/folder_delete.hpp"
 #include "orion/full_screen.hpp"
 #include "orion/game_sizes.hpp"
+#include "orion/hand_over.hpp"
 #include "orion/helper_watch.hpp"
 #include "orion/helper_words.hpp"
 #include "orion/kept_line.hpp"
@@ -176,7 +178,7 @@ constexpr float kGap = 28.0f; // between them
 // ORION's helper programs, in its own folder (Library::own_file): the launch
 // helper, and the console's ELF loader they are sent to.
 constexpr const char *kLauncherPath = "assets/payloads/orion-launcher.elf";
-constexpr int kLoaderPort = 9021;
+constexpr int kLoaderPort = orion::kLoaderPort;
 // The rest-mode watcher, which ORION sends itself (payload/resume).
 constexpr const char *kResumePath = "assets/payloads/orion-resume.elf";
 // The reader of the system's play time, sent once as ORION starts (payload/playtime).
@@ -1085,7 +1087,7 @@ class Library final : public app::Concept
             want += line + "\n";
             news = true;
         }
-        if (news && save::write_atomic(file, want).empty())
+        if (news && save::write_soon(file, want).empty())
             playtime_asked_ = -1.0f; // follow_system_play_time sends it
     }
 
@@ -1509,7 +1511,7 @@ class Library final : public app::Concept
     {
         shown_ = shown_look();
         theme_ = orion::themed(shown_, themes_);
-        page_ink_.set_look(theme_);
+        page_ink_.set_look(theme_, behind_the_page());
         // The tabs as the usual view has them; the full screen view, further
         // down, lays them out its own way.
         tabs_.style = tabs_look_;
@@ -1602,22 +1604,29 @@ class Library final : public app::Concept
         const orion::PageInks &inks = page_ink_.inks();
         theme_.page_text = inks.text;
         theme_.page_text_muted = inks.muted;
+        theme_.page_halo = inks.halo;
+        theme_.page_halo_large = inks.halo_large;
         for (ui::Theme *theme :
              {&grid_.style.theme, &cases_.style.theme, &continue_.style.theme, &tabs_.style.theme,
               &subtabs_.style.theme, &sort_.style.theme, &view_pick_.style.theme})
         {
             theme->page_text = inks.text;
             theme->page_text_muted = inks.muted;
+            theme->page_halo = inks.halo;
             theme->focus = inks.focus;
         }
-        // The track of the tabs and the pickers' fields may let the picture through.
+        // The track of the tabs and the pickers' fields may let the picture
+        // through, or the look's backdrop, as the glass of the bars does.
         const Color text = page_ink_.on_panel(theme_.text, theme_.surface_high);
         const Color muted = page_ink_.on_panel(theme_.text_muted, theme_.surface_high);
+        const Color field = page_ink_.backed(theme_.surface_high, muted);
+        bar_glass_ = page_ink_.backed(theme_.surface, theme_.text_muted);
         for (ui::Theme *theme : {&tabs_.style.theme, &subtabs_.style.theme, &sort_.style.theme,
                                  &view_pick_.style.theme})
         {
             theme->text = text;
             theme->text_muted = muted;
+            theme->surface_high = field;
         }
         // The line under the open one, where the tabs are words on the page.
         for (ui::TabBar *row : {&tabs_, &subtabs_})
@@ -1724,6 +1733,25 @@ class Library final : public app::Concept
         return gfx::mix({under.r, under.g, under.b, 1.0f},
                         Color::rgb(context_.backdrop_tones.light), prefs_.background_strength);
     }
+    // While one is there, the letters written have the edge that words on the
+    // page need: ui::Theme::page_halo, or page_halo_large for a title.
+    class OnThePage
+    {
+      public:
+        OnThePage(gfx::DrawList &list, Color halo) : list_(list)
+        {
+            list_.push_text_halo(halo);
+        }
+        ~OnThePage()
+        {
+            list_.pop_text_halo();
+        }
+        OnThePage(const OnThePage &) = delete;
+        OnThePage &operator=(const OnThePage &) = delete;
+
+      private:
+        gfx::DrawList &list_;
+    };
     // What stands on the page itself is drawn in this theme: the look's, or
     // the full screen view's, whose page a picture may have turned dark.
     const ui::Theme &page_theme() const
@@ -2088,20 +2116,25 @@ class Library final : public app::Concept
     {
         const std::string &state = context_.library.state_dir;
         orion::save_prefs(state, prefs_);
-        // The autostart payload reads no JSON: a file that exists says "off".
         if (state.empty())
             return;
-        const std::string off = state + "/autostart-off";
-        if (prefs_.autostart)
-            std::remove(off.c_str());
-        else
-            save::write_atomic(off, "ORION's autostart is off (Settings, System)\n");
+        // The autostart payload reads no JSON: a file that exists says "off".
+        say_by_file(state + "/autostart-off", !prefs_.autostart,
+                    "ORION's autostart is off (Settings, System)\n");
         // The rest-mode watcher the same way: the file says "on".
-        const std::string on = state + "/reopen-after-rest";
-        if (prefs_.reopen_after_rest)
-            save::write_atomic(on, "ORION opens after rest mode (Settings, System)\n");
-        else
-            std::remove(on.c_str());
+        say_by_file(state + "/reopen-after-rest", prefs_.reopen_after_rest,
+                    "ORION opens after rest mode (Settings, System)\n");
+    }
+
+    // Written only where it does not say so yet: a tab that is turned saves the
+    // rest of the settings, not these.
+    static void say_by_file(const std::string &path, bool there, const char *text)
+    {
+        std::string now;
+        if (!there)
+            save::remove_soon(path);
+        else if (!save::read_file(path, &now, 4096) || now != text)
+            save::write_soon(path, text);
     }
 
     // The rest-mode watcher (payload/resume): sent while the setting is on,
@@ -2113,7 +2146,7 @@ class Library final : public app::Concept
         const std::string self = own_title_id();
         if (!sys::on_console() || state.empty() || self.empty())
             return;
-        save::write_atomic(state + "/title.txt", self + "\n");
+        save::write_soon(state + "/title.txt", self + "\n");
         if (!prefs_.reopen_after_rest)
             return;
         save_prefs(); // the "on" file, for a watcher that wakes before any change
@@ -2125,6 +2158,7 @@ class Library final : public app::Concept
         std::thread(
             [elf = std::move(elf), log = update_log_path()]()
             {
+                save::settle(); // it reads both files
                 const int error = sys::send_payload(elf, kLoaderPort);
                 orion::update_log(log, error == 0 ? "orion: the rest-mode watcher is sent"
                                                   : "orion: could not send the rest-mode watcher "
@@ -2249,9 +2283,9 @@ class Library final : public app::Concept
             return;
         open_jobs_ = std::move(open);
         if (open_jobs_.empty())
-            std::remove(open_jobs_file().c_str());
+            save::remove_soon(open_jobs_file());
         else
-            save::write_atomic(open_jobs_file(), orion::open_jobs_text(open_jobs_));
+            save::write_soon(open_jobs_file(), orion::open_jobs_text(open_jobs_));
     }
 
     // At start: what the last ORION was closed over is told, and what is left
@@ -3859,10 +3893,9 @@ class Library final : public app::Concept
         package_answered_ = package_trouble_told_ = false;
         const std::string &state = context_.library.state_dir;
         std::remove((state + "/pkg-install-result.txt").c_str());
-        save::write_atomic(state + "/pkg-install.txt",
-                           token + "\t" + package_server_.url() + "\t" + entry.path + "\n");
         orion::log_share(state, "package " + entry.path + " (" + job.id.content_id + "): asked");
-        std::thread([elf = std::move(elf)]() { sys::send_payload(elf, kLoaderPort); }).detach();
+        send_go_between(std::move(elf),
+                        token + "\t" + package_server_.url() + "\t" + entry.path + "\n");
         // The status line under the header shows how far it is: Settings,
         // drawn over it, steps aside.
         if (settings_.is_open())
@@ -3870,6 +3903,20 @@ class Library final : public app::Concept
         show_doing(trf("Asking the console's installer for {0}…", {entry.path}));
         feedback.play(audio::Cue::select);
         return nullptr;
+    }
+
+    // The go-between that asks the console's installer, sent once its job is
+    // written.
+    void send_go_between(std::string elf, const std::string &job) const
+    {
+        save::write_soon(context_.library.state_dir + "/pkg-install.txt", job);
+        std::thread(
+            [elf = std::move(elf)]()
+            {
+                save::settle();
+                sys::send_payload(elf, kLoaderPort);
+            })
+            .detach();
     }
 
     // An installed app taken away by the system's own uninstall: the
@@ -3905,11 +3952,9 @@ class Library final : public app::Concept
         uninstall_name_ = title.name;
         uninstall_asked_ = clock_;
         std::remove((state + "/pkg-install-result.txt").c_str());
-        save::write_atomic(state + "/pkg-install.txt", uninstall_token_ +
-                                                           "\tuninstall:" + title.id + "\t" +
-                                                           orion::one_line(title.name) + "\n");
         orion::log_share(state, "uninstall " + title.id + " (" + title.name + "): asked");
-        std::thread([elf = std::move(elf)]() { sys::send_payload(elf, kLoaderPort); }).detach();
+        send_go_between(std::move(elf), uninstall_token_ + "\tuninstall:" + title.id + "\t" +
+                                            orion::one_line(title.name) + "\n");
         show_doing(asking);
         feedback.play(audio::Cue::select);
     }
@@ -3925,7 +3970,7 @@ class Library final : public app::Concept
         if (!answered && clock_ - uninstall_asked_ < 30.0f)
             return;
         const std::string code = answered ? text.substr(uninstall_token_.size() + 1, 8) : "";
-        std::remove((state + "/pkg-install.txt").c_str());
+        save::remove_soon(state + "/pkg-install.txt");
         const bool ok = code == "00000000";
         const auto note = [ok, answered, code, name = uninstall_name_]()
         {
@@ -4030,7 +4075,7 @@ class Library final : public app::Concept
                 orion::log_share(state, "  package server: nothing was asked for");
             for (const std::string &request : requests)
                 orion::log_share(state, "  package server: " + request);
-            std::remove((state + "/pkg-install.txt").c_str()); // the go-between ends
+            save::remove_soon(state + "/pkg-install.txt"); // the go-between ends
             orion::log_share(state, "package " + package_name_ + ": " + note());
             if (ok)
                 remember([name = package_name_]() { return trf("Installed {0}", {name}); }, true);
@@ -4342,23 +4387,17 @@ class Library final : public app::Concept
     }
 
     // The helper (payload/launcher, "@space") asks the system, which refuses
-    // ORION: on a thread of its own, so a busy loader never holds Settings.
-    // What an earlier start left changed is put back on the same way.
+    // ORION. What an earlier start left changed is put back on the same way.
     void ask_drive_space()
     {
         const std::string &dir = context_.library.state_dir;
-        std::string elf;
-        if (!sys::on_console() || data_missing_ || dir.empty() || launch_pending_ > 0.0f ||
-            !save::read_file(own_file(kLauncherPath), &elf, 4u << 20) || elf.empty() ||
-            !save::write_atomic(dir + "/launch-request.txt",
-                                "@space\n" +
-                                    orion::put_back_request(context_.library.emulator.apps, dir))
-                 .empty())
+        if (!sys::on_console() || data_missing_ || dir.empty() || launch_pending_ > 0.0f)
             return;
         drive_space_asked_ = clock_;
         drive_space_time_ = changed_at(dir + "/drives-space.txt"); // one from before is none
-        helper_.expect(dir, context_.library.app_dir);
-        std::thread([elf = std::move(elf)]() { sys::send_payload(elf, kLoaderPort); }).detach();
+        orion::HandOver::Load load;
+        load.request = "@space\n" + orion::put_back_request(context_.library.emulator.apps, dir);
+        hand_over(std::move(load));
     }
 
     // Files came or went: the drives' space is asked for again once nothing
@@ -4446,6 +4485,26 @@ class Library final : public app::Concept
         return !prefs_.hidden_titles.empty() &&
                std::any_of(titles().begin(), titles().end(),
                            [&](const Title &t) { return prefs_.title_hidden(t.id); });
+    }
+
+    // Whether one of these at least can sit on Games, Homebrew or Media: a game
+    // for an emulator stays with its system (orion/tab_titles.hpp).
+    bool shelves_take(const std::vector<std::string> &ids) const
+    {
+        return std::any_of(ids.begin(), ids.end(),
+                           [&](const std::string &id)
+                           {
+                               const Title *title = find_title(id);
+                               return title != nullptr && !title->is_rom();
+                           });
+    }
+
+    // What was hidden, and how to see it again: the Hidden tab is off the tab
+    // bar until the player shows it.
+    std::string hidden_note(const std::string &hidden) const
+    {
+        return hidden + ". " +
+               trf("To bring back: Settings, Tabs, {0}", {tab_label(kHiddenTab, tr("Hidden"))});
     }
 
     // Hides titles or shows them again, whichever of its IDs the next search
@@ -5307,6 +5366,8 @@ class Library final : public app::Concept
         else
         {
             const std::string id = prefs_.add_tab(name_).id;
+            if (typing == Typing::new_tab_for_title)
+                set_hidden(menu_targets(), false); // it shows on the tab it goes to
             if (typing == Typing::new_tab_for_title && selecting_ && !selected_.empty())
             {
                 prefs_.place_all(menu_targets(), id);
@@ -5961,7 +6022,8 @@ class Library final : public app::Concept
     // Continue: the newest state as the one RetroArch loads by itself at the
     // start (<stem>.state.auto, written where it stays), and a config for
     // this start only that turns that loading on (put in place by the helper).
-    bool prepare_continue(const library::Player &player, std::string *request)
+    // False: there is no state.
+    bool go_on_from_state(const library::Player &player, orion::HandOver::Load *load) const
     {
         const std::string folder = retroarch_folder(player, "savestates");
         const std::string stem = orion::retroarch_stem(player.rom);
@@ -5969,18 +6031,11 @@ class Library final : public app::Concept
             folder.empty() ? std::string() : orion::newest_state(folder, stem);
         if (newest.empty())
             return false;
-        const std::string automatic = folder + "/" + stem + ".state.auto";
-        if (newest != automatic)
-        {
-            std::string bytes;
-            if (!save::read_file(newest, &bytes, 256u << 20) ||
-                !save::write_atomic(automatic, bytes).empty())
-                return false;
-        }
+        load->state = newest;
+        load->state_to = folder + "/" + stem + ".state.auto";
         const std::string staged = orion::staged_retroarch_continue(context_.library.state_dir);
-        if (!write_shared(staged, "savestate_auto_load = \"true\"\n"))
-            return false;
-        *request += "@install " + staged + "\t" + player.app->root + "/orion-continue.cfg\n";
+        load->files.push_back({staged, "savestate_auto_load = \"true\"\n"});
+        load->request += "@install " + staged + "\t" + player.app->root + "/orion-continue.cfg\n";
         return true;
     }
 
@@ -7007,6 +7062,7 @@ class Library final : public app::Concept
                             ? orion::TitleMenu::Sharper::hd
                             : orion::TitleMenu::Sharper::none;
         facts.tabs = !prefs_.tabs.empty();
+        facts.shelves = !title.is_rom();
         if (const orion::CustomTab *placed = prefs_.placement(title.id))
             facts.placed = placed->name;
         // A game of the Continue playing row need not be on the tab.
@@ -7363,7 +7419,9 @@ class Library final : public app::Concept
         {
             prefs_.set_title_hidden(id, true);
             save_prefs();
-            show_news(true, trf("{0} left the home screen; it is on the Hidden tab", {name}));
+            show_news(true, prefs_.tab_hidden(kHiddenTab)
+                                ? hidden_note(trf("{0} left the home screen", {name}))
+                                : trf("{0} left the home screen; it is on the Hidden tab", {name}));
         }
         else
         {
@@ -7394,6 +7452,7 @@ class Library final : public app::Concept
         orion::SelectionMenu facts;
         facts.ticked = static_cast<int>(selected_.size());
         facts.tabs = !prefs_.tabs.empty();
+        facts.shelves = shelves_take(menu_targets());
         facts.all_favourites = all_favourites(selected_);
         facts.on_hidden = active_key() == kHiddenTab;
         facts.every_ticked = every_ticked();
@@ -7719,7 +7778,9 @@ class Library final : public app::Concept
         // Ticked titles: a tab one of them is already on is no reason to
         // refuse the others, so none is marked Here.
         const bool several = selecting_ && !selected_.empty();
-        const orion::CustomTab *placed = several ? nullptr : prefs_.placement(menu_title_);
+        // A hidden title is on none of them, wherever it goes back to.
+        const bool nowhere = several || prefs_.title_hidden(menu_title_);
+        const orion::CustomTab *placed = nowhere ? nullptr : prefs_.placement(menu_title_);
         std::vector<ui::MenuItem> items;
         if (several)
         {
@@ -7731,10 +7792,11 @@ class Library final : public app::Concept
         }
         // The built-in shelves first: a homebrew app can sit with the games.
         const Title *title = find_title(menu_title_);
-        std::string shelf_now = several ? std::string() : prefs_.placed_shelf(menu_title_);
-        if (!several && shelf_now.empty() && placed == nullptr && title != nullptr)
+        std::string shelf_now = nowhere ? std::string() : prefs_.placed_shelf(menu_title_);
+        if (!nowhere && shelf_now.empty() && placed == nullptr && title != nullptr)
             shelf_now = shelf_key_of(*title);
-        for (std::size_t i = 0; i < std::size(kShelves); ++i)
+        const bool shelves = shelves_take(menu_targets());
+        for (std::size_t i = 0; shelves && i < std::size(kShelves); ++i)
         {
             const std::string key = kShelves[i].key;
             if (key != "games" && key != "homebrew" && key != "media")
@@ -8217,8 +8279,11 @@ class Library final : public app::Concept
                 return;
             }
             tabs_changed();
-            show_note(true, hide ? trf("{0} is hidden: it is on the Hidden tab, at the end", {name})
-                                 : trf("{0} is back on its shelves", {name}));
+            show_note(true,
+                      !hide ? trf("{0} is back on its shelves", {name})
+                      : prefs_.tab_hidden(kHiddenTab)
+                          ? hidden_note(trf("{0} is hidden", {name}))
+                          : trf("{0} is hidden: it is on the Hidden tab, at the end", {name}));
             feedback.play(audio::Cue::select);
             return;
         }
@@ -8250,9 +8315,11 @@ class Library final : public app::Concept
             // On Hidden they go back where they were; anywhere else, to Hidden.
             const bool hide = active_key() != kHiddenTab;
             const int changed = set_hidden(menu_targets(), hide);
-            finish_selection(hide ? i18n::plural(changed, "{0} title hidden", "{0} titles hidden")
-                                  : i18n::plural(changed, "{0} title is back on its shelves",
-                                                 "{0} titles are back on their shelves"));
+            const std::string note =
+                hide ? i18n::plural(changed, "{0} title hidden", "{0} titles hidden")
+                     : i18n::plural(changed, "{0} title is back on its shelves",
+                                    "{0} titles are back on their shelves");
+            finish_selection(hide && prefs_.tab_hidden(kHiddenTab) ? hidden_note(note) : note);
             tabs_changed();
             feedback.play(audio::Cue::select);
             return;
@@ -8290,13 +8357,17 @@ class Library final : public app::Concept
             return;
         }
         // The ticked titles move together; else the one whose menu it is.
-        const std::vector<std::string> moving = menu_targets();
+        std::vector<std::string> moving = menu_targets();
+        const bool several = selecting_ && moving.size() > 1;
         if (tag == kItemUnplace)
             prefs_.unplace_all(moving);
         else if (tag >= kItemMove && tag - kItemMove < static_cast<int>(prefs_.tabs.size()))
             prefs_.place_all(moving, prefs_.tabs[static_cast<std::size_t>(tag - kItemMove)].id);
         else if (tag >= kItemShelf && tag - kItemShelf < static_cast<int>(std::size(kShelves)))
         {
+            // Ticked among the others, a game for an emulator stays with its
+            // system: the shelves do not take it.
+            std::erase_if(moving, [&](const std::string &id) { return !shelves_take({id}); });
             // Its own shelf: back where it belongs, no move kept.
             const std::string key = kShelves[static_cast<std::size_t>(tag - kItemShelf)].key;
             const std::unordered_set<std::string> these(moving.begin(), moving.end());
@@ -8309,7 +8380,11 @@ class Library final : public app::Concept
             prefs_.place_all(moving, key);
             prefs_.unplace_all(home);
         }
-        if (selecting_ && moving.size() > 1)
+        // Moved to a tab, a hidden title is on that tab: it stayed hidden, and
+        // the move looked as if it had not worked.
+        if (tag != kItemUnplace)
+            set_hidden(moving, false);
+        if (several)
         {
             show_note(true, i18n::plural(static_cast<long long>(moving.size()), "{0} title moved",
                                          "{0} titles moved"));
@@ -8500,7 +8575,6 @@ class Library final : public app::Concept
             return;
         }
         const std::string &dir = context_.library.state_dir;
-        bool starts = false;
         std::string why;
         // A game for an emulator starts in the app that plays it, each the
         // way it takes a game (library/emulators.hpp).
@@ -8542,7 +8616,8 @@ class Library final : public app::Concept
         wish.return_on_close = prefs_.return_on_close;
         wish.self = own_title_id();
         wish.self_path = context_.library.self_path;
-        std::string request = orion::launch_request(wish);
+        orion::HandOver::Load load;
+        load.request = orion::launch_request(wish);
         if (title->is_rom() && app == nullptr)
             why = tr("the emulator for it is not installed (Settings, Emulators: Scan)");
         else if (retroarch && core.empty())
@@ -8565,27 +8640,26 @@ class Library final : public app::Concept
                      },
                      feedback))
             return;
-        else if (retroarch && !write_shared(staged_args, library::retroarch_args(
-                                                             core, player.rom, token,
-                                                             continuing ? kContinueConfig : "")))
-            why = trf("could not write {0}", {staged_args});
-        else if (continuing && !prepare_continue(player, &request))
+        else if (continuing && !go_on_from_state(player, &load))
             why = tr("its last save state could not be made ready");
-        else if (retroarch && !write_shared(staged_test_run, "ORION " + token + "\n"))
-            why = trf("could not write {0}", {staged_test_run});
-        else if (!wish.note.empty() && !write_shared(orion::staged_note(dir, *app), wish.note))
-            why = trf("could not write {0}", {orion::staged_note(dir, *app)});
         else
         {
-            why = send_helper(request);
-            starts = why.empty();
+            if (retroarch)
+            {
+                load.files.push_back(
+                    {staged_args, library::retroarch_args(core, player.rom, token,
+                                                          continuing ? kContinueConfig : "")});
+                load.files.push_back({staged_test_run, "ORION " + token + "\n"});
+            }
+            if (!wish.note.empty())
+                load.files.push_back({orion::staged_note(dir, *app), wish.note});
+            why = send_helper(std::move(load));
         }
+        const bool starts = why.empty();
 
         std::string told;
         if (starts)
         {
-            log_launch(*title, "sent the helper to " + net::own_address_text() + ":" +
-                                   std::to_string(kLoaderPort) + "; closing ORION");
             // One that is told the game by a note, and could not be told this
             // one: it opens, and the game is chosen there.
             const bool opens =
@@ -8593,13 +8667,13 @@ class Library final : public app::Concept
             told = opens ? trf("Opening {0}: choose {1} there", {app->name, title->name})
                          : trf("Starting {0}…", {title->name});
             // Long enough to read the card, then ORION gets out of the way.
-            close_for_helper(0.9f, [name = title->name](const std::string &reason)
-                             { return trf("Could not start {0}: {1}", {name, reason}); });
+            close_for_helper(
+                0.9f, [name = title->name](const std::string &reason)
+                { return trf("Could not start {0}: {1}", {name, reason}); }, line_of(*title));
         }
         else
         {
             log_launch(*title, "not launched: " + why);
-            std::remove((dir + "/launch-request.txt").c_str());
             told = why == tr("not on a console")
                        ? tr("Launching works on the console only")
                        : trf("Could not start {0}: {1}", {title->name, why});
@@ -8779,45 +8853,94 @@ class Library final : public app::Concept
     // Hands a request to the launch helper, and with it what the helper's
     // own sentences read as in the language in use: it goes into
     // <state_dir>/launch-request.txt and the helper to the console's ELF
-    // loader. Empty when that worked, else why not ("not on a console").
-    std::string send_helper(const std::string &request)
+    // loader. Empty when that is under way (follow_helper sees how it goes),
+    // else why it cannot be.
+    std::string send_helper(orion::HandOver::Load load)
     {
-        const std::string &dir = context_.library.state_dir;
-        std::string elf;
         if (data_missing_)
             return tr("ORION cannot reach /data (see ShadowMountPlus)");
-        if (dir.empty() ||
-            !save::write_atomic(dir + "/launch-request.txt", request + orion::helper_words())
-                 .empty())
+        if (context_.library.state_dir.empty())
             return tr("could not write the launch request");
-        if (!save::read_file(own_file(kLauncherPath), &elf, 4u << 20) || elf.empty())
-            return trf("the launch helper is missing ({0})", {own_file(kLauncherPath)});
-        helper_.expect(dir, context_.library.app_dir);
-        const int error = sys::send_payload(elf, kLoaderPort);
-        if (error == 0)
-            return "";
+        load.request += orion::helper_words();
+        hand_over(std::move(load));
+        return "";
+    }
+    std::string send_helper(std::string request)
+    {
+        orion::HandOver::Load load;
+        load.request = std::move(request);
+        return send_helper(std::move(load));
+    }
+    void hand_over(orion::HandOver::Load load)
+    {
+        load.state_dir = context_.library.state_dir;
+        load.app_dir = context_.library.app_dir;
+        load.helper = own_file(kLauncherPath);
         helper_.forget();
-        std::remove((dir + "/launch-request.txt").c_str());
-        if (error == sys::kLaunchUnsupported)
-            return tr("not on a console");
-        return trf("the ELF loader did not answer (errno {0})", {std::to_string(error)});
+        hand_over_.begin(std::move(load));
     }
 
-    // The helper was sent: ORION closes in this many seconds, as soon as that
-    // runs. Where it does not, ORION stays, and `failed` makes the note of it
-    // from the reason.
-    void close_for_helper(float seconds, std::function<std::string(const std::string &why)> failed)
+    // Why the helper was not sent; empty where it was.
+    std::string why_not_sent(const orion::HandOver::Outcome &done) const
+    {
+        using Is = orion::HandOver::Is;
+        switch (done.is)
+        {
+        case Is::sent:
+            return "";
+        case Is::no_state:
+            return tr("its last save state could not be made ready");
+        case Is::no_file:
+            return trf("could not write {0}", {done.file});
+        case Is::no_request:
+            return tr("could not write the launch request");
+        case Is::no_helper:
+            return trf("the launch helper is missing ({0})", {own_file(kLauncherPath)});
+        case Is::no_loader:
+            break;
+        }
+        if (done.error == sys::kLaunchUnsupported)
+            return tr("not on a console");
+        return trf("the ELF loader did not answer (errno {0})", {std::to_string(done.error)});
+    }
+
+    // The helper is on its way: ORION closes in this many seconds, as soon as
+    // that runs. Where it does not, ORION stays, and `failed` makes the note of
+    // it from the reason. A start's line in the log tells whose it is.
+    void close_for_helper(float seconds, std::function<std::string(const std::string &why)> failed,
+                          std::string started = {})
     {
         launch_exit_ = seconds;
-        launch_pending_ = 30.0f;
+        launch_pending_ = kLaunchPending;
         no_helper_ = std::move(failed);
+        started_ = std::move(started);
     }
 
     void follow_helper(float dt, app::Feedback &feedback)
     {
         using State = orion::HelperWatch::State;
+        if (std::optional<orion::HandOver::Outcome> done = hand_over_.take())
+        {
+            const std::string why = why_not_sent(*done);
+            if (why.empty())
+                helper_.expect(std::move(done->before));
+            if (no_helper_ && !started_.empty())
+                log_start(started_ + (why.empty()
+                                          ? "sent the helper to " + net::own_address_text() + ":" +
+                                                std::to_string(kLoaderPort) + "; closing ORION"
+                                          : "not launched: " + why));
+            if (no_helper_ && !why.empty())
+            {
+                stay_open(why, feedback);
+                return;
+            }
+        }
+        // What it leaves the helper is still being written, or the loader is busy.
+        const bool handing = hand_over_.under_way();
+        if (handing && no_helper_)
+            launch_pending_ = kLaunchPending;
         helper_.update(dt);
-        const State state = helper_.state();
+        const State state = handing ? State::waiting : helper_.state();
         if (!no_helper_)
         {
             // Nothing waits for this one: it was asked about the drives. What it
@@ -8832,7 +8955,7 @@ class Library final : public app::Concept
         }
         launch_exit_ = std::max(0.0f, launch_exit_ - dt);
         if (state == State::refused || state == State::silent)
-            stay_open(feedback);
+            never_ran(feedback);
         else if (launch_exit_ > 0.0f)
             return;
         else if (state == State::waiting)
@@ -8845,10 +8968,9 @@ class Library final : public app::Concept
         }
     }
 
-    // The helper never ran, so nothing is started, removed or installed: ORION
-    // says why, and the player goes on where they were. The request goes too: a
-    // helper that is only late finds nothing to do.
-    void stay_open(app::Feedback &feedback)
+    // The helper never ran. The request goes: one that is only late finds nothing
+    // to do.
+    void never_ran(app::Feedback &feedback)
     {
         const bool refused = helper_.state() == orion::HelperWatch::State::refused;
         const std::string why =
@@ -8860,9 +8982,16 @@ class Library final : public app::Concept
                                 ": ORION stays open"
                           : "no sign of the helper: ORION stays open");
         std::remove((context_.library.state_dir + "/launch-request.txt").c_str());
+        firmware_told_ |= refused;
+        stay_open(why, feedback);
+    }
+
+    // Nothing is started, removed or installed: ORION says why, and the player
+    // goes on where they were.
+    void stay_open(const std::string &why, app::Feedback &feedback)
+    {
         show_note(false, std::exchange(no_helper_, nullptr)(why), kStartNote);
         feedback.play(audio::Cue::error);
-        firmware_told_ |= refused;
         helper_.forget();
         launch_exit_ = launch_pending_ = 0.0f;
         launch_scene_.give_up();
@@ -10021,9 +10150,9 @@ class Library final : public app::Concept
         std::string settings;
         save::ensure_directory(state + "/carry");
         if (save::read_file("/download0/hui/settings.bin", &settings, 1u << 20))
-            save::write_atomic(state + "/carry/settings.bin", settings);
-        save::write_atomic(state + "/move-pending.txt",
-                           id + "\t" + own_title_id() + "\t" + self_path + "\n");
+            save::write_soon(state + "/carry/settings.bin", settings);
+        save::write_soon(state + "/move-pending.txt",
+                         id + "\t" + own_title_id() + "\t" + self_path + "\n");
         orion::update_log(update_log_path(), "orion: installing " + id + " beside, in " + target);
         return send_helper(id + "\n@update " + update + "/stage\t" + target + "\n@fallback " +
                            own_title_id() + "\n");
@@ -10302,15 +10431,6 @@ class Library final : public app::Concept
         launch_shown_ = 5.0f;
     }
 
-    // A file another title reads: written, then readable by every app. ORION's
-    // sandbox creates files for itself alone, and RetroArch's launcher, which
-    // decides what to do before it repairs permissions in its folder, then
-    // reads its defaults instead.
-    static bool write_shared(const std::string &file, std::string_view bytes)
-    {
-        return save::write_atomic(file, bytes).empty(); // written open to every app
-    }
-
     // The focused game's home-screen picture, once the focus has rested on it
     // a moment (as the home screen does); the shell loads it (app::Context).
     // What the focused game shows behind the library: "file:<png>" (its
@@ -10516,6 +10636,7 @@ class Library final : public app::Concept
                 [elf = std::move(elf), error, wait = context_.library.loader_wait]()
                 {
                     int failed = 0;
+                    save::settle(); // it reads what was asked for (ask_payload)
                     for (int attempt = 0; attempt < 3; ++attempt)
                     {
                         if (attempt > 0)
@@ -10734,7 +10855,11 @@ class Library final : public app::Concept
 
     void log_launch(const Title &title, const std::string &what) const
     {
-        log_start(title.id + "  " + title.name + "  " + what);
+        log_start(line_of(title) + what);
+    }
+    static std::string line_of(const Title &title)
+    {
+        return title.id + "  " + title.name + "  ";
     }
     void log_start(const std::string &what) const
     {
@@ -10749,7 +10874,7 @@ class Library final : public app::Concept
         // The newest lines are the ones that matter; keep the file small.
         if (text.size() > 32u << 10)
             text.erase(0, text.find('\n', text.size() - (24u << 10)) + 1);
-        save::write_atomic(dir + "/launch.txt", text);
+        save::write_soon(dir + "/launch.txt", text);
     }
 
     // The files of the player's that could not be used, and why, for them to
@@ -10764,9 +10889,9 @@ class Library final : public app::Concept
         for (const std::string &problem : problems)
             report += problem + "\n";
         if (report.empty())
-            std::remove(path.c_str());
+            save::remove_soon(path);
         else
-            save::write_atomic(path, report);
+            save::write_soon(path, report);
     }
 
     // The look as it is now becomes a theme file of the player's, which the
@@ -11554,42 +11679,70 @@ class Library final : public app::Concept
     // Nebula clouds: large, faint and slow. They are what the frosted glass
     // picks its colour up from. With ORION's own nebula they are the hues it
     // was designed with; any other nebula lends its colours to them.
-    void draw_clouds(gfx::DrawList &scene, float drift) const
+    struct Cloud
     {
-        struct Cloud
-        {
-            float x, y, size, speed;
-            std::uint32_t designed;
-            bool far;
-            float alpha;
-        };
-        constexpr Cloud kClouds[] = {
-            {300.0f, 300.0f, 900.0f, 0.05f, 0x2448c8, false, 0.16f},
-            {1520.0f, 240.0f, 820.0f, 0.04f, 0x1a9ad0, true, 0.15f},
-            {1100.0f, 840.0f, 960.0f, 0.03f, 0x1f5f9a, true, 0.1f},
-            {380.0f, 920.0f, 700.0f, 0.06f, 0x1c3a9c, false, 0.12f},
-        };
+        float x, y, size, speed;
+        std::uint32_t designed;
+        bool far;
+        float alpha;
+    };
+    static constexpr Cloud kClouds[] = {
+        {300.0f, 300.0f, 900.0f, 0.05f, 0x2448c8, false, 0.16f},
+        {1520.0f, 240.0f, 820.0f, 0.04f, 0x1a9ad0, true, 0.15f},
+        {1100.0f, 840.0f, 960.0f, 0.03f, 0x1f5f9a, true, 0.1f},
+        {380.0f, 920.0f, 700.0f, 0.06f, 0x1c3a9c, false, 0.12f},
+    };
+    // A cloud in the look's colours, as thick as the player wants them.
+    Color hue_of(const Cloud &c) const
+    {
         const orion::Look designed = orion::default_look(themes_);
         const bool own = orion::same_rgb(shown_.nebula, designed.nebula) &&
                          orion::same_rgb(shown_.nebula_far, designed.nebula_far);
-        for (int i = 0; i < 4; ++i)
+        const Color hue =
+            own ? Color::rgb(c.designed) : lifted(c.far ? shown_.nebula_far : shown_.nebula, 2.0f);
+        return hue.with_alpha(std::min(1.0f, c.alpha * shown_.clouds));
+    }
+    void draw_clouds(gfx::DrawList &scene, float drift) const
+    {
+        for (std::size_t i = 0; i < std::size(kClouds); ++i)
         {
             const Cloud &c = kClouds[i];
-            const Color hue = own ? Color::rgb(c.designed)
-                                  : lifted(c.far ? shown_.nebula_far : shown_.nebula, 2.0f);
-            const float alpha = c.alpha * shown_.clouds;
-            if (alpha <= 0.001f)
+            const Color hue = hue_of(c);
+            if (hue.a <= 0.001f)
                 continue;
             const float phase = drift * c.speed + static_cast<float>(i) * 1.9f;
             const float cx = c.x + std::sin(phase) * 120.0f;
             const float cy = c.y + std::cos(phase * 1.2f) * 80.0f;
             scene.shadow({cx - c.size * 0.5f, cy - c.size * 0.5f, c.size, c.size}, c.size * 0.5f,
-                         c.size * 0.55f, hue.with_alpha(std::min(1.0f, alpha)));
+                         c.size * 0.55f, hue);
         }
+    }
+    // The darkest and the lightest behind the library where no picture is: the
+    // look's backdrop, and its clouds over either.
+    gfx::BackdropTones behind_the_page() const
+    {
+        gfx::BackdropTones tones = gfx::backdrop_tones(theme_.backdrop);
+        if (theme_.style != ui::SurfaceStyle::glass)
+            return tones;
+        const Color black = Color::rgb(0x000000);
+        const auto light = [&](Color c) { return ui::contrast_ratio(c, black); };
+        const gfx::BackdropTones clear = tones;
+        for (const Cloud &c : kClouds)
+        {
+            const Color hue = hue_of(c);
+            const Color darker = gfx::mix(clear.dark, hue, hue.a);
+            const Color lighter = gfx::mix(clear.light, hue, hue.a);
+            if (light(darker) < light(tones.dark))
+                tones.dark = {darker.r, darker.g, darker.b, 1.0f};
+            if (light(lighter) > light(tones.light))
+                tones.light = {lighter.r, lighter.g, lighter.b, 1.0f};
+        }
+        return tones;
     }
 
     void draw_header(gfx::DrawList &list, const ui::Painter &paint) const
     {
+        const OnThePage page(list, paint.page_halo());
         const ui::Fonts &fonts = context_.fonts;
         const float orbit = context_.settings.reduced_motion ? 0.8f : clock_ * 0.9f;
         const Color accent = page_accent();
@@ -11611,7 +11764,11 @@ class Library final : public app::Concept
                      gfx::Align::left, kTracking);
             list.pop_opacity();
         }
-        ui::text(list, fonts.display, tr("Library").c_str(), kMargin, 172, 62, paint.page_text());
+        {
+            const OnThePage large(list, paint.page_halo_large());
+            ui::text(list, fonts.display, tr("Library").c_str(), kMargin, 172, 62,
+                     paint.page_text());
+        }
         // The count, then the sort picker (drawn with the components).
         const std::size_t count = view_.size();
         const std::string summary =
@@ -11640,6 +11797,7 @@ class Library final : public app::Concept
         const float shown = status_shown_.value;
         if (shown < 0.01f || status_.empty())
             return;
+        const OnThePage page(list, paint.page_halo());
         const ui::Fonts &fonts = context_.fonts;
         const float right = gfx::kVirtualWidth - kMargin;
         const auto measure = [&fonts](std::string_view text)
@@ -11680,6 +11838,7 @@ class Library final : public app::Concept
     void draw_tab_edges(gfx::DrawList &list, const ui::Painter &paint, const ui::TabBar &row,
                         ui::Button previous, ui::Button next, float size, bool below) const
     {
+        const OnThePage page(list, paint.page_halo());
         const ui::Fonts &fonts = context_.fonts;
         const Rect bar = row.bounds();
         int left = 0;
@@ -11716,6 +11875,7 @@ class Library final : public app::Concept
     {
         if (query_.empty())
             return;
+        const OnThePage page(list, paint.page_halo());
         const ui::Fonts &fonts = context_.fonts;
         const float right = gfx::kVirtualWidth - kMargin;
         const float y = kTabsTop + 37.0f;
@@ -13554,6 +13714,7 @@ class Library final : public app::Concept
         list.rounded_rect(tag, 15.0f, band.fill);
         ui::text(list, fonts.semibold, band.label.c_str(), tag.cx(), tag.y + 20.5f, 15.0f, band.ink,
                  gfx::Align::center, 1.2f);
+        const OnThePage page(list, paint.page_halo());
         // The name, cut to the room left of the tag.
         const std::string name =
             ui::fit_name(title.name, tag.x - 24.0f - x, [&](std::string_view text)
@@ -13800,6 +13961,7 @@ class Library final : public app::Concept
                                      history.empty() ? 0.0f : font.measure(history, small));
         plate(list, paint, {kMargin - 24.0f, 972.0f, width + 48.0f, 76.0f}, 38.0f);
         const Color quiet = bare_bars() ? paint.page_text_muted() : theme_.text_muted;
+        const OnThePage page(list, paint.page_halo(bare_bars()));
         if (history.empty())
         {
             ui::text(list, context_.fonts.regular, line.c_str(), kMargin, 1017, size, quiet);
@@ -13853,6 +14015,7 @@ class Library final : public app::Concept
 
     void draw_empty(gfx::DrawList &list, const ui::Painter &paint) const
     {
+        const OnThePage page(list, paint.page_halo());
         const ui::Fonts &fonts = context_.fonts;
         const float cx = gfx::kVirtualWidth * 0.5f;
         const std::string key = active_key();
@@ -13889,8 +14052,11 @@ class Library final : public app::Concept
             first = tr("Press L1 or R1 to look at another one.");
             second.clear();
         }
-        ui::text(list, fonts.display, title.c_str(), cx, 560, 46, paint.page_text(),
-                 gfx::Align::center);
+        {
+            const OnThePage large(list, paint.page_halo_large());
+            ui::text(list, fonts.display, title.c_str(), cx, 560, 46, paint.page_text(),
+                     gfx::Align::center);
+        }
         ui::text(list, fonts.regular, first.c_str(), cx, 616, 24, paint.page_text_muted(),
                  gfx::Align::center);
         ui::text(list, fonts.regular, second.c_str(), cx, 650, 24, paint.page_text_muted(),
@@ -14069,7 +14235,7 @@ class Library final : public app::Concept
     // those.
     void glass_panel(gfx::DrawList &list, ui::Painter &paint, const Rect &r, float radius) const
     {
-        glass_panel(list, paint, r, radius, theme_.surface, 0.38f);
+        glass_panel(list, paint, r, radius, bar_glass_, 0.38f);
     }
     void glass_panel(gfx::DrawList &list, ui::Painter &paint, const Rect &r, float radius,
                      Color tint, float shadow) const
@@ -14103,7 +14269,8 @@ class Library final : public app::Concept
     {
         const ui::Theme &theme = on_page ? page_theme() : theme_;
         const Color ink = on_page && theme.page_text.a > 0.0f ? theme.page_text : theme.text;
-        return ui::GlyphStyle::frosted(ink, on_page ? page_ground() : ui::solid_surface(theme));
+        return ui::GlyphStyle::frosted(ink, on_page ? page_ground() : ui::solid_surface(theme),
+                                       on_page ? theme.page_halo : Color::rgb(0x000000, 0.0f));
     }
 
     // The tab bar draws its own frosted track; this adds the same gloss, on
@@ -14422,6 +14589,7 @@ class Library final : public app::Concept
     float backdrop_dwell_ = 0.0f;            // seconds the focus has rested on it
     float backdrop_alpha_ = 0.0f;
     orion::PageInk page_ink_;           // the veils of the pictures behind, and the inks on them
+    Color bar_glass_;                   // of the panels that lie on the page
     std::vector<std::string> tab_keys_; // the key of each tab, in tab order
     std::string preview_return_;        // the tab to go back to after a tab's preview
     std::vector<int> view_;             // indices into the library, in display order
@@ -14510,13 +14678,16 @@ class Library final : public app::Concept
     static constexpr float kNoteFoot = 1052.0f; // where one at the foot ends
     static constexpr float kNoteLine = 32.0f;   // from one line of a note to the next
     static constexpr std::size_t kNewsWaiting = 4;
+    static constexpr float kLaunchPending = 30.0f;
     std::deque<News> news_;       // waits until the note that is up has been read
     float launch_shown_ = 0.0f;   // seconds the card stays
     float launch_pending_ = 0.0f; // seconds before another launch is taken
     float launch_exit_ = 0.0f;    // seconds until ORION closes for a launch
-    orion::HelperWatch helper_;   // whether the launch helper that was sent runs
+    orion::HandOver hand_over_;   // a request on its way to the launch helper, with that
+    orion::HelperWatch helper_;   // whether the one that was sent runs
     // While ORION is to close for it: the note, from the reason, should it not.
     std::function<std::string(const std::string &why)> no_helper_;
+    std::string started_;        // where that is a start: the title, as the log names it
     bool firmware_told_ = false; // that the helpers do not know the console's
     bool hold_armed_ = false;    // Circle went down while browsing
     float hold_back_ = 0.0f;     // seconds it has been held since

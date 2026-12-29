@@ -16,7 +16,7 @@ namespace hui::orion
 // "@say <English>\t<translated>" for each that has a translation, none in
 // English (payload/launcher/words.h).
 //
-//   save::write_atomic(path, request + orion::helper_words());
+//   load.request = request + orion::helper_words(); // orion/hand_over.hpp
 std::string helper_words();
 
 } // namespace hui::orion

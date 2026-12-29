@@ -4,7 +4,9 @@
 
 #include "component_fixture.hpp"
 #include "reading.hpp"
+#include "ui/components/carousel.hpp"
 #include "ui/components/detail_list.hpp"
+#include "ui/components/grid.hpp"
 #include "ui/components/list.hpp"
 #include "ui/components/menu.hpp"
 #include "ui/components/progress.hpp"
@@ -190,6 +192,112 @@ TEST_F(ThemeInk, AButtonsSymbolIsToldFromItsCap)
     EXPECT_LT(blue.b, 1.0f);
     const Color green = symbol(day, Button::triangle);
     EXPECT_GT(green.g, green.r + 0.1f);
+}
+
+// Among words that have the page's edge a cap has it under its glass: as it is
+// on the look's own page where that is all there, and half of it where it is
+// half as strong.
+TEST_F(ThemeInk, ACapHasTheEdgeOfTheWordsBesideIt)
+{
+    using hui::gfx::mix;
+    using hui::ui::GlyphStyle;
+    for (const Theme &one : hui::ui::themes())
+    {
+        SCOPED_TRACE(one.id);
+        const Color ink = one.page_text.a > 0.0f ? one.page_text : one.text;
+        const Color page{one.page.r, one.page.g, one.page.b, 1.0f};
+        const GlyphStyle bare = GlyphStyle::frosted(ink, page);
+        EXPECT_FLOAT_EQ(bare.halo.a, 0.0f);
+        const GlyphStyle whole = GlyphStyle::frosted(ink, page, page);
+        EXPECT_FLOAT_EQ(whole.body.a, 1.0f);
+        EXPECT_EQ(hex(whole.body), hex(mix(page, bare.body, bare.body.a)));
+        const GlyphStyle half = GlyphStyle::frosted(ink, page, page.with_alpha(0.5f));
+        EXPECT_FLOAT_EQ(half.halo.a, 0.5f);
+        for (const std::uint32_t tone : {0x000000u, 0xffffffu, 0x4a90d9u})
+        {
+            const Color ground = Color::rgb(tone);
+            const Color seen = mix(ground, half.body, half.body.a);
+            const Color laid = mix(mix(ground, page, 0.5f), bare.body, bare.body.a);
+            EXPECT_NEAR(seen.r, laid.r, 1e-4f);
+            EXPECT_NEAR(seen.g, laid.g, 1e-4f);
+            EXPECT_NEAR(seen.b, laid.b, 1e-4f);
+        }
+    }
+}
+
+// Words on the page have the edge its theme gives them, and those on a track,
+// a panel or a plate have none: names and headings of covers, tabs, a shelf's
+// title, and the hints.
+TEST_F(ThemeInk, OnlyWordsOnThePageHaveItsEdge)
+{
+    Theme one = hui::ui::default_theme();
+    one.page_halo = Color::rgb(0x123456);
+    const auto edge = [&](const std::vector<Reading> &all, std::string_view text)
+    { return find(all, text).edge; };
+
+    hui::ui::TabBar tabs;
+    tabs.style.theme = one;
+    tabs.style.on_page = true;
+    tabs.set_bounds({100.0f, 100.0f, 900.0f, 56.0f});
+    tabs.set_tabs({{"Lanterns"}, {"Tides"}});
+    tabs.style.kind = hui::ui::TabKind::underline;
+    EXPECT_EQ(hex(edge(readings(tabs, one.page), "Tides")), "123456");
+    EXPECT_FLOAT_EQ(edge(readings(tabs, one.page), "Tides").a, 1.0f);
+    tabs.style.kind = hui::ui::TabKind::pill;
+    tabs.style.track = true;
+    EXPECT_FLOAT_EQ(edge(readings(tabs, one.page), "Tides").a, 0.0f);
+
+    std::vector<hui::ui::CardItem> covers(3);
+    for (std::size_t i = 0; i < covers.size(); ++i)
+    {
+        covers[i].title = "Cover " + std::to_string(i);
+        covers[i].subtitle = "made in year " + std::to_string(i);
+    }
+    hui::ui::GridView grid;
+    grid.style.theme = one;
+    grid.style.card.text = hui::ui::CardText::below;
+    grid.set_bounds({100.0f, 200.0f, 1600.0f, 800.0f});
+    grid.set_items(covers);
+    grid.set_sections({{0, "On the pier"}});
+    hui::ui::Carousel shelf;
+    shelf.style.theme = one;
+    shelf.style.card.text = hui::ui::CardText::below;
+    shelf.title = "At the harbour";
+    shelf.set_bounds({100.0f, 200.0f, 1600.0f, 600.0f});
+    shelf.set_items(covers);
+    for (int frame = 0; frame < 120; ++frame)
+    {
+        grid.update(kFrame);
+        shelf.update(kFrame);
+    }
+    for (const bool on_panel : {false, true})
+    {
+        SCOPED_TRACE(on_panel);
+        grid.style.card.on_panel = shelf.style.card.on_panel = on_panel;
+        const float wanted = on_panel ? 0.0f : 1.0f;
+        const std::vector<Reading> in_grid = readings(grid, one.page);
+        EXPECT_FLOAT_EQ(edge(in_grid, "On the pier").a, wanted);
+        EXPECT_FLOAT_EQ(edge(in_grid, "made in year 2").a, wanted);
+        const std::vector<Reading> on_shelf = readings(shelf, one.page);
+        EXPECT_FLOAT_EQ(edge(on_shelf, "At the harbour").a, wanted);
+        EXPECT_FLOAT_EQ(edge(on_shelf, "made in year 0").a, wanted);
+    }
+
+    const hui::ui::Hint hints[] = {{hui::ui::Button::cross, "Light it"}};
+    for (const bool on_page : {true, false})
+    {
+        hui::ui::Canvas at = canvas();
+        list_.keep_text(true);
+        const Color none = Color::rgb(0x000000, 0.0f);
+        hui::ui::draw_hints(
+            list_, at.fonts,
+            hui::ui::GlyphStyle::frosted(one.text, one.page, on_page ? one.page_halo : none), hints,
+            1, 100.0f, false);
+        EXPECT_FLOAT_EQ(edge(FrameReader(list_, one.page).read(), "Light it").a,
+                        on_page ? 1.0f : 0.0f);
+    }
+    // And whatever is drawn next has none of theirs.
+    EXPECT_FLOAT_EQ(list_.text_halo().a, 0.0f);
 }
 
 // "Black or white, whichever reads": a bright green is a bright colour,

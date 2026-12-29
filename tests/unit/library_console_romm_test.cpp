@@ -2293,7 +2293,7 @@ TEST_F(ConsoleRomm, AStartThatFailsIsSaidBeforeTheSave)
     ASSERT_TRUE(wait_for(*design, "Could not start Amber Vault: the ELF loader did not answer"))
         << screen(*design);
     EXPECT_FALSE(mentions(*design, "without its save")) << screen(*design);
-    EXPECT_FALSE(heard(Cue::launch));
+    EXPECT_TRUE(heard(Cue::error));
     send(*design, idle(), 4.0f);
     EXPECT_FALSE(context_.exit_requested);
     EXPECT_EQ(contents(save_file()), "the console's own");

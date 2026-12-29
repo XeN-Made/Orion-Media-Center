@@ -53,6 +53,16 @@ The backdrop is most effective when it is not fixed:
   not also animate it faster.
 - **Honour reduced motion.** Stop advancing `time`.
 
+## Words on a backdrop
+
+A backdrop with a bright sun behind white letters, or a night behind black
+ones, hides them wherever the two meet. `gfx::backdrop_tones(spec)` answers
+with the darkest and the lightest colour a word can come to stand on, at any
+moment and any place (not the single stars, nor the grain), so a screen can
+check its inks against both ends without drawing anything. Where they do not
+do, give the words a soft edge ([KIT.md](KIT.md), Text) rather than dim the
+backdrop.
+
 ## Adding a mode
 
 1. Add a value to `gfx::BackdropMode` (`src/gfx/backdrop_spec.hpp`); values of
@@ -60,7 +70,10 @@ The backdrop is most effective when it is not fixed:
 2. Add a branch to the fragment shader in `src/gfx/backdrop.cpp`. `uv` is
    0..1 from the top-left, `centred` is aspect-corrected around the middle,
    `u_time` is seconds, `c0..c3` and `u_params` are the design's values.
-3. Document it in the tables above and render it with `make host-snapshots`.
+3. Give its darkest and lightest tones in `gfx::backdrop_tones()`
+   (`src/gfx/backdrop_spec.cpp`): the same sums as the shader's, at their two
+   ends. `tests/unit/backdrop_spec_test.cpp` asks for every mode.
+4. Document it in the tables above and render it with `make host-snapshots`.
 
 Keep a mode to a few dozen texture-free instructions per pixel: at 4K it runs
 8.3 million times per frame. Loops must have constant bounds.

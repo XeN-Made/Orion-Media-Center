@@ -171,6 +171,9 @@ navigation with a controller in hand.
 - Every source file starts with the three header lines the existing files
   have (name and purpose, copyright, SPDX identifier). `make lint` checks it.
 - `concept` is a C++20 keyword. Name variables `design`.
+- What the player's press saves is handed to `save::write_soon` (and taken away
+  with `save::remove_soon`, `src/core/saver.hpp`): `save::write_atomic` on the
+  frame makes a console's picture stand still for a frame or two.
 - Comments explain *why*: the technique, the constraint, the trap. They do
   not narrate the code.
 
@@ -193,7 +196,9 @@ navigation with a controller in hand.
   `ui::refuse` (silent on a held direction), honours `style.reduced_motion`,
   and never includes `app/`, `concepts/` or `demo/`.
 - Text on a panel uses `theme.text`; text drawn straight on the page uses
-  `paint.page_text()`. They differ in some themes.
+  `paint.page_text()`, between `list.push_text_halo(paint.page_halo())` and
+  `list.pop_text_halo()` (the soft edge it has over a backdrop it could not be
+  read on). They differ in some themes.
 - Overlays play a cue as they appear, so `open(feedback)` and
   `close(feedback)` take the feedback. Draw them after everything else.
 - "Frosted" needs the frame's blurred copy (`canvas.glass`), which exists

@@ -93,11 +93,14 @@ std::vector<ui::MenuItem> title_menu(const TitleMenu &facts)
     items.push_back(line());
     // One item, whatever the number of tabs: with an item for each the menu
     // was longer than the screen is tall. It opens them.
-    ui::MenuItem move = item(facts.tabs ? i18n::tr("Move to tab…") : i18n::tr("Move to a new tab…"),
-                             facts.tabs ? kItemMoveMenu : kItemNewTab);
+    // Without a tab of the player's there are still ORION's own shelves.
+    const bool places = facts.tabs || facts.shelves;
+    ui::MenuItem move = item(places ? i18n::tr("Move to tab…") : i18n::tr("Move to a new tab…"),
+                             places ? kItemMoveMenu : kItemNewTab);
     move.shortcut = facts.placed.value_or("");
     items.push_back(move);
-    if (facts.tabs)
+    // A hidden title is on no other tab, so it cannot show on more of them.
+    if (facts.tabs && !facts.hidden)
         items.push_back(item(i18n::tr("Also show in…"), kItemCopyMenu));
     items.push_back(item(i18n::tr("Select several…"), kItemSelect));
     if (facts.arrange)
@@ -217,9 +220,10 @@ std::vector<ui::MenuItem> selection_menu(const SelectionMenu &facts)
         item(i18n::plural(facts.ticked, "{0} title ticked", "{0} titles ticked"), 0);
     heading.header = true;
     items.push_back(heading);
-    items.push_back(item(facts.tabs ? i18n::tr("Move to tab…") : i18n::tr("Move to a new tab…"),
-                         facts.tabs ? kItemMoveMenu : kItemNewTab));
-    if (facts.tabs)
+    const bool places = facts.tabs || facts.shelves;
+    items.push_back(item(places ? i18n::tr("Move to tab…") : i18n::tr("Move to a new tab…"),
+                         places ? kItemMoveMenu : kItemNewTab));
+    if (facts.tabs && !facts.on_hidden)
         items.push_back(item(i18n::tr("Also show in…"), kItemCopyMenu));
     items.push_back(item(facts.all_favourites ? i18n::tr("Remove from Favourites")
                                               : i18n::tr("Add to Favourites"),

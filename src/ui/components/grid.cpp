@@ -572,7 +572,9 @@ void GridView::draw(Canvas &canvas) const
             // Clear of the focused card's lift and ring, which grow upwards.
             const float baseline = band.y + band.h * 0.5f + style.section_text * 0.1f;
             list.push_opacity(alpha);
+            list.push_text_halo(paint.page_halo(!style.card.on_panel));
             text(list, font, label.c_str(), band.x, baseline, style.section_text, ink);
+            list.pop_text_halo();
             if (style.section_rule)
             {
                 const float from = band.x + font.font->measure(label, style.section_text) + 18.0f;

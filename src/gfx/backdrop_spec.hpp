@@ -39,4 +39,14 @@ struct BackdropSpec
     float time = 0.0f; // seconds; freeze it to stop the motion
 };
 
+// The darkest and the lightest a word or a mark may stand on when it is drawn
+// straight on a backdrop: its shapes, lines and dots wherever they get to, not
+// the single stars nor the grain.
+struct BackdropTones
+{
+    Color dark{0.0f, 0.0f, 0.0f, 1.0f};
+    Color light{0.0f, 0.0f, 0.0f, 1.0f};
+};
+BackdropTones backdrop_tones(const BackdropSpec &spec);
+
 } // namespace hui::gfx

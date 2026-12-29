@@ -6,6 +6,7 @@
 
 #include "core/i18n.hpp"
 #include "core/save_file.hpp"
+#include "core/saver.hpp"
 #include "library/json.hpp"
 #include "orion/steamgriddb.hpp"
 
@@ -299,7 +300,7 @@ void log_share(const std::string &state_dir, std::string_view line)
         text.erase(0, text.find('\n', text.size() - 48u * 1024u) + 1);
     text += std::to_string(static_cast<long long>(std::time(nullptr))) + "  " + std::string(line) +
             "\n";
-    save::write_atomic(file, text);
+    save::write_soon(file, text);
 }
 
 DriveFinder::DriveFinder(FindServers find, ListShares list)

@@ -18,7 +18,9 @@ Names used below:
 
 - "The page's text colours" are `Painter::page_text()` and
   `page_text_muted()`: the colours for text drawn straight on the page rather
-  than on a panel.
+  than on a panel. A `TabBar` whose labels stand there gives them the theme's
+  `page_halo` too, a soft edge round their letters (no theme of the kit has
+  one).
 - `set_focused(bool)` tells a component whether it has the screen's focus. It
   only changes how the component looks (its ring or highlight); a screen
   still decides which component gets `handle()`.

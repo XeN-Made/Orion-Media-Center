@@ -4,6 +4,8 @@
 
 #include "core/save_file.hpp"
 
+#include "core/saver.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -176,6 +178,18 @@ Decoded decode(Kind kind, std::string_view data)
 
 std::string write_atomic(const std::string &path, std::string_view data)
 {
+    make_way(path);
+    return write_now(path, data);
+}
+
+std::string remove_now(const std::string &path)
+{
+    const Turn turn(path);
+    return ::unlink(path.c_str()) == 0 || errno == ENOENT ? std::string() : errno_text("remove");
+}
+
+std::string write_now(const std::string &path, std::string_view data)
+{
     const Turn turn(path);
     const std::string temporary = path + ".tmp";
     // Open to everyone: on a console the app's files belong to its own user,
@@ -248,10 +262,23 @@ std::string take_place(const std::string &finished, const std::string &path)
 
 bool read_file(const std::string &path, std::string *data, std::size_t max_bytes)
 {
+    std::string buffer;
+    switch (waiting(path, &buffer))
+    {
+    case Waiting::text:
+        if (buffer.size() > max_bytes)
+            return false;
+        *data = std::move(buffer);
+        return true;
+    case Waiting::removed:
+        errno = ENOENT;
+        return false;
+    case Waiting::no:
+        break;
+    }
     const int fd = ::open(path.c_str(), O_RDONLY);
     if (fd < 0)
         return false;
-    std::string buffer;
     char chunk[4096];
     for (;;)
     {

@@ -47,11 +47,15 @@ struct GlyphStyle
     // a dark cap: on a light one they are drawn darker, until they can be
     // told from it. Clear, as the other styles have it: drawn as they are.
     gfx::Color ground = gfx::Color::rgb(0x000000, 0.0f);
+    // The edge round the labels' letters where they are written on the page
+    // (Theme::page_halo); frosted() has laid it under the caps too. Clear: none.
+    gfx::Color halo = gfx::Color::rgb(0x000000, 0.0f);
 
     static GlyphStyle dark();
     static GlyphStyle light();
     static GlyphStyle mono(gfx::Color ink, gfx::Color body);
-    static GlyphStyle frosted(gfx::Color ink, gfx::Color ground);
+    static GlyphStyle frosted(gfx::Color ink, gfx::Color ground,
+                              gfx::Color halo = gfx::Color::rgb(0x000000, 0.0f));
 };
 
 // Width of a glyph drawn at the given height.

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "gfx/backdrop_spec.hpp"
 #include "library/library.hpp"
 #include "ui/theme.hpp"
 
@@ -39,17 +40,19 @@ struct PagePicture
 // What stands on the page itself is drawn in these.
 struct PageInks
 {
-    gfx::Color ground; // what it stands on, where that is hardest to read on
-    gfx::Color text;   // names, titles, the open tab
-    gfx::Color muted;  // the other tabs, what is said in small letters
-    gfx::Color accent; // words and marks in the look's accent
-    gfx::Color focus;  // the ring round what has the focus
+    gfx::Color ground;     // what it stands on, where that is hardest to read on
+    gfx::Color text;       // names, titles, the open tab
+    gfx::Color muted;      // the other tabs, what is said in small letters
+    gfx::Color accent;     // words and marks in the look's accent
+    gfx::Color focus;      // the ring round what has the focus
+    gfx::Color halo;       // round the letters of them all (ui::Theme::page_halo)
+    gfx::Color halo_large; // and of titles, which are read with less
 };
 
 // How much of the page's colour it takes over a ground, `from` at least, for an
-// ink to stand out that well there.
+// ink to stand out that well there, or on a see-through panel there.
 float veil_needed(gfx::Color ink, gfx::Color page, gfx::Color ground, float least,
-                  float from = 0.0f);
+                  float from = 0.0f, gfx::Color panel = gfx::Color::rgb(0x000000, 0.0f));
 
 // Keeps the words on the page readable over the pictures behind it: the
 // player's own, and over that the one of the title in focus.
@@ -63,6 +66,12 @@ float veil_needed(gfx::Color ink, gfx::Color page, gfx::Color ground, float leas
 // picture go together, as a dark look and most games' pictures do, nothing is
 // changed.
 //
+// Without a picture there is the look's own backdrop, which moves, and which
+// the player may have taken from quite another look: a sun as light as the ink,
+// or a night sky behind black words. That one is shown as it is. The letters
+// get a soft edge in the page's colour instead, as strong as the backdrop's
+// hardest tone asks for; with most looks there is none.
+//
 //   orion::PageInk ink;
 //   ink.set_look(theme);
 //   if (ink.set_pictures(own, title, faded_in))
@@ -70,7 +79,12 @@ float veil_needed(gfx::Color ink, gfx::Color page, gfx::Color ground, float leas
 class PageInk
 {
   public:
-    void set_look(const ui::Theme &look);
+    // `behind`: the look's backdrop and what is drawn over it, without pictures.
+    void set_look(const ui::Theme &look, const gfx::BackdropTones &behind);
+    void set_look(const ui::Theme &look)
+    {
+        set_look(look, gfx::backdrop_tones(look.backdrop));
+    }
     // The pictures there are, and how much of the title's is there yet, 0 to
     // 1: the inks go along with it. True when something of it is new.
     bool set_pictures(const std::optional<PagePicture> &own,
@@ -94,6 +108,9 @@ class PageInk
     // An ink of the look on a panel of this colour that lets through what is
     // behind it: to be read there as well as on the look's own page.
     gfx::Color on_panel(gfx::Color ink, gfx::Color panel) const;
+    // And such a panel over the look's backdrop: with as much of the page's
+    // colour in it as this ink needs there.
+    gfx::Color backed(gfx::Color panel, gfx::Color ink) const;
 
   private:
     // All a word may stand on is between these two: where it is hardest to be
@@ -105,7 +122,9 @@ class PageInk
         gfx::Color easy;
     };
 
+    Grounds of(gfx::Color dark, gfx::Color light) const;
     Grounds of(const PagePicture &picture) const;
+    void give_halo(PageInks *inks, gfx::Color ground) const;
     Veil veil_over(gfx::Color ground, const PagePicture &picture) const;
     float least_of(gfx::Color mark) const;
     static gfx::Color read_on(const Grounds &grounds, gfx::Color end, gfx::Color ink, float least);
@@ -114,7 +133,10 @@ class PageInk
     void settle();
     void blend();
 
-    PageInks look_; // the look's own, on its own page
+    PageInks look_;     // the look's own, on its own page
+    Grounds behind_;    // that page's backdrop,
+    Grounds uncovered_; // with the player's picture over it,
+    Grounds shaded_;    // and with the title's too
     gfx::Color accent_;
     gfx::Color end_; // black or white: the furthest its inks can go
     std::optional<PagePicture> own_;

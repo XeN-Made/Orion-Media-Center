@@ -338,6 +338,7 @@ void Carousel::draw(Canvas &canvas) const
     if (!title.empty())
     {
         list.push_opacity(tween::cubic_out(age_ / 0.3f));
+        list.push_text_halo(paint.page_halo(!style.card.on_panel));
         const float baseline = bounds_.y + style.title_size * 0.82f;
         paint.label(title, bounds_.x, baseline, style.title_size, ink);
         if (style.counter && count > 0)
@@ -346,6 +347,7 @@ void Carousel::draw(Canvas &canvas) const
             std::snprintf(text, sizeof(text), "%02d / %02d", focus_ + 1, count);
             paint.body(text, bounds_.x + bounds_.w, baseline, 20.0f, quiet, gfx::Align::right);
         }
+        list.pop_text_halo();
         list.pop_opacity();
     }
     if (items_.empty())
@@ -354,10 +356,13 @@ void Carousel::draw(Canvas &canvas) const
     const float left = bounds_.x;
     const float right = bounds_.x + bounds_.w;
     // Sideways the clip leaves room for the ring of an item that rests on
-    // the edge; items cut by it are already fading (see `edge`).
+    // the edge; items cut by it are already fading (see `edge`). Up and down
+    // it cuts nothing: the item in focus may grow there, however far its look
+    // says, and its shadow and its light are round it.
     constexpr float kBleed = 16.0f;
+    constexpr float kOpen = gfx::kVirtualHeight;
     list.push_clip(
-        {left - kBleed, bounds_.y - 60.0f, bounds_.w + 2.0f * kBleed, bounds_.h + 120.0f});
+        {left - kBleed, bounds_.y - kOpen, bounds_.w + 2.0f * kBleed, bounds_.h + 2.0f * kOpen});
 
     // The share of an item that is inside the shelf, 0..1.
     const auto inside = [&](const Rect &r)

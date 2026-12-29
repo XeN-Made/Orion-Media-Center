@@ -6,6 +6,7 @@
 
 #include "core/i18n.hpp"
 #include "core/save_file.hpp"
+#include "core/saver.hpp"
 #include "library/drive_games.hpp"
 #include "library/json.hpp"
 #include "library/library.hpp"
@@ -1154,8 +1155,7 @@ bool save_prefs(const std::string &state_dir, const LibraryPrefs &prefs)
 {
     const std::string text = prefs_text(prefs);
     return !state_dir.empty() && text.size() <= kMaxPrefsFile &&
-           save::ensure_directory(state_dir) &&
-           save::write_atomic(file_of(state_dir), text).empty();
+           save::ensure_directory(state_dir) && save::write_soon(file_of(state_dir), text).empty();
 }
 
 std::vector<std::string> keep_unread(const std::string &state_dir)

@@ -5,6 +5,7 @@
 #include "orion/romm_saves.hpp"
 
 #include "core/save_file.hpp"
+#include "core/saver.hpp"
 #include "library/emulators.hpp"
 
 #include <algorithm>
@@ -217,7 +218,7 @@ void keep_brought(const std::string &state_dir, Brought one)
     std::string text;
     for (std::size_t i = all.size() - std::min(all.size(), kMostBrought); i < all.size(); ++i)
         text += all[i].updated + "\t" + all[i].sum + "\t" + all[i].target + "\n";
-    save::write_atomic(state_dir + kBroughtFile, text);
+    save::write_soon(state_dir + kBroughtFile, text);
 }
 
 std::string moved(const std::string &from, const std::string &to)

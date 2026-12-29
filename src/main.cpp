@@ -16,6 +16,7 @@
 #include "core/input.hpp"
 #include "core/own_address.hpp"
 #include "core/save_file.hpp"
+#include "core/saver.hpp"
 #include "core/settings.hpp"
 #include "core/stack_thread.hpp"
 #include "core/tween.hpp"
@@ -374,6 +375,11 @@ int main()
     // The installed titles, as ShadowMountPlus sees them. /data is visible
     // here only because ShadowMountPlus mounts it into the titles it launches.
     boot_step("cover art");
+    // What is saved from here on (a tab was turned, a game starred) does not
+    // hold up the picture: this writes it, on a thread of its own.
+    const save::Saver saver(
+        [](const std::string &path, const std::string &error)
+        { sys::log("[HUI] could not save %s: %s", path.c_str(), error.c_str()); });
     library::Library titles;
     // A program that tests ORION may have it wait less and look for the
     // console elsewhere: known before anything is asked or sent.
@@ -1245,6 +1251,7 @@ int main()
             if (game_start.any())
                 boot_step((game_start.line() + "; the longest: " + longest_frame).c_str());
             pad.close();
+            save::settle(); // what was saved last is on the drive
             sys::quit();
         }
         // Once a second; a program that tests ORION waits for the answer.
@@ -1256,6 +1263,7 @@ int main()
                 sys::log("[HUI] closing: %s",
                          quit_requested ? "quit requested" : "tour evidence window over");
                 pad.close();
+                save::settle();
                 sys::quit();
             }
         }

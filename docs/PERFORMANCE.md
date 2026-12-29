@@ -63,6 +63,22 @@ bounds, and no textures.
 compilation after start-up. The sample covers are rendered once at launch;
 fonts are baked offline; sounds are decoded at launch.
 
+**What is saved is written beside the frames.** Settings are written for good
+(`save::write_atomic`: a new file, flushed to the drive, then put in the old
+one's place), and that takes a console's own drive a frame or two for each
+file, whatever its size. ORION did it on the frame at every turn of a tab, every
+star and every step of a slider, and up to six times as a game started: a
+console's start log has frames of 40 to 65 ms at the pace at which tabs are
+turned, and one of 134 ms as a game was started. `save::Saver`
+(`src/core/saver.hpp`, made in `src/main.cpp`) writes on a thread of its own what
+the frame hands to `save::write_soon`; `save::read_file` has it from that moment
+on, and before ORION closes it waits for what is left. What a start leaves the
+launch helper, and the helper itself, go to the ELF loader the same way
+(`orion::HandOver`, `src/orion/hand_over.hpp`), so a busy loader holds up no
+picture either. On a PC, a library of 4,000 games on an SSD: the frame in which
+a tab was turned took 3.4 ms and takes 0.2, that of a start 3.3 and 0.1. Not
+timed on a console yet.
+
 **A library's pictures come from a worker.** `library::Pictures`
 (`src/library/pictures.hpp`) keeps the titles' icons and covers, the sharp
 and wide copies, the full covers of 3D cases and the disc of a game being

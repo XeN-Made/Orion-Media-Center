@@ -7,6 +7,7 @@
 #include "core/i18n.hpp"
 
 #include "core/save_file.hpp"
+#include "core/saver.hpp"
 #include "library/json.hpp"
 
 #include <algorithm>
@@ -252,7 +253,7 @@ std::string look_text(const Look &look)
 bool save_look(const std::string &state_dir, const Look &look)
 {
     return !state_dir.empty() && save::ensure_directory(state_dir) &&
-           save::write_atomic(file_of(state_dir), look_text(look)).empty();
+           save::write_soon(file_of(state_dir), look_text(look)).empty();
 }
 
 bool same_look(const Look &a, const Look &b)

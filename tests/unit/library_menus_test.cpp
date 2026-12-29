@@ -718,7 +718,8 @@ TEST_F(LibraryMenus, ATitleLeavesATabAndChangesShelf)
 TEST_F(LibraryMenus, ATitleMovesToATabMadeForIt)
 {
     auto design = show();
-    choose(*design, "Move to a new tab…");
+    choose(*design, "Move to tab…");
+    pick(*design, "New tab…");
     EXPECT_TRUE(played(Cue::modal_open));
     type(*design, "kept");
     done(*design);
@@ -729,6 +730,80 @@ TEST_F(LibraryMenus, ATitleMovesToATabMadeForIt)
     ASSERT_NE(prefs.placement(kFirst), nullptr);
     EXPECT_EQ(prefs.placement(kFirst)->id, prefs.tabs[0].id);
     EXPECT_TRUE(says(*design, "kept")); // on the tab bar
+}
+
+// Without a tab of the player's a title still goes to ORION's own shelves:
+// the menu had only a new tab to offer. A game for an emulator stays with its
+// system, and is offered no shelf that would not take it.
+TEST_F(LibraryMenus, ATitleGoesToAShelfWithoutTabsOfThePlayers)
+{
+    auto design = show();
+    choose(*design, "Move to tab…");
+    EXPECT_EQ(menu_text(*design), "Games | Homebrew (here) | Media | New tab…");
+    pick(*design, "Games");
+    EXPECT_TRUE(played(Cue::place));
+    EXPECT_EQ(saved().placed_shelf(kFirst), "games");
+    to_emulators(*design);
+    choose(*design, "Move to a new tab…");
+    EXPECT_TRUE(played(Cue::modal_open));
+    hui::orion::LibraryPrefs prefs;
+    prefs.add_tab("kept");
+    design = show(prefs);
+    to_emulators(*design);
+    choose(*design, "Move to tab…");
+    EXPECT_EQ(menu_text(*design), "kept | New tab…");
+}
+
+// Hiding says how the title is seen again, by what is on the player's screen:
+// the Hidden tab is off the tab bar until they show it, and the note sent them
+// to a tab that was not there.
+TEST_F(LibraryMenus, HidingSaysHowTheTitleIsSeenAgain)
+{
+    auto design = show();
+    choose(*design, "Hide this title");
+    EXPECT_TRUE(says(*design,
+                     std::string(kFirstName) + " is hidden. To bring back: Settings, Tabs, Hidden"))
+        << screen(*design);
+    choose(*design, "Select several…");
+    choose(*design, "Hide titles");
+    EXPECT_TRUE(says(*design, "1 title hidden. To bring back: Settings, Tabs, Hidden"))
+        << screen(*design);
+    hui::orion::LibraryPrefs prefs;
+    prefs.set_tab_hidden("hidden", false);
+    design = show(prefs);
+    choose(*design, "Hide this title");
+    EXPECT_TRUE(
+        says(*design, std::string(kFirstName) + " is hidden: it is on the Hidden tab, at the end"))
+        << screen(*design);
+}
+
+// Moved from the Hidden tab, a title is on the tab it was moved to: its own
+// shelf was marked Here, and any other took it and left it hidden.
+TEST_F(LibraryMenus, AHiddenTitleMovedToATabShowsThere)
+{
+    hui::orion::LibraryPrefs prefs;
+    prefs.set_tab_hidden("hidden", false);
+    prefs.set_title_hidden(kFirst, true);
+    prefs.last_tab = "hidden";
+    // Its own shelf, another, and a tab made for it.
+    for (const std::string to : {"Homebrew", "Games", "New tab…"})
+    {
+        auto design = show(prefs);
+        ASSERT_TRUE(says(*design, kFirstName)) << screen(*design);
+        choose(*design, "Move to tab…");
+        EXPECT_EQ(menu_text(*design), "Games | Homebrew | Media | New tab…");
+        pick(*design, to);
+        if (to == "New tab…")
+        {
+            type(*design, "kept");
+            done(*design);
+            ASSERT_NE(saved().placement(kFirst), nullptr);
+        }
+        else
+            EXPECT_EQ(saved().placed_shelf(kFirst), to == "Games" ? "games" : "");
+        EXPECT_TRUE(saved().hidden_titles.empty()) << to;
+        expect_drawable(*design);
+    }
 }
 
 // Remove… on a console title: off the home screen, or deleted. Both are

@@ -41,8 +41,12 @@ Decoded decode(Kind kind, std::string_view data);
 std::uint32_t crc32(std::string_view data);
 
 // Writes path via "path.tmp": write, fsync, close, take_place. Two threads
-// may write one file: they take turns. Returns an error or "".
+// may write one file: they take turns. Returns an error or "". It takes a
+// console a frame or two: on the frame it is write_soon() (core/saver.hpp),
+// whose own thread uses the other two here.
 std::string write_atomic(const std::string &path, std::string_view data);
+std::string write_now(const std::string &path, std::string_view data);
+std::string remove_now(const std::string &path);
 
 // Gives a finished file its place, over what is there. That stays when it
 // cannot be done (and `finished` goes): it is never deleted before the new
@@ -54,7 +58,7 @@ std::string take_place(const std::string &finished, const std::string &path);
 std::string error_text(int code);
 
 // Reads a whole file of at most max_bytes. Returns false if it is missing or
-// unreadable.
+// unreadable. One that write_soon() was given is as it will be.
 bool read_file(const std::string &path, std::string *data, std::size_t max_bytes = 4u << 20);
 
 struct DirectoryEntry

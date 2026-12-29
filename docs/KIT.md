@@ -69,9 +69,10 @@ list.push_clip(rect);               // scissor; nests by intersection
 list.push_transform(scale, origin_x, origin_y, dx, dy);  // zooms and slides
 list.push_opacity(alpha);           // multiplies every alpha drawn inside
 list.push_light(light);             // dims every colour drawn inside, to black at 0
+list.push_text_halo(color);         // a soft edge round the letters written inside, see Text
 list.push_plane(flat, corners);     // lays what is drawn inside on a sheet seen in perspective
 ...
-list.pop_plane(); list.pop_light(); list.pop_opacity(); list.pop_transform(); list.pop_clip();
+list.pop_plane(); list.pop_text_halo(); list.pop_light(); list.pop_opacity(); list.pop_transform(); list.pop_clip();
 ```
 
 Transforms, opacity and light are applied when a shape is recorded, so they
@@ -156,6 +157,24 @@ character of its own is drawn on that letter, and what is left is a `?`.
 `font->has_glyph(codepoint)` whether the glyph itself is there: check this one
 before relying on a symbol, and draw icons from shapes instead of hunting for
 glyphs.
+
+Words on a ground that is dark in one place and bright in the next (a
+backdrop with a sun, a photo) are read everywhere when they have a soft edge
+of the colour their ink reads on:
+
+```cpp
+list.push_text_halo(page_colour.with_alpha(0.9f)); // as strong as this at the letters
+ui::text(list, fonts.semibold, name, x, baseline, 28, ink);
+list.pop_text_halo();
+```
+
+It follows the letters, so the ground between the words stays as it is, and
+costs a second quad a letter. It is as wide as the letters are large, and those
+are read with less: give a title a fainter one than small words. `gfx::backdrop_tones` says how dark and how
+bright a backdrop gets ([BACKDROPS.md](BACKDROPS.md)); `orion::PageInk` works
+out from it how strong an edge a look needs. A theme carries the edge of its
+page's text as `page_halo` and, for titles, `page_halo_large`;
+`Painter::page_halo()` and `page_halo_large()` are what to push.
 
 Text you did not write (names, messages, answers) may need more than that:
 a font can be given **fallback faces** for everything else:
@@ -266,7 +285,9 @@ ui::draw_button(list, fonts, style, ui::Button::triangle, x, cy, 40);       // o
 `GlyphStyle::dark()` suits dark pages, `light()` light ones, and
 `mono(ink, body)` draws every glyph in one colour. `frosted(ink, ground)` has
 see-through caps lettered in the ink, for a page or a panel of the colour
-`ground`; the symbols keep their colours, darker where the ground is light.
+`ground`; the symbols keep their colours, darker where the ground is light. A
+third colour, `halo`, is the page's text edge: it goes round the labels and
+under the caps.
 `HintLayout` sets the glyph size, text size, the row's centre line and the
 label face.
 
@@ -279,7 +300,8 @@ search.icon = [](ui::Canvas &canvas, const gfx::Rect &box, Color ink, float, flo
 
 `Symbol` has `search`, `settings`, `play` and `more`. They are shapes, as the
 controller glyphs are: sharp at any size, in one colour of yours, in the middle
-of the box and as large as its shorter side allows.
+of the box and as large as its shorter side allows. Drawn between
+`push_text_halo` and `pop_text_halo` they have the edge the words have.
 
 ## Feedback: sound and rumble
 

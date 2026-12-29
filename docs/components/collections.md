@@ -82,7 +82,7 @@ containers call.
 | `text_gap` | 12 | Space between the art and the title (`below`) |
 | `text_inset` | 14 | Space from the art's edges to the text (`over`) |
 | `scrim` | black, 78 % | What `over` darkens the art with; the text takes black or white, whichever reads on it |
-| `on_panel` | false | The card sits on a themed panel: text uses the panel's colours instead of the page's |
+| `on_panel` | false | The card sits on a themed panel: text uses the panel's colours instead of the page's, and no `page_halo` (the soft edge a theme may give the page's letters) |
 | `badge_size` | 16 | Text size of the badge |
 | `badge_corner` | `top_left` | `CardCorner`: which corner of the art holds the badge. The check takes the other top corner |
 | `progress_height` | 6 | Thickness of the progress bar |

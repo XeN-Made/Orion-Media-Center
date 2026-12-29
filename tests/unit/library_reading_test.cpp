@@ -5,6 +5,7 @@
 #include "console_scenes.hpp"
 #include "reading.hpp"
 
+#include "gfx/backdrop_spec.hpp"
 #include "orion/romm.hpp"
 #include "orion/shares.hpp"
 #include "orion/steamgriddb.hpp"
@@ -77,6 +78,8 @@ class LibraryInks : public hui::testing::ConsoleScenes
         {
             if (one.seen < 0.1f)
                 continue; // under a screen that covers it
+            if ((one.text == "L1" || one.text == "R1") && one.ink.a < 0.5f)
+                continue; // faint on purpose: no tab is hidden on that side
             const float inside = std::min(one.box.x + one.box.w, one.clip.x + one.clip.w) -
                                  std::max(one.box.x, one.clip.x);
             const float above = std::min(one.box.y + one.box.h, one.clip.y + one.clip.h) -
@@ -156,7 +159,63 @@ class LibraryInks : public hui::testing::ConsoleScenes
             }
         }
     }
-    // The heading, and the names of titles beside, under and over covers.
+    // On the look's own backdrop, which moves: at its darkest and at its
+    // lightest, for each word is on both of them sooner or later. (Many looks
+    // have a plain page, which is one colour.)
+    std::vector<hui::gfx::Color> tones_behind(const Design &design)
+    {
+        said(design);
+        const hui::gfx::BackdropTones tones = hui::gfx::backdrop_tones(frame_.backdrop);
+        if (hui::testing::contrast_of(tones.dark, tones.light) < 1.02f)
+            return {tones.dark};
+        return {tones.dark, tones.light};
+    }
+    void expect_readable_on_its_backdrop(std::string_view place, const Design &design)
+    {
+        for (const hui::gfx::Color tone : tones_behind(design))
+        {
+            page_ = tone;
+            expect_names_at_a_glance(expect_readable(place, design));
+        }
+    }
+    // Views of the library on it, and in its grid the emulated games too, which
+    // have a row of tabs more.
+    void expect_readable_on_its_backdrop(std::initializer_list<std::string_view> views)
+    {
+        for (const std::string_view view : views)
+        {
+            SCOPED_TRACE(view);
+            hui::orion::LibraryPrefs prefs;
+            prefs.full_screen = view == "row";
+            prefs.full_screen_layout = "row";
+            prefs.view = view == "row" ? "grid" : std::string(view);
+            auto design = show(prefs);
+            send(*design, idle(), 1.0f);
+            expect_readable_on_its_backdrop("the library", *design);
+            if (view != "grid")
+                continue;
+            to_emulators(*design);
+            send(*design, idle(), 0.6f);
+            for (const hui::gfx::Color tone : tones_behind(*design))
+            {
+                page_ = tone;
+                expect_readable("the emulated games", *design);
+            }
+        }
+    }
+    // The soft edge these words have now, how strong it is; 0: none.
+    float edge_of(const std::string &words, const Design &design)
+    {
+        said(design);
+        for (const Reading &one : FrameReader(frame_, page_).read())
+        {
+            if (one.text == words)
+                return one.edge.a;
+        }
+        ADD_FAILURE() << "nothing says " << words << ": " << screen(design);
+        return 0.0f;
+    }
+
     void expect_names_at_a_glance(const std::vector<Reading> &readings)
     {
         // White on the teal of classic is no more than 5 to 1 as it is.
@@ -380,6 +439,80 @@ TEST_P(LibraryReading, OverAnyPicture)
 {
     expect_readable_over(Behind::own, 1.0f, {"library", "view"});
     expect_readable_over(Behind::title, 1.0f, {"library", "row", "view"});
+}
+
+// And without a picture, on the backdrop the look has.
+TEST_P(LibraryReading, OnItsOwnBackdrop)
+{
+    expect_readable_on_its_backdrop({"grid", "row"});
+}
+
+// A player may put any background behind any look, in any colours (Settings,
+// Appearance): a summer's day behind white letters, a neon night behind black
+// ones. Its words have the edge that takes then.
+TEST_P(LibraryReading, OnABackgroundThatIsHardOnIt)
+{
+    const bool night = hui::testing::contrast_of(page_, hui::gfx::Color::rgb(0x000000)) < 6.0f;
+    write(dir_ + "/theme.json",
+          std::string(R"({"base": ")") + GetParam() +
+              (night ? R"(", "background": "vista", "sky_top": "#4a90d9", "sky_bottom": "#e8f4ff",
+                          "nebula": "#ffffff", "nebula_far": "#9ad06a"})"
+                     : R"(", "background": "synthwave", "sky_top": "#000000",
+                          "sky_bottom": "#0a1030", "nebula": "#5a1060",
+                          "nebula_far": "#203080"})"));
+    auto design = show();
+    send(*design, idle(), 1.0f);
+    expect_readable_on_its_backdrop("the library", *design);
+    const float small = edge_of("ORION MEDIA CENTER", *design);
+    const float large = edge_of("Library", *design); // read with less, and wide
+    EXPECT_GT(small, 0.6f);
+    EXPECT_GT(large, 0.4f);
+    EXPECT_LT(large, small);
+}
+
+// The clouds of a look of glass are over its backdrop, in its colours and as
+// thick as the player wants them: on a night that is easy on the words the
+// brightest there is, for which they have an edge.
+TEST_F(LibraryInks, ThickCloudsCountAsTheBackdropDoes)
+{
+    theme_ = "orion";
+    const auto edge_with = [&](const std::string &clouds)
+    {
+        write(dir_ + "/theme.json",
+              R"({"base": "orion", "background": "gradient", "sky_top": "#000000",
+                  "sky_bottom": "#05070f", "nebula": "#ffffff", "nebula_far": "#ffffff",
+                  "clouds": )" +
+                  clouds + "}");
+        auto design = show();
+        send(*design, idle(), 1.0f);
+        expect_readable_on_its_backdrop("the library", *design);
+        return edge_of("ORION MEDIA CENTER", *design);
+    };
+    EXPECT_FLOAT_EQ(edge_with("0"), 0.0f);
+    EXPECT_GT(edge_with("200"), 0.1f);
+}
+
+// So it is in the themes players share, one of which has a sun as light as its
+// letters. The covers are where they were: only the words on the page have the
+// page's colour round them there, and in a look that needs none they have none.
+TEST_F(LibraryInks, OfTheSharedThemesOnTheirBackdrops)
+{
+    for (const char *id : {"arcade-grid", "deep-tide", "ember-dusk", "morning-paper"})
+    {
+        SCOPED_TRACE(id);
+        std::string file;
+        ASSERT_TRUE(hui::save::read_file(std::string(HUI_SOURCE_DIR) + "/themes/" + id + ".theme",
+                                         &file, 1 << 16));
+        write(dir_ + "/themes/" + id + ".theme", file);
+        wear(id, {});
+        expect_readable_on_its_backdrop({"grid", "list", "cases", "row"});
+        auto design = show();
+        send(*design, idle(), 1.0f);
+        if (std::string_view(id) == "arcade-grid")
+            EXPECT_GT(edge_of("ORION MEDIA CENTER", *design), 0.6f);
+        if (std::string_view(id) == "morning-paper")
+            EXPECT_FLOAT_EQ(edge_of("ORION MEDIA CENTER", *design), 0.0f);
+    }
 }
 
 // And one the player has a little or a lot fainter, through which the page

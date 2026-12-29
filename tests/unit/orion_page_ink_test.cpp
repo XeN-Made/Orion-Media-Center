@@ -4,6 +4,7 @@
 
 #include "orion/page_ink.hpp"
 
+#include "gfx/backdrop_spec.hpp"
 #include "gfx/draw_list.hpp"
 #include "reading.hpp"
 #include "ui/theme.hpp"
@@ -15,11 +16,16 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace
 {
 
+using hui::gfx::backdrop_tones;
+using hui::gfx::BackdropMode;
+using hui::gfx::BackdropSpec;
+using hui::gfx::BackdropTones;
 using hui::gfx::Color;
 using hui::gfx::mix;
 using hui::library::PictureTones;
@@ -88,18 +94,204 @@ std::vector<std::uint32_t> tones_of(const std::optional<PagePicture> &picture)
 TEST(PageInk, LeavesALookAsItIsWithoutAPicture)
 {
     PageInk ink;
+    int edged = 0;
     for (const Theme &look : hui::ui::themes())
     {
         SCOPED_TRACE(look.id);
         ink.set_look(look);
+        // Few have a backdrop that is hard on their words somewhere.
+        if (ink.inks().halo.a > 0.0f)
+        {
+            ++edged;
+        }
+        else
+        {
+            EXPECT_TRUE(same(ink.inks().text, own_text(look)));
+            EXPECT_TRUE(same(ink.inks().muted, own_muted(look)));
+        }
         EXPECT_TRUE(same(ink.inks().ground, page_of(look)));
-        EXPECT_TRUE(same(ink.inks().text, own_text(look)));
-        EXPECT_TRUE(same(ink.inks().muted, own_muted(look)));
         EXPECT_TRUE(same(ink.inks().focus, look.focus));
-        EXPECT_TRUE(same(ink.inks().accent, hui::ui::readable(look.accent, look.page)));
+        EXPECT_GE(reads(ink.inks().accent, page_of(look)), 2.99f);
         EXPECT_TRUE(same(ink.on_panel(look.text_muted, look.surface_high), look.text_muted));
         EXPECT_EQ(ink.own_veil(), kOwnVeil);
         EXPECT_EQ(ink.title_veil(), kTitleVeil);
+    }
+    EXPECT_LT(edged, 6);
+}
+
+// Every background there is, in the colours of a night, a day, a neon sign and
+// a meadow: a player may put any of them behind any look.
+std::vector<BackdropTones> any_backdrop()
+{
+    constexpr std::uint32_t kPalettes[][4] = {
+        {0x000000, 0x02040b, 0x16285e, 0x0a4a66},
+        {0xf4f7fb, 0xe6eef8, 0xffffff, 0xffe9c8},
+        {0x12041f, 0x6a1166, 0xff4fc8, 0xffd75a},
+        {0x4a90d9, 0xbfe0ff, 0x3c9a50, 0x1c6a38},
+    };
+    std::vector<BackdropTones> all;
+    for (int mode = static_cast<int>(BackdropMode::none);
+         mode <= static_cast<int>(BackdropMode::vista); ++mode)
+    {
+        for (const auto &palette : kPalettes)
+        {
+            BackdropSpec spec;
+            spec.mode = static_cast<BackdropMode>(mode);
+            for (int i = 0; i < 4; ++i)
+                spec.colors[i] = Color::rgb(palette[i]);
+            all.push_back(backdrop_tones(spec));
+        }
+    }
+    return all;
+}
+bool brighter(Color a, Color b)
+{
+    const Color black = Color::rgb(0x000000);
+    return contrast_of(a, black) > contrast_of(b, black);
+}
+
+// Words on a backdrop are read where it is darkest and where it is lightest,
+// in every look: as well as they have to be, or six parts of ten of how they
+// are on the look's own page. Their letters are told from the edge round them,
+// and are light ones or dark ones as on that page. So are those on a
+// see-through panel over it.
+TEST(PageInk, EveryWordIsReadOnAnyBackdrop)
+{
+    const std::vector<BackdropTones> backdrops = any_backdrop();
+    PageInk ink;
+    for (const Theme &look : hui::ui::themes())
+    {
+        const Color page = page_of(look);
+        const auto wanted = [](float least, float own)
+        { return std::min(least, 1.0f + 0.6f * (own - 1.0f)) * 0.98f; };
+        // White on the teal of classic is no more than 5 to 1 as it is.
+        const float names = std::max(wanted(6.5f, reads(own_text(look), page)),
+                                     look.id == std::string_view("classic") ? 3.3f : 4.5f);
+        const float small = wanted(4.5f, reads(own_muted(look), page));
+        const bool light = furthest(look).r > 0.5f;
+        const Color glass = look.surface.with_alpha(0.4f);
+        const float panel = wanted(4.5f, reads(look.text, mix(page, glass, glass.a)));
+        for (const BackdropTones &behind : backdrops)
+        {
+            ink.set_look(look, behind);
+            const PageInks &inks = ink.inks();
+            for (const Color tone : {behind.dark, behind.light})
+            {
+                const Color round = mix(tone, page, inks.halo.a);
+                ASSERT_GE(reads(inks.text, round), names) << look.id;
+                ASSERT_GE(reads(inks.muted, round), small) << look.id;
+                const Color title = mix(tone, page, inks.halo_large.a);
+                ASSERT_GE(reads(inks.text, title), std::min(names, 4.4f)) << look.id;
+                ASSERT_LE(inks.halo_large.a, inks.halo.a) << look.id;
+                ASSERT_GE(reads(inks.accent, round), std::min(2.9f, names)) << look.id;
+                ASSERT_EQ(brighter(mix(round, inks.text, inks.text.a), round), light) << look.id;
+                const Color backed = ink.backed(glass, look.text);
+                ASSERT_GE(reads(look.text, mix(tone, backed, backed.a)), panel) << look.id;
+            }
+        }
+    }
+}
+
+// The quiet words stay behind the names there: nothing else tells the open tab
+// of the full screen view from the others.
+TEST(PageInk, NamesStandOutFromWhatIsSmallOnAnyBackdrop)
+{
+    const std::vector<BackdropTones> backdrops = any_backdrop();
+    PageInk ink;
+    int told = 0;
+    for (const Theme &look : hui::ui::themes())
+    {
+        const Color page = page_of(look);
+        const float usual = reads(own_text(look), page) / reads(own_muted(look), page);
+        if (usual < 1.25f)
+            continue; // the two are nearly one on the look's own page
+        for (const BackdropTones &behind : backdrops)
+        {
+            ink.set_look(look, behind);
+            const PageInks &inks = ink.inks();
+            for (const Color tone : {behind.dark, behind.light})
+            {
+                const Color round = mix(tone, page, inks.halo.a);
+                ASSERT_GE(reads(inks.text, round), reads(inks.muted, round) * 1.2f) << look.id;
+                ++told;
+            }
+        }
+    }
+    EXPECT_GT(told, 1000);
+}
+
+// The edge is as strong as the backdrop is hard, and there is none where the
+// words are read as they are: no more than that is done to a look.
+TEST(PageInk, AnEdgeIsAsStrongAsTheBackdropIsHard)
+{
+    for (const Theme &look : hui::ui::themes())
+    {
+        SCOPED_TRACE(look.id);
+        const Color page = page_of(look);
+        const Color hard = furthest(look).r > 0.5f ? Color::rgb(0xffffff) : Color::rgb(0x000000);
+        PageInk ink;
+        ink.set_look(look, {page, page});
+        EXPECT_FLOAT_EQ(ink.inks().halo.a, 0.0f);
+        EXPECT_FLOAT_EQ(ink.inks().halo_large.a, 0.0f);
+        const Color glass = look.surface.with_alpha(0.4f);
+        EXPECT_TRUE(same(ink.backed(glass, look.text), glass));
+        float last = 0.0f;
+        for (int step = 1; step <= 20; ++step)
+        {
+            const Color tone = mix(page, hard, static_cast<float>(step) / 20.0f);
+            ink.set_look(look, {tone, tone});
+            const Color halo = ink.inks().halo;
+            EXPECT_GE(halo.a, last - 0.03f);
+            EXPECT_TRUE(same({halo.r, halo.g, halo.b, 1.0f}, page));
+            last = halo.a;
+        }
+        EXPECT_GT(last, 0.6f);
+    }
+}
+
+// Over a picture that hides it a backdrop counts for nothing: the inks and the
+// veils are what the picture asks for, and the edge goes as that comes.
+TEST(PageInk, OverAPictureTheBackdropIsNotSeen)
+{
+    for (const Theme &look : hui::ui::themes())
+    {
+        SCOPED_TRACE(look.id);
+        const Color hard = furthest(look).r > 0.5f ? Color::rgb(0xffffff) : Color::rgb(0x000000);
+        const Color page = page_of(look);
+        const Color glass = look.surface.with_alpha(0.4f);
+        for (const PictureTones &tones : {kNight, kSnow, kBoth, kDusk})
+        {
+            PageInk plain;
+            plain.set_look(look, {page, page});
+            PageInk ink;
+            ink.set_look(look, {hard, hard});
+            const PagePicture title{tones, 1.0f, kTitleVeil};
+            float last = ink.inks().halo.a;
+            EXPECT_GT(last, 0.0f);
+            for (int step = 1; step <= 10; ++step)
+            {
+                ink.set_pictures(std::nullopt, title, static_cast<float>(step) / 10.0f);
+                EXPECT_LE(ink.inks().halo.a, last);
+                last = ink.inks().halo.a;
+            }
+            EXPECT_FLOAT_EQ(last, 0.0f);
+            EXPECT_FLOAT_EQ(ink.inks().halo_large.a, 0.0f);
+            plain.set_pictures(std::nullopt, title, 1.0f);
+            EXPECT_TRUE(same(ink.inks().text, plain.inks().text));
+            EXPECT_TRUE(same(ink.inks().muted, plain.inks().muted));
+            EXPECT_EQ(ink.title_veil(), plain.title_veil());
+            EXPECT_TRUE(same(ink.backed(glass, look.text), plain.backed(glass, look.text)));
+            // Through a faint one it is seen still.
+            ink.set_pictures(std::nullopt, PagePicture{tones, 0.2f, kTitleVeil}, 1.0f);
+            EXPECT_GT(ink.inks().halo.a, 0.0f);
+            // The player's own picture hides it as well, there from the start.
+            const PagePicture own{tones, 1.0f, kOwnVeil};
+            ink.set_pictures(own, std::nullopt, 0.0f);
+            plain.set_pictures(own, std::nullopt, 0.0f);
+            EXPECT_FLOAT_EQ(ink.inks().halo.a, 0.0f);
+            EXPECT_TRUE(same(ink.inks().text, plain.inks().text));
+            EXPECT_TRUE(same(ink.backed(glass, look.text), plain.backed(glass, look.text)));
+        }
     }
 }
 
@@ -128,6 +320,10 @@ TEST(PageInk, EveryWordIsReadOverAnyPicture)
         const float names = std::min(6.5f, 1.0f + 0.6f * (most - 1.0f)) * 0.98f;
         const float small = std::min(4.5f, names);
         const float marks = std::min(3.0f, names);
+        const Color glass = look.surface.with_alpha(0.4f);
+        const float panel =
+            std::min(4.5f, 1.0f + 0.6f * (reads(look.text, mix(page, glass, glass.a)) - 1.0f)) *
+            0.98f;
         ink.set_look(look);
         for (const std::optional<PagePicture> &own : owns)
         {
@@ -153,6 +349,9 @@ TEST(PageInk, EveryWordIsReadOverAnyPicture)
                             ASSERT_GE(reads(inks.muted, ground), small)
                                 << look.id << ", " << std::hex << under << " and " << over;
                             ASSERT_GE(reads(inks.accent, ground), marks)
+                                << look.id << ", " << std::hex << under << " and " << over;
+                            const Color backed = ink.backed(glass, look.text);
+                            ASSERT_GE(reads(look.text, mix(ground, backed, backed.a)), panel)
                                 << look.id << ", " << std::hex << under << " and " << over;
                         }
                     }
@@ -276,6 +475,25 @@ TEST(PageInk, AVeilIsAsStrongAsItHasToBe)
     EXPECT_GE(contrast_of(white, mix(Color::rgb(0xf0f0f0), night, needed)), 4.5f);
     EXPECT_LT(contrast_of(white, mix(Color::rgb(0xf0f0f0), night, needed - 0.02f)), 4.5f);
     EXPECT_FLOAT_EQ(hui::orion::veil_needed(white, white, night, 40.0f), 1.0f);
+}
+
+// A grey that is a light one on its page is read on white as well, as a dark
+// one, and on the greys between them not at all: it does not change sides.
+TEST(PageInk, AVeilKeepsAnInkOnItsSide)
+{
+    const Color grey = Color::rgb(0x7a7a7a);
+    const Color night = Color::rgb(0x000000);
+    const Color snow = Color::rgb(0xffffff);
+    ASSERT_GT(contrast_of(grey, snow), 4.2f);
+    const float needed = hui::orion::veil_needed(grey, night, snow, 4.2f);
+    EXPECT_GT(needed, 0.8f);
+    EXPECT_GE(contrast_of(grey, mix(snow, night, needed)), 4.2f);
+    // On a see-through panel it is the panel's colour there that counts.
+    const Color glass = Color::rgb(0xffffff, 0.1f);
+    const float on_glass = hui::orion::veil_needed(snow, night, snow, 4.5f, 0.0f, glass);
+    const Color there = mix(mix(snow, night, on_glass), glass, glass.a);
+    EXPECT_GE(contrast_of(snow, there), 4.5f);
+    EXPECT_GT(on_glass, hui::orion::veil_needed(snow, night, snow, 4.5f));
 }
 
 // A title's picture comes and goes with the focus: the inks go along, from

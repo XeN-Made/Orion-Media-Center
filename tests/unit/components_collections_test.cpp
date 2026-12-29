@@ -870,6 +870,48 @@ TEST_F(ComponentsCollections, ARowOfTilesGrowsDownFromItsTop)
     EXPECT_FLOAT_EQ(shelf_.picture_rect().w, 0.0f);
 }
 
+// A shadow that is cut off ends in a line: that of an item in focus is whole,
+// above its shelf and below, however far it grows there.
+TEST_F(ComponentsCollections, TheShadowOfWhatGrowsIsNotCut)
+{
+    shelf_.style.card.text = CardText::none;
+    shelf_.style.card.focus_scale = 1.6f;
+    shelf_.style.item_width = 160.0f;
+    shelf_.set_items(make_items(6));
+    int shadows = 0;
+    for (const hui::ui::Theme &theme : hui::ui::themes())
+    {
+        SCOPED_TRACE(theme.id);
+        shelf_.style.theme = theme;
+        for (const float from : {0.0f, 0.5f, 1.0f})
+        {
+            shelf_.style.card.grow_from = from;
+            shelf_.set_bounds({100.0f, 400.0f, 1000.0f, shelf_.preferred_height()});
+            shelf_.set_focus(2);
+            for (int i = 0; i < 90; ++i)
+                shelf_.update(kFrame);
+            list_.clear();
+            hui::ui::Canvas target = canvas();
+            shelf_.draw(target);
+            for (const hui::gfx::Run &run : list_.runs())
+            {
+                for (std::uint32_t i = run.first; i < run.first + run.count; ++i)
+                {
+                    const hui::gfx::Instance &shape = list_.instances()[i];
+                    if (!run.clipped ||
+                        shape.params[3] != static_cast<float>(hui::gfx::Shape::shadow))
+                        continue;
+                    ++shadows;
+                    const float soft = shape.params[2]; // it reaches past its body
+                    EXPECT_LE(run.clip.y, shape.rect[1] - soft);
+                    EXPECT_GE(run.clip.y + run.clip.h, shape.rect[1] + shape.rect[3] + soft);
+                }
+            }
+        }
+    }
+    EXPECT_GT(shadows, 90);
+}
+
 // The ring is round the item as it stands: also while the focus is elsewhere,
 // whether the shelf keeps the item large or lets it go.
 TEST_F(ComponentsCollections, TheRingIsRoundTheItemAsItStands)

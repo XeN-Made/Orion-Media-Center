@@ -24,7 +24,7 @@ namespace hui::orion
 // down as it changes, for there is no time to when ORION ends:
 //
 //   const auto open = orion::open_jobs(now);           // every frame
-//   save::write_atomic(file, orion::open_jobs_text(open));
+//   save::write_soon(file, orion::open_jobs_text(open));
 //   ...about to close:
 //   if (!open.empty())
 //       dialog.open(orion::closing_question(open, i18n::tr("Close anyway")), feedback);

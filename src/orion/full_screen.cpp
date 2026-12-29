@@ -207,6 +207,8 @@ void FullScreen::wear()
     theme.page = gfx::mix(theme_.page, night, picture_);
     theme.page_text = worn(inks_.text, night, 12.0f);
     theme.page_text_muted = worn(inks_.muted, night, 7.0f);
+    theme.page_halo = inks_.halo.with_alpha(1.0f - picture_);
+    theme.page_halo_large = inks_.halo_large.with_alpha(1.0f - picture_);
     theme.accent = worn(inks_.accent, night, 3.0f);
     theme.focus = worn(inks_.focus, night, 3.0f);
     theme.on_secondary = worn(theme_.on_secondary, ui::opaque_over(night, theme_.secondary), 4.5f);
@@ -223,8 +225,8 @@ void FullScreen::wear()
     search_.style.theme = theme;
     search_.style.theme.primary = search_.style.theme.on_primary = theme.page_text;
     settings_.style.theme = search_.style.theme;
-    glyphs_ =
-        ui::GlyphStyle::frosted(theme.page_text, gfx::mix(inks_.ground, theme.page, picture_));
+    glyphs_ = ui::GlyphStyle::frosted(theme.page_text, gfx::mix(inks_.ground, theme.page, picture_),
+                                      theme.page_halo);
 }
 
 void FullScreen::set_layout(CoverShape shape, bool inner)
@@ -547,6 +549,7 @@ void FullScreen::draw_veils(gfx::DrawList &scene, float amount) const
 
 void FullScreen::draw_corner(ui::Canvas &canvas, ui::Painter &paint) const
 {
+    canvas.list.push_text_halo(paint.page_halo());
     if (!query_line_.empty())
     {
         paint.label(query_line_, query_from_, baseline(kTopLine, kTopText), kTopText,
@@ -556,10 +559,11 @@ void FullScreen::draw_corner(ui::Canvas &canvas, ui::Painter &paint) const
                             query_from_ + paint.label_width(query_line_, kTopText) + 12.0f,
                             kTopLine, kClearGlyph);
     }
-    search_.draw(canvas);
-    settings_.draw(canvas);
     paint.label(clock_, kRight, baseline(kTopLine, kTopText), kTopText, paint.page_text(),
                 gfx::Align::right);
+    search_.draw(canvas);
+    settings_.draw(canvas);
+    canvas.list.pop_text_halo();
 }
 
 void FullScreen::draw_name(ui::Canvas &canvas, ui::Painter &paint) const
@@ -570,8 +574,10 @@ void FullScreen::draw_name(ui::Canvas &canvas, ui::Painter &paint) const
     const Rect tile = tiles.focus_rect();
     const float x = tile.x + tile.w + 24.0f;
     canvas.list.push_opacity(style.reduced_motion ? 1.0f : tween::clamp01(rest_ / 0.16f));
+    canvas.list.push_text_halo(paint.page_halo());
     paint.label(ui::fit_name(paint, words_.name, kTileName, kRight - x), x, tile.y + tile.h - 18.0f,
                 kTileName, paint.page_text());
+    canvas.list.pop_text_halo();
     canvas.list.pop_opacity();
 }
 
@@ -584,6 +590,7 @@ void FullScreen::draw_words(ui::Canvas &canvas, ui::Painter &paint) const
         const Color quiet = gfx::mix(paint.page_text_muted(), paint.page_text(), 0.5f);
         const float rise = style.reduced_motion ? 0.0f : (1.0f - seen) * 10.0f;
         canvas.list.push_opacity(seen);
+        canvas.list.push_text_halo(paint.page_halo());
         float y = kButtonTop - 38.0f + rise;
         if (!said_.history.empty())
         {
@@ -596,13 +603,16 @@ void FullScreen::draw_words(ui::Canvas &canvas, ui::Painter &paint) const
         const auto count = static_cast<float>(name.lines.size());
         y -= pitch * std::max(count - 1.0f, 0.0f);
         const float kind = y - name.size * 0.78f - 20.0f;
+        canvas.list.push_text_halo(paint.page_halo_large());
         for (const std::string &line : name.lines)
         {
             paint.heading(line, kLeft, y, name.size, paint.page_text());
             y += pitch;
         }
+        canvas.list.pop_text_halo();
         paint.label(ui::fit_label(paint, said_.kind, kSmallText, kWordsWidth), kLeft, kind,
                     kSmallText, quiet);
+        canvas.list.pop_text_halo();
         canvas.list.pop_opacity();
     }
     if (can_start())

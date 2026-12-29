@@ -121,6 +121,15 @@ class Painter
     {
         return theme_.page_text_muted.a > 0.0f ? theme_.page_text_muted : theme_.text_muted;
     }
+    // The edge its letters have there; none for text that is on a panel.
+    gfx::Color page_halo(bool on_page = true) const
+    {
+        return on_page ? theme_.page_halo : gfx::Color{0.0f, 0.0f, 0.0f, 0.0f};
+    }
+    gfx::Color page_halo_large() const
+    {
+        return theme_.page_halo_large;
+    }
     // Black or white, whichever reads on the given colour.
     static gfx::Color on(gfx::Color background);
 

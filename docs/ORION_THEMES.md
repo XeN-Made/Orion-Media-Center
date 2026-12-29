@@ -217,6 +217,12 @@ four colours.
 | `phosphor` | CRT glass | dark, glow |
 | `none` | Only `page.color` | |
 
+Choose the colours for how they look: words that would be lost where the
+background is as bright (or as dark) as they are get a soft edge in
+`page.color`, as strong as they need, and the background stays as you made it.
+What it asks of a theme is that `page.text` and `page.text_muted` read well on
+`page.color`.
+
 ## Surface styles
 
 `shape.style` is most of what makes one design language different from

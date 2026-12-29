@@ -138,9 +138,11 @@ void DrawList::clear()
     transforms_.clear();
     opacities_.clear();
     lights_.clear();
+    halos_.clear();
     transform_ = Transform{};
     opacity_ = 1.0f;
     light_ = 1.0f;
+    halo_ = {0.0f, 0.0f, 0.0f, 0.0f};
     kept_text_.clear();
     kept_text_at_.clear();
     kept_text_glyphs_.clear();
@@ -407,6 +409,30 @@ float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_v
 {
     glyph_scratch_.clear();
     const float width = font.layout(text, x, baseline, size, align, glyph_scratch_, tracking);
+    // A font handle names a slot the shader samples by itself: such glyphs
+    // join the current run. Any other texture is bound per run, as images are.
+    // A glyph from a fallback face brings that face's atlas and spread.
+    const auto lay = [&](Color ink, float halo)
+    {
+        for (const GlyphQuad &q : glyph_scratch_)
+        {
+            const std::uint32_t texture = q.texture != 0 ? q.texture : font_texture;
+            const bool slotted = is_font_handle(texture);
+            const float slot = slotted ? static_cast<float>(texture & 0xfu) : 0.0f;
+            Instance &i = append(slotted ? 0u : texture);
+            const Rect t = apply({q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0});
+            set4(i.rect, t.x, t.y, t.w, t.h);
+            set_color(i.color_top, ink);
+            set_color(i.color_bottom, ink);
+            set4(i.params, q.range * transform_.scale, halo, slot,
+                 static_cast<float>(Shape::glyph));
+            set4(i.extra, q.u0, q.v0, q.u1, q.v1);
+        }
+    };
+    // All of the halo first: a letter's own would lie on the letter before it.
+    // It fades with its text, though not before a quiet ink is half gone.
+    if (halo_.a > 0.0f)
+        lay(halo_.with_alpha(std::min(1.0f, 2.0f * color.a)), 1.0f);
     if (keep_text_)
     {
         kept_text_.emplace_back(text);
@@ -414,22 +440,7 @@ float DrawList::text(const Font &font, std::uint32_t font_texture, std::string_v
         kept_text_glyphs_.push_back({static_cast<std::uint32_t>(instances_.size()),
                                      static_cast<std::uint32_t>(glyph_scratch_.size())});
     }
-    // A font handle names a slot the shader samples by itself: such glyphs
-    // join the current run. Any other texture is bound per run, as images are.
-    // A glyph from a fallback face brings that face's atlas and spread.
-    for (const GlyphQuad &q : glyph_scratch_)
-    {
-        const std::uint32_t texture = q.texture != 0 ? q.texture : font_texture;
-        const bool slotted = is_font_handle(texture);
-        const float slot = slotted ? static_cast<float>(texture & 0xfu) : 0.0f;
-        Instance &i = append(slotted ? 0u : texture);
-        const Rect t = apply({q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0});
-        set4(i.rect, t.x, t.y, t.w, t.h);
-        set_color(i.color_top, color);
-        set_color(i.color_bottom, color);
-        set4(i.params, q.range * transform_.scale, 0.0f, slot, static_cast<float>(Shape::glyph));
-        set4(i.extra, q.u0, q.v0, q.u1, q.v1);
-    }
+    lay(color, 0.0f);
     return width;
 }
 
@@ -541,6 +552,21 @@ void DrawList::pop_light()
     {
         light_ = lights_.back();
         lights_.pop_back();
+    }
+}
+
+void DrawList::push_text_halo(Color color)
+{
+    halos_.push_back(halo_);
+    halo_ = color;
+}
+
+void DrawList::pop_text_halo()
+{
+    if (!halos_.empty())
+    {
+        halo_ = halos_.back();
+        halos_.pop_back();
     }
 }
 

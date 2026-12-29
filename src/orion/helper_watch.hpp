@@ -9,8 +9,10 @@
 // the home screen, with nothing started and nothing said. So ORION closes only
 // once the helper has shown itself, and otherwise stays and says why.
 //
-//   helper_.expect(state_dir, app_dir); // just before it is sent
-//   helper_.update(dt);                 // every frame
+//   const auto before = orion::HelperWatch::look_before(state_dir, app_dir);
+//   ... it is sent (orion/hand_over.hpp) ...
+//   helper_.expect(before);
+//   helper_.update(dt); // every frame
 //   if (helper_.state() == orion::HelperWatch::State::runs)
 //       context_.exit_requested = true;
 //
@@ -45,11 +47,23 @@ class HelperWatch
         silent,  // nothing of it for kHelperWait
     };
 
+    struct Log
+    {
+        std::string path;
+        std::int64_t size = 0; // -1: it was not there
+    };
+    struct Before
+    {
+        std::string request;
+        std::array<Log, 2> logs;
+    };
     // The helper is about to be sent, its request written (which every user may
     // write to from here on). What its logs hold by now is from earlier:
     // state_dir's, and the one it keeps in ORION's own folder where it may not
-    // write in state_dir.
-    void expect(const std::string &state_dir, const std::string &app_dir);
+    // write in state_dir. On any thread.
+    static Before look_before(const std::string &state_dir, const std::string &app_dir);
+    // It was sent, this having been the state of things.
+    void expect(Before before);
     // It was not sent after all, or ORION has done with it.
     void forget()
     {
@@ -68,17 +82,10 @@ class HelperWatch
     }
 
   private:
-    struct Log
-    {
-        std::string path;
-        std::int64_t size = 0; // when the helper was sent
-    };
-
     void look();
 
     State state_ = State::idle;
-    std::string request_;
-    std::array<Log, 2> logs_;
+    Before before_;
     std::string firmware_;
     float waited_ = 0.0f;
     float since_look_ = 0.0f;

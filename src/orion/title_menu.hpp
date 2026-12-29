@@ -109,6 +109,7 @@ struct TitleMenu
     };
     Sharper sharper = Sharper::none;
     bool tabs = false;                    // the player has tabs of their own
+    bool shelves = false;                 // Games, Homebrew and Media can take it: no emulated game
     std::optional<std::string> placed;    // the tab it was moved to
     std::optional<std::string> copy_here; // the tab in view, where it is shown as a copy
     bool arrange = false;                 // its place in this tab can be changed
@@ -153,6 +154,7 @@ struct SelectionMenu
 {
     int ticked = 0;
     bool tabs = false;           // the player has tabs of their own
+    bool shelves = false;        // Games, Homebrew and Media can take one of them at least
     bool all_favourites = false; // every ticked title is a favourite
     bool on_hidden = false;      // the Hidden tab is in view
     bool every_ticked = false;   // every title of the tab is ticked

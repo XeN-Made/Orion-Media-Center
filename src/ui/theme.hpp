@@ -64,6 +64,11 @@ struct Theme
     // "the same as text"; set them when panels and page differ in tone.
     gfx::Color page_text{0.0f, 0.0f, 0.0f, 0.0f};
     gfx::Color page_text_muted{0.0f, 0.0f, 0.0f, 0.0f};
+    // A soft edge round that text's letters (gfx::DrawList::push_text_halo),
+    // for a page with something behind it that its inks cannot be read on; and
+    // that of titles, which are read with less. Alpha 0: none.
+    gfx::Color page_halo{0.0f, 0.0f, 0.0f, 0.0f};
+    gfx::Color page_halo_large{0.0f, 0.0f, 0.0f, 0.0f};
 
     // ---- palette ----
     gfx::Color surface;      // cards, panels

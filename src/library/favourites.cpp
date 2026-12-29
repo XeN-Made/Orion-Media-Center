@@ -5,6 +5,7 @@
 #include "library/favourites.hpp"
 
 #include "core/save_file.hpp"
+#include "core/saver.hpp"
 #include "library/json.hpp"
 #include "library/library.hpp"
 
@@ -57,7 +58,7 @@ bool save_favourites(const std::string &state_dir, const std::vector<std::string
         first = false;
     }
     text += first ? "]\n}\n" : "\n  ]\n}\n";
-    return save::write_atomic(file_of(state_dir), text).empty();
+    return save::write_soon(file_of(state_dir), text).empty();
 }
 
 } // namespace hui::library

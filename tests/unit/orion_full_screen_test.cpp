@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -732,7 +733,8 @@ TEST_F(OrionFullScreen, ALightPictureHasMoreOfAVeil)
     }
 }
 
-// The two icons are in the ink of the tabs and the clock they stand between.
+// The two icons are in the ink of the tabs and the clock they stand between,
+// and in the edge those have where a look's backdrop asks for one.
 TEST_F(OrionFullScreen, TheIconsAreInTheInkOfTheirLine)
 {
     for (const ui::Theme &theme : ui::themes())
@@ -742,6 +744,7 @@ TEST_F(OrionFullScreen, TheIconsAreInTheInkOfTheirLine)
         ui::Canvas target = canvas();
         view_.draw(target, tabs_, inner(), {});
         const gfx::Color ink = view_.style.theme.page_text;
+        const gfx::Color edge = view_.style.theme.page_halo;
         const Rect icons{view_.corner_from(), 36.0f, 126.0f, 56.0f};
         int drawn = 0;
         for (const gfx::Instance &shape : list_.instances())
@@ -751,15 +754,113 @@ TEST_F(OrionFullScreen, TheIconsAreInTheInkOfTheirLine)
             if (at.w <= 0.0f || at.x < icons.x || at.y < icons.y ||
                 at.x + at.w > icons.x + icons.w || at.y + at.h > icons.y + icons.h)
                 continue;
-            ++drawn;
             const bool ringed = shape.border_color[3] > 0.0f && shape.color_top[3] <= 0.0f;
             const float *colour = ringed ? shape.border_color : shape.color_top;
+            if (edge.a > 0.0f && std::fabs(colour[0] - edge.r) + std::fabs(colour[1] - edge.g) +
+                                         std::fabs(colour[2] - edge.b) <
+                                     0.01f)
+                continue;
+            ++drawn;
             EXPECT_NEAR(colour[0], ink.r, 0.01f) << theme.name;
             EXPECT_NEAR(colour[1], ink.g, 0.01f) << theme.name;
             EXPECT_NEAR(colour[2], ink.b, 0.01f) << theme.name;
         }
         EXPECT_GE(drawn, 4) << theme.name;
     }
+}
+
+// On a backdrop that is hard on them the words of the view have the edge the
+// page's inks bring, and the two icons with them; on a picture of its own,
+// which has a veil, they have none. What stands on a button never has.
+TEST_F(OrionFullScreen, ItsWordsHaveThePagesEdge)
+{
+    orion::PageInks inks;
+    inks.ground = ui::default_theme().page;
+    inks.text = inks.muted = inks.accent = inks.focus = gfx::Color::rgb(0xffffff);
+    inks.halo = gfx::Color::rgb(0x123456);
+    inks.halo_large = inks.halo.with_alpha(0.5f);
+    view_.set_inks(inks);
+    view_.set_query("moon", true);
+    rest(1.0f);
+    const auto edges = [&]()
+    {
+        written();
+        return FrameReader(list_, inks.ground).read();
+    };
+    const auto icons_edges = [&]()
+    {
+        int shapes = 0;
+        for (const gfx::Instance &one : list_.instances())
+        {
+            const float *colour = one.color_top[3] > 0.0f ? one.color_top : one.border_color;
+            const bool glyph =
+                static_cast<gfx::Shape>(static_cast<int>(one.params[3])) == gfx::Shape::glyph;
+            shapes += !glyph && one.rect[1] < 100.0f && colour[3] > 0.0f &&
+                              std::fabs(colour[2] - inks.halo.b) < 0.01f
+                          ? 1
+                          : 0;
+        }
+        return shapes;
+    };
+    // The cap of the button that lets the search go, beside its words: it is
+    // see-through, and stands on as much of the page's colour as they do.
+    const auto cap = [&](const std::vector<Reading> &read)
+    {
+        for (const Reading &one : read)
+        {
+            const float end = one.box.x + one.box.w;
+            if (one.text.find("moon") == std::string::npos)
+                continue;
+            for (const gfx::Instance &shape : list_.instances())
+            {
+                if (static_cast<gfx::Shape>(static_cast<int>(shape.params[3])) ==
+                        gfx::Shape::rounded_rect &&
+                    shape.rect[0] > end - 8.0f && shape.rect[0] < end + 24.0f &&
+                    std::fabs(shape.rect[1] + shape.rect[3] * 0.5f - one.box.cy()) < 8.0f)
+                    return shape.color_top[3];
+            }
+        }
+        ADD_FAILURE() << "no button beside the search";
+        return 0.0f;
+    };
+    int seen = 0;
+    int beside = 0;
+    EXPECT_FLOAT_EQ(cap(edges()), 1.0f);
+    for (const Reading &one : edges())
+    {
+        const bool on_page = one.text == "8:07 PM" || one.text == "All" || one.text == "Games" ||
+                             one.text == words(0).kind ||
+                             one.text.find("moon") != std::string::npos;
+        if (on_page)
+        {
+            ++seen;
+            EXPECT_FLOAT_EQ(one.edge.a, 1.0f) << one.text;
+        }
+        if (one.text == "Play" || one.text == "Open")
+            EXPECT_FLOAT_EQ(one.edge.a, 0.0f) << one.text;
+        // Its name is in large letters, which are read with less.
+        if (one.text == words(0).name && one.box.y > 500.0f)
+        {
+            ++seen;
+            EXPECT_FLOAT_EQ(one.edge.a, 0.5f);
+        }
+        // Beside its tile it is in small ones.
+        if (one.text == words(0).name && one.box.y < 500.0f)
+        {
+            ++beside;
+            EXPECT_FLOAT_EQ(one.edge.a, 1.0f);
+        }
+    }
+    EXPECT_GE(seen, 6);
+    EXPECT_EQ(beside, 1);
+    EXPECT_GE(icons_edges(), 10); // a ring and a handle, a wheel and its teeth
+
+    view_.set_picture(1.0f);
+    rest(0.5f);
+    for (const Reading &one : edges())
+        EXPECT_FLOAT_EQ(one.edge.a, 0.0f) << one.text;
+    EXPECT_EQ(icons_edges(), 0);
+    EXPECT_LT(cap(edges()), 0.9f);
 }
 
 // What an icon does is said while the focus rests on it, and no more once

@@ -245,7 +245,10 @@ void main()
         else
             sdf = texture(u_texture, v_uv).r;
         float distance = (sdf - 0.5) * 2.0 * v_params.x;
-        color = vec4(fill.rgb, fill.a * clamp(distance / pixel(distance) + 0.5, 0.0, 1.0));
+        // A halo is there from the letter's edge to as far as the field goes.
+        float there = v_params.y > 0.5 ? smoothstep(-1.0, -0.25, distance / v_params.x)
+                                       : clamp(distance / pixel(distance) + 0.5, 0.0, 1.0);
+        color = vec4(fill.rgb, fill.a * there);
     }
     else if (shape == 2)
     {

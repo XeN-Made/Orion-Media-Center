@@ -489,7 +489,9 @@ void TabBar::draw(Canvas &canvas) const
                       ink);
             x += style.glyph_width + (item.label.empty() ? 0.0f : style.glyph_gap);
         }
+        list.push_text_halo(paint.page_halo(bare));
         paint.label(label, x, cy + style.text_size * 0.35f, style.text_size, ink);
+        list.pop_text_halo();
         x += label_w;
         if (counted(item))
         {

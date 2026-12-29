@@ -28,7 +28,8 @@ struct Reading
     gfx::Rect box;         // its glyphs' cells, a little more than the ink
     gfx::Rect clip;        // what it is cut to: the screen, or less
     gfx::Color ink;        // as drawn: faded texts have a low alpha
-    gfx::Color ground;     // what lies under it, all along it
+    gfx::Color edge;       // the soft one round its letters; alpha 0: none
+    gfx::Color ground;     // what lies under it, all along it, its edge too
     float contrast = 1.0f; // of the ink, were it not faded, on that ground
     float seen = 1.0f;     // how much of it shows through what is drawn over it
     bool overlay = false;  // drawn over the glass capture
@@ -113,7 +114,8 @@ inline float room_beside(const app::Frame &frame, const std::string &text)
 
 // Reads what was drawn with keep_text(true): a frame, or one list. The
 // ground is worked out as the graphics chip would: every shape under a text
-// laid over the page's colour, in order, at points along the text. Pictures
+// laid over the page's colour, in order, at points along the text, and over
+// them the edge its letters have (DrawList::push_text_halo()). Pictures
 // are not known here and count for nothing (a text on a cover is read as on
 // what lies under it) unless they are said to be of one colour
 // (set_picture); neither does the blur of frosted glass, whose tint does. A
@@ -357,6 +359,18 @@ class FrameReader
         return in ? over(ground, {v[0].r, v[0].g, v[0].b, v[0].a}) : ground;
     }
 
+    // Right before a text's letters come those of its edge, if it has one.
+    static gfx::Color edge_of(const gfx::DrawList &list, gfx::DrawList::Glyphs glyphs)
+    {
+        if (glyphs.first < glyphs.count)
+            return {0.0f, 0.0f, 0.0f, 0.0f};
+        const gfx::Instance &one = list.instances()[glyphs.first - glyphs.count];
+        const bool halo =
+            static_cast<gfx::Shape>(static_cast<int>(one.params[3])) == gfx::Shape::glyph &&
+            one.params[1] == 1.0f;
+        return halo ? color_of(one.color_top) : gfx::Color{0.0f, 0.0f, 0.0f, 0.0f};
+    }
+
     Reading read(std::size_t at, const std::string &text, gfx::DrawList::Glyphs glyphs) const
     {
         const gfx::DrawList &list = *lists_[at];
@@ -408,6 +422,7 @@ class FrameReader
         one.along = {end.x - head.x, end.y - head.y};
         one.upward = {head.x - foot.x, head.y - foot.y};
         one.ink = color_of(list.instances()[glyphs.first].color_top);
+        one.edge = edge_of(list, glyphs);
         // Along the text, the points where it is hardest to read count: a
         // word half on a button and half beside it is half a word.
         constexpr int kPoints = 9;
@@ -419,7 +434,7 @@ class FrameReader
             gfx::Color ground{page_.r, page_.g, page_.b, 1.0f};
             for (std::size_t under = 0; under < at; ++under)
                 ground = ground_at(*lists_[under], 0, kAll, ground, x, y);
-            ground = ground_at(list, 0, glyphs.first, ground, x, y);
+            ground = over(ground_at(list, 0, glyphs.first, ground, x, y), one.edge);
             grounds.emplace_back(contrast_of(one.ink, ground), ground);
         }
         std::sort(grounds.begin(), grounds.end(),

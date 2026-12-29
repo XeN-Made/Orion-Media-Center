@@ -426,9 +426,10 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
     if (look.text == CardText::below && !item.title.empty() && words > 0.0f)
     {
         list.push_opacity(words);
-        const Color ink = look.plate || look.on_panel ? theme.text : paint.page_text();
-        const Color quiet =
-            look.plate || look.on_panel ? theme.text_muted : paint.page_text_muted();
+        const bool on_page = !look.plate && !look.on_panel;
+        const Color ink = on_page ? paint.page_text() : theme.text;
+        const Color quiet = on_page ? paint.page_text_muted() : theme.text_muted;
+        list.push_text_halo(paint.page_halo(on_page));
         const Rect in = look.plate ? body.inset(look.plate_padding) : body;
         const float inset = look.align == gfx::Align::left && !look.plate ? 2.0f : 0.0f;
         const float room = std::max(in.w - 2.0f * inset, 20.0f);
@@ -442,6 +443,7 @@ void draw_card(Canvas &canvas, const ComponentStyle &style, const CardLook &look
             paint.body(line.text, x, first + look.subtitle_size * 1.3f, line.size,
                        gfx::mix(quiet, ink, focus * 0.5f), look.align);
         }
+        list.pop_text_halo();
         list.pop_opacity();
     }
 

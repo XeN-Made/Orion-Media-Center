@@ -14,6 +14,7 @@ out="$root/build/host"
 mkdir -p "$out"
 "$cxx" -std=c++20 -O2 -Wall -Wextra -I"$root/src" -o "$out/export-themes" \
     "$root/tools/export-themes.cpp" "$root/src/ui/theme.cpp" "$root/src/orion/theme_file.cpp" \
-    "$root/src/orion/look.cpp" "$root/src/library/json.cpp" "$root/src/core/save_file.cpp"
+    "$root/src/orion/look.cpp" "$root/src/library/json.cpp" "$root/src/core/letters.cpp" \
+    "$root/src/core/save_file.cpp" "$root/src/core/saver.cpp"
 rm -f "$root"/assets/themes/*.json
 "$out/export-themes" "$root/assets/themes"

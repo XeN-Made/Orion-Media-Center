@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 namespace hui::orion
 {
@@ -75,16 +76,24 @@ std::string unknown_firmware(std::string_view line)
     return firmware;
 }
 
-void HelperWatch::expect(const std::string &state_dir, const std::string &app_dir)
+HelperWatch::Before HelperWatch::look_before(const std::string &state_dir,
+                                             const std::string &app_dir)
+{
+    Before before;
+    before.request = state_dir + "/launch-request.txt";
+    save::set_mode(before.request, 0666, false);
+    before.logs[0].path = state_dir + "/launch-helper.txt";
+    before.logs[1].path = app_dir + "/launch-helper.txt";
+    make_log(before.logs[0].path);
+    for (Log &log : before.logs)
+        log.size = size_of(log.path);
+    return before;
+}
+
+void HelperWatch::expect(Before before)
 {
     state_ = State::waiting;
-    request_ = state_dir + "/launch-request.txt";
-    save::set_mode(request_, 0666, false);
-    logs_[0].path = state_dir + "/launch-helper.txt";
-    logs_[1].path = app_dir + "/launch-helper.txt";
-    make_log(logs_[0].path);
-    for (Log &log : logs_)
-        log.size = size_of(log.path);
+    before_ = std::move(before);
     firmware_.clear();
     waited_ = 0.0f;
     since_look_ = 0.0f;
@@ -106,7 +115,7 @@ void HelperWatch::update(float dt)
 
 void HelperWatch::look()
 {
-    for (const Log &log : logs_)
+    for (const Log &log : before_.logs)
     {
         if (size_of(log.path) <= log.size)
             continue;
@@ -125,7 +134,7 @@ void HelperWatch::look()
             state_ = State::runs;
         }
     }
-    if (size_of(request_) <= 0)
+    if (size_of(before_.request) <= 0)
         state_ = State::runs;
 }
 

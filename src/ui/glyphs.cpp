@@ -110,11 +110,13 @@ GlyphStyle GlyphStyle::mono(gfx::Color ink, gfx::Color body)
     return {body, ink.with_alpha(0.7f), ink, ink.with_alpha(0.85f), false};
 }
 
-GlyphStyle GlyphStyle::frosted(gfx::Color ink, gfx::Color ground)
+GlyphStyle GlyphStyle::frosted(gfx::Color ink, gfx::Color ground, gfx::Color halo)
 {
     const auto part = [&](float alpha) { return gfx::Color{ink.r, ink.g, ink.b, alpha}; };
     GlyphStyle style{part(0.14f), part(0.0f), ink, part(0.92f), true};
     style.ground = {ground.r, ground.g, ground.b, 1.0f};
+    style.halo = halo;
+    style.body = gfx::laid_over(halo, style.body);
     return style;
 }
 
@@ -261,8 +263,10 @@ float draw_hints(gfx::DrawList &list, const Fonts &fonts, const GlyphStyle &styl
             cursor += button_width(h.second, layout.size);
         }
         cursor += kIconGap;
+        list.push_text_halo(style.halo);
         text(list, face, h.label, cursor, layout.cy + layout.text_size * 0.35f, layout.text_size,
              style.label);
+        list.pop_text_halo();
         cursor += face.measure(h.label, layout.text_size) + layout.item_gap;
     }
     return total;

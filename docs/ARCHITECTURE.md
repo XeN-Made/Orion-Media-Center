@@ -116,6 +116,7 @@ their own, so a rule can be read and checked without starting the screen:
 | `core/letters` | How names are looked for, matched and put in order: as ORION's keyboard can type them, whatever their capitals, accents and typographic signs, in any script; what is drawn for a character the faces lack, and whether a name can be read at all |
 | `core/netbios`, `core/ws_discovery` | How a PC is asked for on the network and what its answer says: its name, and which of its addresses can be reached from the console |
 | `core/smb_errors` | What the SMB library's errors mean: a file refused, a PC that cannot be reached, or one that went away in the middle, of which nothing more is asked |
+| `core/saver` | When what a press saved is written: after the frame, the last text of a file only, and the helper's errands after the files they need |
 | `library/pictures` | Which pictures are loaded, kept and let go; the console and the PC preview share it |
 | `library/case_shapes`, `library/medium_shapes` | What each system's games are sold in and on, in millimetres: the case or box (of the region the cover was printed for), the disc, cartridge, card or disk |
 | `library/drive_games` | Games on drives: which are listed already (from another slot of the drive, as the archive they are in, or in a folder spelled with other capitals), where else a drive or a folder on it may be, box art's among them, whether another drive took its place, a game's move to the slot its drive is at, and which title the player already knows it as |
@@ -139,6 +140,7 @@ their own, so a rule can be read and checked without starting the screen:
 | `orion/title_records` | Which games the player has something of (a star, a name, a tab, a picture, play time), read from the files ORION keeps |
 | `orion/missing_file` | Where the file of a game is as the game is about to start, and what is asked when it is not there |
 | `orion/launch_request` | What the launch helper is asked for a start: each emulator the way it takes a game, coming back to ORION, the play time |
+| `orion/hand_over` | What goes to the launch helper, in which order (the save state, the files of the title that starts, the request, the helper itself), and what went wrong with it |
 | `orion/helper_watch` | Whether the launch helper runs, which ORION waits for before it closes for a start, a removal or its own update; and the firmware it says it does not know |
 | `orion/helper_words` | What the launch helper's own messages read as in the language in use, sent along with each request: the helper knows only English |
 | `orion/activity_panel` | What Activity says of each job (`activity_jobs`): sizes, speeds, what is left, in which order |

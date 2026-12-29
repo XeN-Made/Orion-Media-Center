@@ -76,11 +76,17 @@ pick up every theme automatically.
 
 | Group | Tokens |
 | --- | --- |
-| Page | `backdrop`, `page`, `page_text`, `page_text_muted` |
+| Page | `backdrop`, `page`, `page_text`, `page_text_muted`, `page_halo`, `page_halo_large` |
 | Palette | `surface`, `surface_high`, `text`, `text_muted`, `primary`, `on_primary`, `secondary`, `on_secondary`, `accent`, `outline`, `focus`, `shadow`, `light` |
 | Shape | `style`, `corner`, `radius`, `radius_card`, `border`, `button_border`, `pill_chips`, `pill_switches`, `shadow_offset`, `shadow_blur`, `focus_width`, `focus_gap`, `underline_fields` |
 | Type | `heading`, `label`, `caps`, `tracking` |
 | Motion and sound | `omega`, `damping`, `sounds`, `dark` |
+
+`page_halo` is a soft edge round the letters of the page's text, for a page
+whose backdrop is somewhere as bright (or as dark) as that text, and
+`page_halo_large` a fainter one for its titles. No theme sets them: ORION fills
+them in for the backdrop on show (`orion::PageInk`), and they
+stay clear where the inks are read without one.
 
 Two tokens do most of the work.
 

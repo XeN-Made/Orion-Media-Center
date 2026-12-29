@@ -298,6 +298,9 @@ within 30 minutes. Every step it took is written to
   *Move to tab…*, also moves it onto Games, Homebrew or Media; *Also show
   in…* puts it on more of your tabs as well, the same title launched from any
   of them.
+- **Hidden titles**: Options, *Hide this title*. To see them again: Settings,
+  Tabs, *Hidden*, *Show this tab*; there, *Show this title* or *Move to tab…*
+  brings one back.
 - **Select several** (Options on a title): Cross ticks titles, Square ticks
   every one in the tab, and Options moves them, shows them in another tab,
   stars, hides, labels or deletes them together.

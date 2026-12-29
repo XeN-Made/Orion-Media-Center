@@ -64,6 +64,40 @@ TEST(Symbols, FillTheirBoxInOneColour)
     }
 }
 
+// Among words that have a soft edge a symbol has one: itself, a little bolder
+// on every side, in that colour and under it.
+TEST(Symbols, HaveTheEdgeOfTheWordsBesideThem)
+{
+    const Color ink = Color::rgb(0xffffff);
+    const Color edge = Color::rgb(0x0a0c14, 0.8f);
+    const Rect box{100.0f, 400.0f, 30.0f, 30.0f};
+    for (const Symbol symbol : kAll)
+    {
+        SCOPED_TRACE(static_cast<int>(symbol));
+        DrawList plain;
+        hui::ui::draw_symbol(plain, symbol, box, ink);
+        DrawList edged;
+        edged.push_text_halo(edge);
+        hui::ui::draw_symbol(edged, symbol, box, ink);
+        const std::size_t count = plain.instances().size();
+        ASSERT_EQ(edged.instances().size(), 2 * count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const hui::gfx::Instance &under = edged.instances()[i];
+            const hui::gfx::Instance &over = edged.instances()[count + i];
+            for (std::size_t side = 0; side < 4; ++side)
+                EXPECT_FLOAT_EQ(over.rect[side], plain.instances()[i].rect[side]);
+            EXPECT_LT(under.rect[0], over.rect[0] - 1.0f);
+            EXPECT_LT(under.rect[1], over.rect[1] - 1.0f);
+            EXPECT_GT(under.rect[0] + under.rect[2], over.rect[0] + over.rect[2] + 1.0f);
+            EXPECT_GT(under.rect[1] + under.rect[3], over.rect[1] + over.rect[3] + 1.0f);
+            const float *colour = under.color_top[3] == 0.0f ? under.border_color : under.color_top;
+            EXPECT_FLOAT_EQ(colour[2], edge.b);
+            EXPECT_FLOAT_EQ(colour[3], 0.8f);
+        }
+    }
+}
+
 // No two of them are the same shapes.
 TEST(Symbols, AreToldApart)
 {

@@ -27,7 +27,8 @@ inline constexpr float kMagnifierBox = 2.6725f;
 
 // Draws a symbol as large as the box allows (it is square: the shorter side),
 // in its middle. Their strokes lie over one another: an ink that lets the page
-// through would show it there. Mix it with the page's colour instead.
+// through would show it there. Mix it with the page's colour instead. Among
+// words that have a soft edge (DrawList::push_text_halo()) it has one too.
 //
 //   more.icon = [](ui::Canvas &canvas, const gfx::Rect &box, gfx::Color ink, float, float)
 //   { ui::draw_symbol(canvas.list, ui::Symbol::more, box, ink); };

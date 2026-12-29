@@ -46,6 +46,16 @@ inline Color mix(Color a, Color b, float t)
             a.a + (b.a - a.a) * t};
 }
 
+// Two see-through layers as the one they make.
+inline Color laid_over(Color under, Color top)
+{
+    if (under.a <= 0.0f)
+        return top;
+    const float both = 1.0f - (1.0f - under.a) * (1.0f - top.a);
+    const Color c = mix(under, top, top.a / both);
+    return {c.r, c.g, c.b, both};
+}
+
 struct Rect
 {
     float x = 0.0f;
@@ -125,8 +135,9 @@ struct Instance
     float color_top[4];    // rgba (straight alpha)
     float color_bottom[4]; // rgba
     float border_color[4]; // rgba
-    float params[4];       // radius|range|start angle, border|thickness, softness|font slot, shape
-    float extra[4];        // uv rect, segment endpoints, rotation or sweep (per shape)
+    // radius|range|start angle, border|thickness|1 for a halo, softness|font slot, shape
+    float params[4];
+    float extra[4]; // uv rect, segment endpoints, rotation or sweep (per shape)
 };
 static_assert(sizeof(Instance) == 96);
 
@@ -238,6 +249,16 @@ class DrawList
     // through the one above.
     void push_light(float light);
     void pop_light();
+    // What is written until pop_text_halo() has a soft edge of this colour
+    // round its letters, for words on a ground that is dark in one place and
+    // bright in the next: as strong as its alpha at the letters, and gone a
+    // seventh of the text's size from them. Alpha 0: none.
+    void push_text_halo(Color color);
+    void pop_text_halo();
+    Color text_halo() const
+    {
+        return halo_;
+    }
     // What is drawn until pop_plane() lies on a flat sheet seen in
     // perspective: it is laid out inside `flat` as on a page (the transform
     // starts anew), and flat's corners go to these points, clockwise from
@@ -349,9 +370,11 @@ class DrawList
     std::vector<Transform> transforms_;
     std::vector<float> opacities_;
     std::vector<float> lights_;
+    std::vector<Color> halos_;
     Transform transform_;
     float opacity_ = 1.0f;
     float light_ = 1.0f;
+    Color halo_{0.0f, 0.0f, 0.0f, 0.0f};
     std::vector<GlyphQuad> glyph_scratch_;
     std::vector<MeshVertex> mesh_;
     std::vector<std::uint32_t> index_scratch_;
