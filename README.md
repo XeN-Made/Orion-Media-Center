@@ -691,6 +691,8 @@ happened, and the log the list below names.
   Settings, About, **Check now** tries again.
 - **Start-up**: each step is noted in `/data/orion/boot.txt`. The file of the
   time before is kept beside it as `boot-before.txt`.
+- **ORION crashed**: `/data/orion/crash.txt` says where in its code the last
+  crash happened and how much memory was in use.
 - **Start over**: delete `/data/orion/library.json` and ORION runs its setup
   again, keeping your box art. If you edited one of ORION's files by hand and
   it can no longer be read, ORION says so and keeps yours beside the new one,

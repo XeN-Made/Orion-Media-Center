@@ -80,6 +80,7 @@
 
 extern "C" void hui_heap_stats(std::size_t *live_bytes, std::size_t *peak_bytes,
                                std::size_t *blocks, std::size_t *failures);
+extern "C" void hui_crash_note_arm(const char *version);
 
 namespace
 {
@@ -261,6 +262,8 @@ int main()
     // of ORION: by default it raises SIGPIPE, which the system reports as the
     // app crashing.
     std::signal(SIGPIPE, SIG_IGN);
+    // Where a crash happened, for the logs a player can share.
+    hui_crash_note_arm("");
     boot_step("entry");
     sys::log("[HUI] entry");
     sys::log("[HUI] storage dir=%d", save::ensure_directory(kDataRoot) ? 1 : 0);
@@ -592,6 +595,7 @@ int main()
             warmed_generation = titles.generation;
         }
         facts.version = read_content_version("/app0/sce_sys/param.json");
+        hui_crash_note_arm(facts.version.c_str());
         facts.christmas = orion::christmas_season(static_cast<std::int64_t>(std::time(nullptr)));
         built = std::make_unique<app::Shell>(fonts, catalog, titles, kDataRoot, glass_texture,
                                              app::orion_registry(), facts);

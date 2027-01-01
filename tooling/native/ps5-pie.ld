@@ -83,3 +83,6 @@ PROVIDE(__eh_frame_start = ADDR(.eh_frame));
 PROVIDE(__eh_frame_end = ADDR(.eh_frame) + SIZEOF(.eh_frame));
 PROVIDE(__eh_frame_hdr_start = ADDR(.eh_frame_hdr));
 PROVIDE(__eh_frame_hdr_end = ADDR(.eh_frame_hdr) + SIZEOF(.eh_frame_hdr));
+/* The code, for the crash note (src/runtime/crash_note.c). */
+PROVIDE(hui_text_start = ADDR(.text));
+PROVIDE(hui_text_end = ADDR(.text) + SIZEOF(.text));

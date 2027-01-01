@@ -111,7 +111,7 @@ player looks at goes first: the pictures of a game being started, then the
 case in front, then its neighbours. The decoder is given that list anew on
 every frame (`PictureDecoder::wish`), so what a run along the shelf passed by
 is not decoded for nobody, and it rests while more than 16 MB wait to go up,
-since the app's heap is fixed. The console's figure is worked
+since the app's heap is small. The console's figure is worked
 out from that log; frames with pictures going up in parts have not been
 timed there yet.
 
@@ -181,7 +181,7 @@ recording allocates nothing once the lists have grown. Avoid building many
 (`library/animation.hpp`) is decoded once, on a worker thread, one frame at
 a time; each frame is shrunk to fit (at most 1280 on a side, 64 MB of frames
 in all, refused when that would leave them under 320), queued (at most 8 MB
-waiting, since the app's heap is fixed), sent in parts like any large picture
+waiting, since the app's heap is small), sent in parts like any large picture
 and its pixels let go. Playing it then only changes which texture one image uses:
 no decoding and no uploads on the frame. The weather over the player's
 picture (`orion/weather.hpp`) is at most 700 SDF shapes in the scene's one

@@ -52,7 +52,7 @@ constexpr const char *kLogFiles[] = {
     "ftp-port.txt",       "title.txt",
     "shares.txt",         "new-title-id.txt",
     "library.json",       "theme.json",
-    "boot-before.txt",
+    "boot-before.txt",    "crash.txt",
 };
 constexpr std::size_t kMaxLogBytes = 512u << 10; // the newest part of a long log
 

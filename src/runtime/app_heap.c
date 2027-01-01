@@ -4,9 +4,12 @@
 //
 // Adapted from ps5-opengl native-app/app_heap.c. tools/build.sh links with
 // --wrap for the malloc family whenever this file exists, routing allocations
-// into a fixed 128 MiB sceLibcMspace that is never unmapped. When it is full
-// an allocation goes to the system's heap instead (free tells them apart by
-// address): a failed allocation under C++ without exceptions ends the app.
+// into a 128 MiB sceLibcMspace that is never unmapped. When it is full, more
+// are made, 64 MiB each: a library of many thousand games that is read again
+// while a RomM list arrives needs more than the first. Only when no more can
+// be had does an allocation go to the system's heap, which is small (free
+// tells them apart by address): a failed allocation under C++ without
+// exceptions ends the app.
 //
 // A block of 16 MiB or more gets a mapping of its own, unmapped when freed.
 // An archive's decoder wants two such at once (a RAR's 32 MiB window and its
@@ -39,10 +42,20 @@ size_t sceLibcMspaceMallocUsableSize(const void *address);
 
 /* Fixed, process-lifetime heap: do not unmap underneath late C++ destructors. */
 #define HUI_HEAP_SIZE (128u * 1024u * 1024u)
+/* What is added each time everything there is has been filled. */
+#define HUI_HEAP_MORE (64u * 1024u * 1024u)
+#define HUI_HEAP_REGIONS 4
 
 static atomic_int hui_heap_state;
-static void *hui_heap_base;
-static void *hui_heap_mspace;
+/* Written before the count that publishes them, and never changed after. */
+static struct
+{
+    void *base;
+    size_t size;
+    void *mspace;
+} hui_heap_regions[HUI_HEAP_REGIONS];
+static atomic_int hui_heap_count;
+static atomic_flag hui_heap_growing = ATOMIC_FLAG_INIT;
 /* Owned-heap usable bytes only; relaxed counters are observations, not fences. */
 static atomic_size_t hui_heap_live_bytes, hui_heap_peak_bytes, hui_heap_blocks;
 static atomic_size_t hui_heap_failures;
@@ -77,6 +90,41 @@ static void *hui_heap_record_allocation(void *address, int nonzero)
     return address;
 }
 
+/* Maps one more region and publishes it; 0 when it cannot be had. */
+static int hui_heap_add(size_t size)
+{
+    const int index = atomic_load_explicit(&hui_heap_count, memory_order_relaxed);
+    if (index >= HUI_HEAP_REGIONS)
+        return 0;
+    void *base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (base == MAP_FAILED)
+        return 0;
+    void *mspace = sceLibcMspaceCreate("orion-media-center", base, size, 0);
+    if (mspace == NULL)
+    {
+        munmap(base, size);
+        return 0;
+    }
+    hui_heap_regions[index].base = base;
+    hui_heap_regions[index].size = size;
+    hui_heap_regions[index].mspace = mspace;
+    atomic_store_explicit(&hui_heap_count, index + 1, memory_order_release);
+    return 1;
+}
+
+/* After `seen` regions were all full: 1 when there is another to try. */
+static int hui_heap_grow(int seen)
+{
+    while (atomic_flag_test_and_set_explicit(&hui_heap_growing, memory_order_acquire))
+    {
+    }
+    /* Another thread may have added one while this one waited. */
+    const int more = atomic_load_explicit(&hui_heap_count, memory_order_relaxed) > seen ||
+                     hui_heap_add(HUI_HEAP_MORE);
+    atomic_flag_clear_explicit(&hui_heap_growing, memory_order_release);
+    return more;
+}
+
 static int hui_heap_ready(void)
 {
     int state = atomic_load_explicit(&hui_heap_state, memory_order_acquire);
@@ -90,19 +138,8 @@ static int hui_heap_ready(void)
                                                  memory_order_acq_rel, memory_order_acquire))
         return expected == 2;
 
-    void *base = mmap(NULL, HUI_HEAP_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (base == MAP_FAILED)
+    if (!hui_heap_add(HUI_HEAP_SIZE))
     {
-        atomic_store_explicit(&hui_heap_state, -1, memory_order_release);
-        return 0;
-    }
-
-    hui_heap_base = base;
-    hui_heap_mspace = sceLibcMspaceCreate("orion-media-center", base, HUI_HEAP_SIZE, 0);
-    if (hui_heap_mspace == NULL)
-    {
-        hui_heap_base = NULL;
-        munmap(base, HUI_HEAP_SIZE);
         atomic_store_explicit(&hui_heap_state, -1, memory_order_release);
         return 0;
     }
@@ -111,14 +148,42 @@ static int hui_heap_ready(void)
     return 1;
 }
 
-static int hui_heap_owns(const void *address)
+/* The mspace that an address is in, or NULL when it is in none of them. */
+static void *hui_heap_owner(const void *address)
 {
     /* Acquire publication before reading non-atomic heap metadata. */
-    if (atomic_load_explicit(&hui_heap_state, memory_order_acquire) != 2)
-        return 0;
-    uintptr_t value = (uintptr_t)address;
-    uintptr_t base = (uintptr_t)hui_heap_base;
-    return value >= base && value - base < HUI_HEAP_SIZE;
+    const int count = atomic_load_explicit(&hui_heap_count, memory_order_acquire);
+    const uintptr_t value = (uintptr_t)address;
+    for (int i = 0; i < count; ++i)
+    {
+        const uintptr_t base = (uintptr_t)hui_heap_regions[i].base;
+        if (value >= base && value - base < hui_heap_regions[i].size)
+            return hui_heap_regions[i].mspace;
+    }
+    return NULL;
+}
+
+/* From the first region with room, adding one when none has. `alignment` 0:
+ * any. NULL, counted as a failure, when no more can be had. */
+static void *hui_heap_allocate(size_t alignment, size_t size)
+{
+    for (int i = 0;; ++i)
+    {
+        if (i == atomic_load_explicit(&hui_heap_count, memory_order_acquire) &&
+            (size >= HUI_HEAP_MORE || !hui_heap_grow(i)))
+            break;
+        void *address = NULL;
+        if (alignment == 0)
+            address = sceLibcMspaceMalloc(hui_heap_regions[i].mspace, size);
+        else if (sceLibcMspacePosixMemalign(hui_heap_regions[i].mspace, &address, alignment,
+                                            size) != 0)
+            address = NULL;
+        if (address != NULL)
+            return hui_heap_record_allocation(address, 1);
+        if (size == 0)
+            return NULL;
+    }
+    return hui_heap_record_allocation(NULL, 1);
 }
 
 /* Blocks with a mapping of their own: few, large, and short-lived. */
@@ -221,8 +286,7 @@ void *__wrap_malloc(size_t size)
         if (big != NULL)
             return big;
     }
-    void *address =
-        hui_heap_record_allocation(sceLibcMspaceMalloc(hui_heap_mspace, size), size != 0);
+    void *address = hui_heap_allocate(0, size);
     return address != NULL || size == 0 ? address : __real_malloc(size);
 }
 
@@ -236,9 +300,12 @@ void *__wrap_calloc(size_t count, size_t size)
         if (big != NULL)
             return big;
     }
-    void *address = hui_heap_record_allocation(sceLibcMspaceCalloc(hui_heap_mspace, count, size),
-                                               count != 0 && size != 0);
-    return address != NULL || count == 0 || size == 0 ? address : __real_calloc(count, size);
+    if (size != 0 && count > SIZE_MAX / size)
+        return NULL;
+    void *address = hui_heap_allocate(0, count * size);
+    if (address != NULL)
+        return memset(address, 0, count * size);
+    return count == 0 || size == 0 ? NULL : __real_calloc(count, size);
 }
 
 void *__wrap_realloc(void *address, size_t size)
@@ -261,20 +328,18 @@ void *__wrap_realloc(void *address, size_t size)
         }
         return result;
     }
-    if (!hui_heap_owns(address))
+    void *mspace = hui_heap_owner(address);
+    if (mspace == NULL)
         return __real_realloc(address, size);
     size_t before = sceLibcMspaceMallocUsableSize(address);
-    void *result = sceLibcMspaceRealloc(hui_heap_mspace, address, size);
+    void *result = sceLibcMspaceRealloc(mspace, address, size);
     if (result)
         hui_heap_resize_stats(before, sceLibcMspaceMallocUsableSize(result));
     else if (size)
     {
-        atomic_fetch_add_explicit(&hui_heap_failures, 1, memory_order_relaxed);
-        // Moved out (a mapping of its own, or the system's heap); the old
+        // Moved out of a full region, to wherever there is room; the old
         // block stays valid on failure.
-        result = size >= HUI_BIG_BLOCK ? hui_big_alloc(size) : NULL;
-        if (result == NULL)
-            result = __real_malloc(size);
+        result = __wrap_malloc(size);
         if (result)
         {
             memcpy(result, address, before < size ? before : size);
@@ -286,11 +351,12 @@ void *__wrap_realloc(void *address, size_t size)
 
 void __wrap_free(void *address)
 {
-    if (hui_heap_owns(address))
+    void *mspace = hui_heap_owner(address);
+    if (mspace != NULL)
     {
         hui_heap_resize_stats(sceLibcMspaceMallocUsableSize(address), 0);
         atomic_fetch_sub_explicit(&hui_heap_blocks, 1, memory_order_relaxed);
-        sceLibcMspaceFree(hui_heap_mspace, address);
+        sceLibcMspaceFree(mspace, address);
     }
     else if (address != NULL && !hui_big_free(address))
     {
@@ -311,20 +377,18 @@ int __wrap_posix_memalign(void **address, size_t alignment, size_t size)
             return 0;
         }
     }
-    int result = sceLibcMspacePosixMemalign(hui_heap_mspace, address, alignment, size);
-    if (result == 0)
-        hui_heap_record_allocation(*address, size != 0);
-    else if (result == ENOMEM)
-    {
-        atomic_fetch_add_explicit(&hui_heap_failures, 1, memory_order_relaxed);
-        result = __real_posix_memalign(address, alignment, size);
-    }
-    return result;
+    if (alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0)
+        return EINVAL;
+    void *result = hui_heap_allocate(alignment, size);
+    if (result == NULL && size != 0)
+        return __real_posix_memalign(address, alignment, size);
+    *address = result;
+    return 0;
 }
 
 size_t __wrap_malloc_usable_size(const void *address)
 {
-    if (hui_heap_owns(address))
+    if (hui_heap_owner(address) != NULL)
         return sceLibcMspaceMallocUsableSize(address);
     const size_t big = address != NULL ? hui_big_size(address) : 0;
     return big != 0 ? big : __real_malloc_usable_size(address);
