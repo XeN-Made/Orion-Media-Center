@@ -1,9 +1,8 @@
-# 01.401.000
+# 01.402.000
 ## New
+Games rebuilt for the PS5 | Options on a game, Console…, says which console a port or a recompiled game was made for. It then has that one's case, disc or cartridge, and goes into that machine as it starts. It stays on its tab and starts as before.
 日本語 · 简体中文 | ORION speaks Japanese and Simplified Chinese: by itself where the console does, or in Settings, System, Language. No native speaker has read the texts yet, so please tell us on Discord or GitHub what reads wrong.
 Japanese and Chinese names | Games, tabs, labels and files with such names are written as they are, in any language and any theme, not as question marks.
 ## Fixed
-Hiding a title says how to bring it back: Settings, Tabs, Hidden.
-Move to tab… offers Games, Homebrew and Media without a tab of your own too, and a hidden title you move is shown again.
-Names stay readable over bright, moving backgrounds.
-The picture no longer stands still for a moment while ORION saves or starts a game.
+ORION has room for very large libraries: reading many thousand games while a RomM list comes in could end it.
+A crash leaves a note of where it happened in the logs that Share your logs makes.
