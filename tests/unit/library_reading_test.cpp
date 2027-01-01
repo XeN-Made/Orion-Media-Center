@@ -11,6 +11,8 @@
 #include "orion/steamgriddb.hpp"
 #include "ui/theme.hpp"
 
+#include <chrono>
+#include <thread>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -178,6 +180,17 @@ class LibraryInks : public hui::testing::ConsoleScenes
             expect_names_at_a_glance(expect_readable(place, design));
         }
     }
+    // Until nothing is copied: what ORION does in the background ends when the
+    // machine lets it, and a line about it that is fading away is read by
+    // nobody.
+    void let_copies_end(Design &design)
+    {
+        for (int i = 0; i < 400 && shows(design, "Copying HD pictures"); ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            send(design, idle(), 0.1f);
+        }
+    }
     // Views of the library on it, and in its grid the emulated games too, which
     // have a row of tabs more.
     void expect_readable_on_its_backdrop(std::initializer_list<std::string_view> views)
@@ -191,11 +204,13 @@ class LibraryInks : public hui::testing::ConsoleScenes
             prefs.view = view == "row" ? "grid" : std::string(view);
             auto design = show(prefs);
             send(*design, idle(), 1.0f);
+            let_copies_end(*design);
             expect_readable_on_its_backdrop("the library", *design);
             if (view != "grid")
                 continue;
             to_emulators(*design);
             send(*design, idle(), 0.6f);
+            let_copies_end(*design);
             for (const hui::gfx::Color tone : tones_behind(*design))
             {
                 page_ = tone;
