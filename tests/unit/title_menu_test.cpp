@@ -4,6 +4,8 @@
 
 #include "orion/title_menu.hpp"
 
+#include "library/game_machines.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -118,6 +120,54 @@ TEST(TitleMenu, EveryFactAddsItsItemInItsPlace)
     // What takes something away is marked, and nothing else.
     for (const ui::MenuItem &item : items)
         EXPECT_EQ(item.danger, item.tag == kItemUnplace || item.tag == kItemRemove) << item.label;
+}
+
+// Console… is there for a title that can have another one's case, and names
+// the one chosen.
+TEST(TitleMenu, ATitleOfTheConsolesCanBeShownAsAnothers)
+{
+    orion::TitleMenu facts;
+    EXPECT_EQ(find(orion::title_menu(facts), kItemMachineMenu), nullptr);
+    facts.made_for = "";
+    std::vector<ui::MenuItem> items = orion::title_menu(facts);
+    ASSERT_NE(find(items, kItemMachineMenu), nullptr);
+    EXPECT_EQ(find(items, kItemMachineMenu)->shortcut, "");
+    facts.made_for = "GameCube";
+    items = orion::title_menu(facts);
+    EXPECT_EQ(find(items, kItemMachineMenu)->shortcut, "GameCube");
+}
+
+// Every console is under its maker, once, and the chosen one is marked there.
+TEST(TitleMenu, EveryConsoleIsUnderItsMaker)
+{
+    const std::string chosen = "Nintendo - GameCube";
+    const std::vector<ui::MenuItem> makers = orion::machine_menu(chosen);
+    EXPECT_FALSE(find(makers, kItemMachineOwn)->disabled);
+    EXPECT_TRUE(find(orion::machine_menu(""), kItemMachineOwn)->disabled);
+    std::vector<int> seen;
+    int marked = 0;
+    for (const ui::MenuItem &maker : makers)
+    {
+        if (maker.separator || maker.tag == kItemMachineOwn)
+            continue;
+        EXPECT_EQ(maker.shortcut, maker.label == "Nintendo" ? "GameCube" : "") << maker.label;
+        const std::vector<ui::MenuItem> machines =
+            orion::machines_of(maker.tag - kItemMachineMaker, chosen);
+        ASSERT_GE(machines.size(), 2u) << maker.label;
+        EXPECT_EQ(machines.front().tag, kItemMachineMenu); // Back…
+        for (std::size_t i = 1; i < machines.size(); ++i)
+        {
+            seen.push_back(machines[i].tag - kItemMachine);
+            marked += machines[i].disabled ? 1 : 0;
+            EXPECT_EQ(machines[i].disabled, machines[i].label == "GameCube");
+        }
+    }
+    EXPECT_EQ(marked, 1);
+    std::sort(seen.begin(), seen.end());
+    ASSERT_EQ(seen.size(), library::game_machines().size());
+    for (std::size_t i = 0; i < seen.size(); ++i)
+        EXPECT_EQ(seen[i], static_cast<int>(i));
+    EXPECT_EQ(orion::machines_of(99, "").size(), 1u);
 }
 
 // The full screen view names no buttons: the way out of it is here, before

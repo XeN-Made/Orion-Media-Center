@@ -26,6 +26,7 @@
 #include "demo/catalog.hpp"
 #include "gfx/canvas.hpp"
 #include "gfx/renderer.hpp"
+#include "library/game_machines.hpp"
 #include "library/drive_games.hpp"
 #include "library/emulators.hpp"
 #include "library/icon.hpp"
@@ -551,6 +552,7 @@ int main()
         library::take_emulator_games(titles, find_games(titles.titles, titles.state_dir, true));
         library::apply_names(titles, orion::load_prefs(titles.state_dir).title_names.all());
         library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels);
+        library::apply_machines(titles, orion::load_prefs(titles.state_dir).title_systems);
         library::apply_custom_art(titles, titles.state_dir + "/custom-art");
         // How this sandbox sees /data: a separate device for /data/homebrew
         // means a mount on top of /data that this view does not show.
@@ -870,6 +872,7 @@ int main()
         const orion::LibraryPrefs prefs = orion::load_prefs(titles.state_dir);
         library::apply_names(titles, prefs.title_names.all());
         library::apply_kinds(titles, prefs.title_labels);
+        library::apply_machines(titles, prefs.title_systems);
         library::apply_custom_art(titles, titles.state_dir + "/custom-art");
         pictures.titles_joined();
         ++titles.generation;
@@ -940,6 +943,7 @@ int main()
             library::add_icons(titles, std::exchange(covers_meanwhile, {}));
             library::apply_names(titles, prefs.title_names.all());
             library::apply_kinds(titles, prefs.title_labels);
+            library::apply_machines(titles, prefs.title_systems);
             library::apply_custom_art(titles, titles.state_dir + "/custom-art");
             // A game still there keeps its pictures; the others' are freed.
             pictures.let_go(library::return_rom_pictures(titles, held));
@@ -972,6 +976,10 @@ int main()
         // The player's built-in labels made titles another kind.
         if (shell.take_kinds_change() &&
             library::apply_kinds(titles, orion::load_prefs(titles.state_dir).title_labels) > 0)
+            ++titles.generation;
+        // The player said which console titles were made for.
+        if (shell.take_machines_change() &&
+            library::apply_machines(titles, orion::load_prefs(titles.state_dir).title_systems) > 0)
             ++titles.generation;
         // PS5 games installed off a network drive: each is listed where it is.
         if (const std::vector<std::string> installed = shell.take_installed_games();
@@ -1023,6 +1031,7 @@ int main()
             {
                 library::apply_names(titles, prefs.title_names.all());
                 library::apply_kinds(titles, prefs.title_labels);
+                library::apply_machines(titles, prefs.title_systems);
                 library::apply_custom_art(titles, titles.state_dir + "/custom-art");
                 pictures.titles_joined();
                 ++titles.generation;

@@ -9,6 +9,9 @@
 #include "core/save_file.hpp"
 #include "library/favourites.hpp"
 #include "library/library.hpp"
+#include "library/game_machines.hpp"
+#include "library/case_templates.hpp"
+#include "library/case_shapes.hpp"
 
 #include <gtest/gtest.h>
 
@@ -818,6 +821,45 @@ TEST(Library, BuiltInLabelsSetTheKind)
     EXPECT_EQ(shelf.titles[0].category, library::Category::app);
     EXPECT_FALSE(shelf.titles[1].homebrew);
     EXPECT_EQ(shelf.titles[1].category, library::Category::game);
+}
+
+// A rebuilt game looks like one of the console it was made for, and is a PS5
+// title in every other way.
+TEST(Library, TitlesAreMadeForWhatThePlayerSays)
+{
+    library::Library shelf;
+    shelf.titles.resize(2);
+    library::Title &port = shelf.titles[0];
+    port.id = "PPSA90180";
+    port.icon_width = port.icon_height = 512;
+    shelf.titles[1].id = "rom-0000000000aa";
+    shelf.titles[1].system = "Nintendo - Game Boy Advance";
+    shelf.titles[1].rom = "a.gba";
+    library::TitleNotes machines(
+        {{"PPSA90180", "Nintendo - Nintendo 64"}, {"rom-0000000000aa", "Nintendo - Nintendo 64"}});
+    const std::string own = library::case_key(port);
+    EXPECT_EQ(library::apply_machines(shelf, machines), 1);
+    EXPECT_EQ(library::apply_machines(shelf, machines), 0); // already so
+    EXPECT_FALSE(port.is_rom());
+    EXPECT_EQ(library::shelf_of(port), library::Shelf::games);
+    EXPECT_EQ(library::look_system(port), "Nintendo - Nintendo 64");
+    EXPECT_EQ(library::look_system(shelf.titles[1]), "Nintendo - Game Boy Advance");
+    EXPECT_EQ(library::case_key(port), "n64");
+    // Its square picture is not the front of its box: that is the usual one.
+    const library::CaseShape usual = library::case_shape_of("Nintendo - Nintendo 64");
+    EXPECT_FALSE(library::shows_box_art(port));
+    EXPECT_FLOAT_EQ(library::case_shape(port).width, usual.width);
+    EXPECT_FLOAT_EQ(library::case_shape(port).height, usual.height);
+    // The player's own square one is not either; an upright scan is.
+    port.own_icon = port.icon = "a.png";
+    EXPECT_FALSE(library::shows_box_art(port));
+    port.icon_height = 720;
+    EXPECT_TRUE(library::shows_box_art(port));
+    EXPECT_LT(library::case_shape(port).width, library::case_shape(port).height);
+    // One ORION does not know is none.
+    machines.set({"PPSA90180"}, "Nobody - Nothing");
+    EXPECT_EQ(library::apply_machines(shelf, machines), 1);
+    EXPECT_EQ(library::case_key(port), own);
 }
 
 TEST(Library, ShowsThePlayersOwnPictures)

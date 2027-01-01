@@ -137,6 +137,12 @@ struct Title
     // The files of a game that is a folder on its server, once they are here:
     // `path` is the list ORION keeps of them. Null for every other game.
     std::shared_ptr<const GameSet> set;
+    // The console one of the PS5's own titles was made for before it was
+    // rebuilt (library/game_machines.hpp), as its player says: it has the
+    // case, disc or cartridge and machine of that one. Nothing else goes by
+    // it; it starts as the title it is. Empty for none, and for a game for
+    // an emulator, whose system says so.
+    std::string made_for;
     bool is_rom() const
     {
         return !system.empty();

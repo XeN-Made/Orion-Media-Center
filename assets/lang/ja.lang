@@ -1227,3 +1227,7 @@ author = ORION
 
 # src/orion/whats_new.cpp
 "What's new in ORION {0}" = "ORION {0}の新機能"
+"Console…" = "ゲーム機…"
+"Others" = "その他"
+"{0} looks like a game for {1} now" = "{0}を{1}のゲームとして表示します"
+"{0} has its own case again" = "{0}は元のケースに戻りました"

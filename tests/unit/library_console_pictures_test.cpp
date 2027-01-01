@@ -1278,6 +1278,17 @@ TEST_F(ConsolePictures, APs4TitleGoesIntoAPs4)
     EXPECT_EQ(context_.machine_wanted, "ps4") << screen(*design);
 }
 
+// A game rebuilt for the PS5 goes into the console its player says it was
+// made for; what is started is the title it is.
+TEST_F(ConsolePictures, ARebuiltGameGoesIntoTheConsoleItWasMadeFor)
+{
+    game("Tidal Echo").made_for = "Nintendo - GameCube";
+    auto design = show_on(kTidal);
+    send(*design, press(Action::confirm), 0.2f);
+    EXPECT_EQ(context_.machine_wanted, "gamecube") << screen(*design);
+    EXPECT_TRUE(says(*design, "Starting Tidal Echo…")) << screen(*design);
+}
+
 // The picture of a game's own disc or cartridge is asked for when somebody
 // looks at the game: as its case opens, and once the focus has rested on
 // it, so that it is there by the time the game is started.

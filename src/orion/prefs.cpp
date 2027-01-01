@@ -7,6 +7,7 @@
 #include "core/i18n.hpp"
 #include "core/save_file.hpp"
 #include "core/saver.hpp"
+#include "library/game_machines.hpp"
 #include "library/drive_games.hpp"
 #include "library/json.hpp"
 #include "library/library.hpp"
@@ -766,6 +767,11 @@ void LibraryPrefs::set_title_name(const std::string &id, const std::string &name
     title_names.set({id}, valid_title_name(name) ? name : std::string());
 }
 
+void LibraryPrefs::set_title_system(const std::string &id, const std::string &system)
+{
+    title_systems.set({id}, library::game_machine(system) != nullptr ? system : std::string());
+}
+
 void LibraryPrefs::set_game_player(const std::string &id, const std::string &key)
 {
     game_players.set({id}, valid_player(key) ? key : std::string());
@@ -897,6 +903,8 @@ LibraryPrefs load_prefs(const std::string &state_dir, const std::string &drives_
     prefs.hide_titles(hidden, true);
     prefs.game_players = notes_of(root["game_players"], valid_player);
     prefs.title_names = notes_of(root["title_names"], valid_title_name);
+    prefs.title_systems = notes_of(root["title_systems"], [](const std::string &system)
+                                   { return library::game_machine(system) != nullptr; });
     for (const json::Value &value : root["labels"].elements())
     {
         Label entry;
@@ -1101,6 +1109,7 @@ std::string prefs_text(const LibraryPrefs &prefs)
     text += "],\n";
     text += "  \"game_players\": " + notes_text(prefs.game_players) + ",\n";
     text += "  \"title_names\": " + notes_text(prefs.title_names) + ",\n";
+    text += "  \"title_systems\": " + notes_text(prefs.title_systems) + ",\n";
     text += "  \"labels\": [";
     for (std::size_t i = 0; i < prefs.labels.size(); ++i)
     {

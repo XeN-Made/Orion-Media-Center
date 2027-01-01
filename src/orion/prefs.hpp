@@ -196,6 +196,7 @@ inline constexpr std::size_t kMaxTitleName = 64;
 //     "hidden_titles": ["CUSA00001", "rom-0123456789ab"],
 //     "game_players": {"rom-0123456789ab": "retroarch:snes9x_libretro.so"},
 //     "title_names": {"CUSA00001": "My name for it"},
+//     "title_systems": {"PPSA01234": "Nintendo - Nintendo 64"},
 //     "labels": [{"id": "gba", "text": "", "fill": "#ff7aa8", "ink": "", "custom": false},
 //                {"id": "l1", "text": "CO-OP", "fill": "#3fe0c5", "ink": "#08101c",
 //                 "custom": true}],
@@ -419,6 +420,11 @@ struct LibraryPrefs
     std::string title_name(const std::string &id) const;
     // An empty name gives the title its own back.
     void set_title_name(const std::string &id, const std::string &name);
+
+    // The console a PS5 title was made for, by item id: a system of
+    // library::game_machines. Anything else, empty included, clears it.
+    library::TitleNotes title_systems;
+    void set_title_system(const std::string &id, const std::string &system);
 
     // The player's labels and their changes to the built-in ones; a
     // built-in one left as ORION made it is not kept.

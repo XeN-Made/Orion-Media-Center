@@ -6,6 +6,7 @@
 
 #include "art_systems.hpp"
 #include "core/save_file.hpp"
+#include "library/game_machines.hpp"
 #include "library/icon.hpp"
 #include "library/medium_shapes.hpp"
 
@@ -73,6 +74,21 @@ TEST(MachinePictures, EverySystemsGamesGoIntoAMachineThereIsAPictureOf)
     }
     EXPECT_EQ(machine_picture("no such machine"), nullptr);
     EXPECT_EQ(machine_picture(""), nullptr);
+}
+
+// What Console… offers has a machine of its own to go into, not one of its
+// kind, and no two are the same.
+TEST(MachinePictures, EveryConsoleOnOfferHasItsPicture)
+{
+    std::set<std::string_view> systems;
+    for (const library::GameMachine &machine : library::game_machines())
+    {
+        EXPECT_TRUE(systems.insert(machine.system).second) << machine.system;
+        EXPECT_NE(orion::machine_picture(orion::machine_of(machine.system)), nullptr)
+            << machine.system;
+        EXPECT_EQ(library::game_machine(machine.system), &machine);
+    }
+    EXPECT_EQ(library::game_machine(""), nullptr);
 }
 
 // "Nintendo - Wii" is how "Nintendo - Wii U" begins.

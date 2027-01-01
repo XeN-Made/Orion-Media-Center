@@ -4,6 +4,8 @@
 
 #include "library/case_templates.hpp"
 
+#include "library/game_machines.hpp"
+
 #include "library/emulators.hpp"
 
 #include <algorithm>
@@ -111,11 +113,11 @@ std::string case_key(const Title &title, std::string *alias)
 {
     if (alias != nullptr)
         alias->clear();
-    if (title.is_rom())
+    if (const std::string &system = look_system(title); !system.empty())
     {
         if (alias != nullptr)
-            *alias = esde_system_name(title.system);
-        return simple(short_system_name(title.system));
+            *alias = esde_system_name(system);
+        return simple(short_system_name(system));
     }
     switch (shelf_of(title))
     {

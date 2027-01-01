@@ -361,6 +361,21 @@ TEST(OrionPrefs, TitlesKeepThePlayersNames)
     EXPECT_EQ(back.title_names.size(), 1u);
 }
 
+TEST(OrionPrefs, TitlesKeepTheConsoleTheyWereMadeFor)
+{
+    const std::string dir = fresh_dir("orion-prefs-machines");
+    orion::LibraryPrefs prefs;
+    prefs.set_title_system("PPSA90180", "Nintendo - Nintendo 64");
+    prefs.set_title_system("PPSA90181", "Nobody - Nothing"); // refused
+    prefs.set_title_system("not an id", "Nintendo - Nintendo 64");
+    ASSERT_TRUE(orion::save_prefs(dir, prefs));
+    orion::LibraryPrefs back = orion::load_prefs(dir);
+    EXPECT_EQ(back.title_systems.of("PPSA90180"), "Nintendo - Nintendo 64");
+    EXPECT_EQ(back.title_systems.size(), 1u);
+    back.set_title_system("PPSA90180", "");
+    EXPECT_EQ(back.title_systems.size(), 0u);
+}
+
 // The player's labels and their changes to ORION's come back from the file;
 // a built-in label put back as it was is not kept, and a label deleted takes
 // its titles and the tabs that default to it with it. A title can wear one

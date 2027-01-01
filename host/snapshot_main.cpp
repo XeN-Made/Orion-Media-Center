@@ -29,6 +29,7 @@
 #include "demo/catalog.hpp"
 #include "gfx/gl_program.hpp"
 #include "gfx/renderer.hpp"
+#include "library/game_machines.hpp"
 #include "library/case_shapes.hpp"
 #include "library/emulators.hpp"
 #include "library/favourites.hpp"
@@ -967,6 +968,7 @@ int main(int argc, char **argv)
         hui::library::add_emulator_games(titles, hui::orion::game_folders(prefs),
                                          titles.state_dir + "/art");
         hui::library::apply_names(titles, prefs.title_names.all());
+        hui::library::apply_machines(titles, prefs.title_systems);
         // HUI_FAVOURITE_ALL=1: every title starred, the hidden ones aside:
         // Favourites then holds games, homebrew and emulated games together.
         if (std::getenv("HUI_FAVOURITE_ALL") != nullptr)

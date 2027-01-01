@@ -7,6 +7,7 @@
 #include "core/i18n.hpp"
 #include "library/emulators.hpp"
 #include "library/game_files.hpp"
+#include "library/game_machines.hpp"
 #include "orion/removal.hpp"
 
 #include <algorithm>
@@ -75,6 +76,13 @@ std::vector<ui::MenuItem> title_menu(const TitleMenu &facts)
         item(facts.hidden ? i18n::tr("Show this title") : i18n::tr("Hide this title"), kItemHide));
     items.push_back(item(i18n::tr("Rename…"), kItemRename));
     items.push_back(item(i18n::tr("Label…"), kItemLabelMenu));
+    // A game rebuilt for the PS5: whose case, disc or cartridge it has.
+    if (facts.made_for)
+    {
+        ui::MenuItem machine = item(i18n::tr("Console…"), kItemMachineMenu);
+        machine.shortcut = *facts.made_for;
+        items.push_back(machine);
+    }
     items.push_back(item(i18n::tr("Choose picture…"), kItemPicture));
     ui::MenuItem other = item(i18n::tr("Find other art…"), kItemFindArt);
     other.shortcut = "SteamGridDB";
@@ -209,6 +217,46 @@ std::vector<ui::MenuItem> remove_menu(const library::Title &title)
         return {danger(i18n::tr("Delete from the console…"), kItemRemoveErase)};
     return {item(i18n::tr("Remove from home screen…"), kItemRemoveHome),
             danger(i18n::tr("Delete from the console…"), kItemRemoveErase)};
+}
+
+std::vector<ui::MenuItem> machine_menu(const std::string &chosen)
+{
+    std::vector<ui::MenuItem> items;
+    ui::MenuItem own = item(i18n::tr("Automatic"), kItemMachineOwn);
+    own.disabled = chosen.empty();
+    own.shortcut = chosen.empty() ? i18n::tr("Here") : "";
+    items.push_back(own);
+    items.push_back(line());
+    const library::GameMachine *now = library::game_machine(chosen);
+    const std::vector<std::string_view> makers = library::machine_makers();
+    for (std::size_t i = 0; i < makers.size(); ++i)
+    {
+        ui::MenuItem maker = item(makers[i].empty() ? i18n::tr("Others") : std::string(makers[i]),
+                                  kItemMachineMaker + static_cast<int>(i));
+        if (now != nullptr && now->maker == makers[i])
+            maker.shortcut = now->name;
+        items.push_back(maker);
+    }
+    return items;
+}
+
+std::vector<ui::MenuItem> machines_of(int maker, const std::string &chosen)
+{
+    std::vector<ui::MenuItem> items{item(i18n::tr("Back…"), kItemMachineMenu)};
+    const std::vector<std::string_view> makers = library::machine_makers();
+    const std::span<const library::GameMachine> machines = library::game_machines();
+    for (std::size_t i = 0; i < machines.size(); ++i)
+    {
+        if (maker < 0 || maker >= static_cast<int>(makers.size()) ||
+            machines[i].maker != makers[static_cast<std::size_t>(maker)])
+            continue;
+        ui::MenuItem machine =
+            item(std::string(machines[i].name), kItemMachine + static_cast<int>(i));
+        machine.disabled = machines[i].system == chosen;
+        machine.shortcut = machine.disabled ? i18n::tr("Here") : "";
+        items.push_back(machine);
+    }
+    return items;
 }
 
 std::vector<ui::MenuItem> selection_menu(const SelectionMenu &facts)

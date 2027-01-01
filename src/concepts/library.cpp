@@ -19,6 +19,7 @@
 #include "core/save_file.hpp"
 #include "core/saver.hpp"
 #include "core/tween.hpp"
+#include "library/game_machines.hpp"
 #include "library/animation.hpp"
 #include "library/art_match.hpp"
 #include "library/case_shapes.hpp"
@@ -264,10 +265,11 @@ constexpr int kMenuPage = 8;
 enum class PagedMenu : std::uint8_t
 {
     none,
-    move,  // Move to tab…
-    copy,  // Also show in…
-    label, // Label…
-    place, // where a new tab goes
+    move,    // Move to tab…
+    copy,    // Also show in…
+    label,   // Label…
+    machine, // Console…: one maker's
+    place,   // where a new tab goes
 };
 constexpr std::size_t kPickMost = 1500; // entries read from one folder
 
@@ -7047,10 +7049,17 @@ class Library final : public app::Concept
         facts.launching = launch_pending_ > 0.0f;
         facts.can_continue = !continue_state(title).empty() ||
                              (title.is_rom() && romm_state_of(title, player_of(title)).has_value());
-        facts.has_case = title.is_rom() || title.category == library::Category::game;
+        facts.has_case =
+            !library::look_system(title).empty() || title.category == library::Category::game;
         facts.favourite = favourite_of(title.id);
         if (players_of(title).size() >= 2)
             facts.play_with = player_label(title);
+        if (!title.is_rom() && title.source != library::Source::payload &&
+            title.category != library::Category::media)
+        {
+            const library::GameMachine *machine = library::game_machine(title.made_for);
+            facts.made_for = machine != nullptr ? std::string(machine->name) : std::string();
+        }
         facts.hidden = prefs_.title_hidden(title.id);
         facts.own_picture = !title.own_icon.empty();
         facts.own_music = !custom_music(title).empty();
@@ -7761,6 +7770,9 @@ class Library final : public app::Concept
         case PagedMenu::label:
             open_label_menu(feedback, true);
             break;
+        case PagedMenu::machine:
+            open_machine_menu(menu_maker_, feedback, true);
+            break;
         case PagedMenu::place:
             ask_tab_place(new_tab_key_, feedback, true);
             break;
@@ -8073,6 +8085,8 @@ class Library final : public app::Concept
             open_label_menu(feedback);
             return;
         }
+        if (machine_item(tag, feedback))
+            return;
         if (tag == kItemNewLabel)
         {
             start_typing(Typing::new_label_for_title, "");
@@ -8692,7 +8706,7 @@ class Library final : public app::Concept
         // the pictures; there nothing starts).
         if ((starts || !sys::on_console()) && !context_.settings.reduced_motion &&
             prefs_.launch_animation &&
-            (title->is_rom() || title->category == library::Category::game))
+            (!library::look_system(*title).empty() || title->category == library::Category::game))
         {
             start_launch_scene(*title);
             if (starts)
@@ -8723,9 +8737,10 @@ class Library final : public app::Concept
         orion::LaunchGame game;
         game.shape = library::case_shape(title);
         game.medium = medium_art_of(title, launch_scene_item_);
-        const bool ps4 = title.platform == library::Platform::ps4 && !title.is_rom();
+        const std::string &system = library::look_system(title);
+        const bool ps4 = title.platform == library::Platform::ps4 && system.empty();
         game.machine =
-            orion::machine_picture(ps4 ? std::string_view("ps4") : orion::machine_of(title.system));
+            orion::machine_picture(ps4 ? std::string_view("ps4") : orion::machine_of(system));
         if (look)
             launch_scene_.open(game, context_.settings.reduced_motion);
         else
@@ -8787,14 +8802,15 @@ class Library final : public app::Concept
     orion::MediumArt medium_art_of(const Title &title, const ui::CardItem &item) const
     {
         orion::MediumArt art;
-        art.shape = library::medium_shape_of(title.system);
+        const std::string &system = library::look_system(title);
+        art.shape = library::medium_shape_of(system);
         const auto [top, bottom] = spine_ink(title, item);
         art.top = top;
         art.bottom = bottom;
         art.name = title.name;
         const CaseBand band = case_band_own(title);
-        if (title.is_rom())
-            art.mark = orion::medium_mark(title.system);
+        if (!system.empty())
+            art.mark = orion::medium_mark(system);
         else if (band.console) // homebrew was never pressed for one
             art.mark = band.label;
         return art;
@@ -9054,6 +9070,8 @@ class Library final : public app::Concept
     // the one ES-DE's scraper saved. Empty for none.
     std::string medium_here(const Title &title) const
     {
+        if (!title.made_for.empty())
+            return ""; // what is kept for it is a PS5 disc
         if (std::string own = medium_file(title); game_file_here(own))
             return own;
         const library::EmulatorApp *retroarch = context_.library.emulator.app("retroarch");
@@ -9072,6 +9090,8 @@ class Library final : public app::Concept
     // sold on one.
     bool wants_medium(const Title &title) const
     {
+        if (!title.made_for.empty())
+            return false;
         if (!title.is_rom())
             return !art_server_.empty() && library::shelf_of(title) == library::Shelf::games &&
                    title.platform != library::Platform::unknown;
@@ -9085,7 +9105,7 @@ class Library final : public app::Concept
     // player's own.
     bool wants_full_cover(const Title &title, bool anew = false) const
     {
-        if (!prefs_.cases_3d || !prefs_.case_backs ||
+        if (!prefs_.cases_3d || !prefs_.case_backs || !title.made_for.empty() ||
             (!title.full_cover.empty() && !(anew && title.full_cover == full_file(title))))
             return false;
         // With an art server (orion::art_server_address) every keep case
@@ -12072,6 +12092,62 @@ class Library final : public app::Concept
         return out;
     }
 
+    // Console…: the consoles of one maker, a page at a time.
+    void open_machine_menu(int maker, app::Feedback &feedback, bool turning = false)
+    {
+        if (!turning)
+            menu_page_ = 0;
+        menu_maker_ = maker;
+        std::vector<ui::MenuItem> all =
+            orion::machines_of(maker, prefs_.title_systems.of(menu_title_));
+        const int total = static_cast<int>(all.size()) - 1; // after Back…
+        std::vector<ui::MenuItem> items;
+        if (!turning || menu_page_ == 0)
+            items.push_back(all.front());
+        const auto [begin, end] = page_begin(items, PagedMenu::machine, total);
+        for (int i = begin; i < end; ++i)
+            items.push_back(all[static_cast<std::size_t>(i) + 1]);
+        page_end(items, end, total);
+        menu_.set_items(std::move(items));
+        show_page(turning, feedback);
+    }
+
+    // The items of Console…; false for any other.
+    bool machine_item(int tag, app::Feedback &feedback)
+    {
+        const std::span<const library::GameMachine> machines = library::game_machines();
+        if (tag == kItemMachineMenu)
+        {
+            menu_.set_items(orion::machine_menu(prefs_.title_systems.of(menu_title_)));
+            open_menu(feedback);
+            return true;
+        }
+        if (tag >= kItemMachineMaker &&
+            tag < kItemMachineMaker + static_cast<int>(library::machine_makers().size()))
+        {
+            open_machine_menu(tag - kItemMachineMaker, feedback);
+            return true;
+        }
+        const bool own = tag == kItemMachineOwn;
+        if (!own && (tag < kItemMachine || tag >= kItemMachine + static_cast<int>(machines.size())))
+            return false;
+        const Title *title = find_title(menu_title_);
+        if (title == nullptr)
+            return true;
+        const library::GameMachine *machine =
+            own ? nullptr : &machines[static_cast<std::size_t>(tag - kItemMachine)];
+        prefs_.set_title_system(title->id,
+                                machine != nullptr ? std::string(machine->system) : std::string());
+        save_prefs();
+        context_.machines_changed = true;
+        // In the grid nothing of it is to be seen.
+        show_note(true, machine != nullptr ? trf("{0} looks like a game for {1} now",
+                                                 {title->name, std::string(machine->name)})
+                                           : trf("{0} has its own case again", {title->name}));
+        feedback.play(audio::Cue::place);
+        return true;
+    }
+
     // Label…: ORION's label for it, then the player's (the one it wears
     // marked Here) a page at a time, then New label….
     void open_label_menu(app::Feedback &feedback, bool turning = false)
@@ -12223,30 +12299,31 @@ class Library final : public app::Concept
     }
     CaseBand case_band_own(const Title &title) const
     {
-        if (library::shelf_of(title) == library::Shelf::homebrew)
+        const std::string &system = library::look_system(title);
+        if (system.empty() && library::shelf_of(title) == library::Shelf::homebrew)
         {
             // ORION's night whatever the theme, whose accent may be dark too.
             const Color night = Color::rgb(0x0b0e20);
             return {Color::rgb(0x161a3d), night, ui::readable(theme_.accent, night, 4.5f),
                     tr("HOMEBREW"), true};
         }
-        if (library::shelf_of(title) == library::Shelf::media)
+        if (system.empty() && library::shelf_of(title) == library::Shelf::media)
             return {Color::rgb(0x202228), Color::rgb(0xffc94a), Color::rgb(0x1a1204), tr("MEDIA")};
-        if (title.platform == library::Platform::ps4)
+        if (system.empty() && title.platform == library::Platform::ps4)
         {
             CaseBand band{Color::rgb(0x1f56c8), Color::rgb(0x003087), Color::rgb(0xffffff), "PS4"};
             band.console = true;
             band.rule = Color::rgb(0x001b52);
             return band;
         }
-        if (!title.is_rom())
+        if (system.empty())
         {
             CaseBand band{Color::rgb(0x1d5fe0), Color::rgb(0xfbfbfc), Color::rgb(0x0a0b0d), "PS5"};
             band.console = true;
             band.rule = Color::rgb(0x0b2f8a);
             return band;
         }
-        std::string name = library::short_system_name(title.system);
+        std::string name = library::short_system_name(system);
         for (char &c : name)
             c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         struct Known
@@ -12293,7 +12370,7 @@ class Library final : public app::Concept
         };
         for (const Known &known : kKnown)
         {
-            if (title.system != known.system)
+            if (system != known.system)
                 continue;
             CaseBand band{Color::rgb(known.rim), Color::rgb(known.fill), Color::rgb(known.ink),
                           name};
@@ -12367,9 +12444,12 @@ class Library final : public app::Concept
     // cut off the first letters of their titles.
     static bool names_its_machine(const Title &title)
     {
-        if (title.system == "Sony - PlayStation")
+        if (!library::shows_box_art(title))
+            return false;
+        const std::string &system = library::look_system(title);
+        if (system == "Sony - PlayStation")
             return title.side_strip;
-        return (title.system == "Sony - PlayStation 3" || title.system == "Microsoft - Xbox") &&
+        return (system == "Sony - PlayStation 3" || system == "Microsoft - Xbox") &&
                library::shows_whole_front(library::case_shape(title), icon_shape(title));
     }
     // A title's picture, width over height; 0 without one.
@@ -12417,8 +12497,9 @@ class Library final : public app::Concept
         if (shell == nullptr || !shell->sleeve)
             return shell;
         const library::CaseShape made = library::case_shape(title);
+        const std::string &system = library::look_system(title);
         const bool own = names_its_machine(title) || over_lid(made, icon_shape(title)) ||
-                         (title.is_rom() && made.kind != library::case_shape_of(title.system).kind);
+                         (!system.empty() && made.kind != library::case_shape_of(system).kind);
         return own ? nullptr : shell;
     }
     // The picture its console's cases have, whether or not this one is shown
@@ -12963,7 +13044,8 @@ class Library final : public app::Concept
     // the game a cover of another region; the player's own scan always goes.
     bool wears_full(const Title &title, const library::CaseShape &shape) const
     {
-        if (title.full_texture == 0 || title.full_width <= 0)
+        if (title.full_texture == 0 || title.full_width <= 0 ||
+            (!title.made_for.empty() && title.full_cover == full_file(title))) // a PS5 sleeve
             return false;
         const float scan = static_cast<float>(title.full_width) /
                            static_cast<float>(std::max(title.full_height, 1));
@@ -12978,9 +13060,12 @@ class Library final : public app::Concept
         face.shell = face.full ? nullptr : case_template(title);
         face.band = case_band(title);
         const bool labelled = face.band.label != case_band_own(title).label;
-        const bool plain = title.is_rom() && title.icon.empty();
+        // No box art on it, which would name its machine.
+        const bool plain = title.is_rom()
+                               ? title.icon.empty()
+                               : !title.made_for.empty() && !library::shows_box_art(title);
         face.header = shown_.chrome.badges && face.shell == nullptr && !face.full &&
-                      (plain || (face.keep() && (!title.is_rom() || labelled)));
+                      (plain || (face.keep() && (library::look_system(title).empty() || labelled)));
         face.band_frac = face.header ? (face.band.console ? 0.125f : 0.115f) : 0.0f;
         return face;
     }
@@ -13454,7 +13539,7 @@ class Library final : public app::Concept
         const float share = flat.band.console ? 0.125f : 0.115f;
         const float print = made.height - 2.0f * flat.ends;
         float sleeve = print;
-        if (title.is_rom())
+        if (library::shows_box_art(title))
         {
             const float needs = cover > 0.0f        ? (made.width - flat.left - flat.side) / cover
                                 : flat.band.printed ? 0.0f
@@ -14924,6 +15009,7 @@ class Library final : public app::Concept
     // first entry on the page is.
     int menu_page_ = 0;
     PagedMenu paged_ = PagedMenu::none;
+    int menu_maker_ = 0; // whose consoles the menu shows (library::machine_makers)
     int page_focus_ = 0;
     float check_started_ = 0.0f; // clock_ when the running check began
     // The last scan, the last look for box art, the last check for an update

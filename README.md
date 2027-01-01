@@ -321,6 +321,10 @@ within 30 minutes. Every step it took is written to
   its colour and its text's colour, and makes labels of your own (*New
   label*); Options on a title, *Label…*, gives it one of yours or ORION's
   back.
+- **Games rebuilt for the PS5**: a port or a recompiled game is a PS5 title to
+  the console. Options on it, *Console…*, says which one it was made for, and
+  it has that one's case, disc or cartridge and machine as it starts. Only its
+  looks change: it stays on its tab and starts as before.
 - **Themes players shared**: Settings, Appearance, *Browse themes* lists the
   themes in this repository's [themes](themes/) folder and tries on the one
   in focus; Cross keeps it. Yours can be there too: [themes/README.md](themes/README.md)

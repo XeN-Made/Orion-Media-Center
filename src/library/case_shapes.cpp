@@ -4,6 +4,8 @@
 
 #include "library/case_shapes.hpp"
 
+#include "library/game_machines.hpp"
+
 #include "library/medium_shapes.hpp"
 
 #include <algorithm>
@@ -250,6 +252,14 @@ CaseShape case_shape_of(std::string_view system, float cover)
     return best->kind == CaseKind::box ? made_for(*best, cover) : *best;
 }
 
+// A title's picture, width over height; 0 while that is not known.
+static float picture_shape(const Title &title)
+{
+    return title.icon_width > 0 && title.icon_height > 0
+               ? static_cast<float>(title.icon_width) / static_cast<float>(title.icon_height)
+               : 0.0f;
+}
+
 ShelfCase shelf_case(std::span<const Title *const> shelf)
 {
     struct System
@@ -269,21 +279,22 @@ ShelfCase shelf_case(std::span<const Title *const> shelf)
     };
     for (const Title *title : shelf)
     {
-        if (!title->is_rom())
+        const std::string &system = look_system(*title);
+        if (system.empty())
         {
             const CaseShape made = console_case_shape();
             holds(made.width, made.height);
             continue;
         }
         // A system's games mostly stand together.
-        if (at >= systems.size() || systems[at].name != title->system)
+        if (at >= systems.size() || systems[at].name != system)
         {
             const auto known =
                 std::find_if(systems.begin(), systems.end(),
-                             [title](const System &each) { return each.name == title->system; });
+                             [&system](const System &each) { return each.name == system; });
             at = static_cast<std::size_t>(known - systems.begin());
             if (known == systems.end())
-                systems.push_back({title->system, {}, {}});
+                systems.push_back({system, {}, {}});
         }
         if (title->icon_width > 0)
         {
@@ -340,12 +351,24 @@ CaseShape console_case_shape()
 
 CaseShape case_shape(const Title &title)
 {
-    if (!title.is_rom())
+    const std::string &system = look_system(title);
+    if (system.empty())
         return console_case_shape();
-    const bool seen = title.icon_width > 0 && title.icon_height > 0;
-    return case_shape_of(title.system, seen ? static_cast<float>(title.icon_width) /
-                                                  static_cast<float>(title.icon_height)
-                                            : 0.0f);
+    return case_shape_of(system, shows_box_art(title) ? picture_shape(title) : 0.0f);
+}
+
+bool shows_box_art(const Title &title)
+{
+    if (title.is_rom())
+        return true;
+    const float picture = picture_shape(title);
+    if (title.made_for.empty() || title.own_icon.empty() || picture <= 0.0f)
+        return false;
+    // The player's may be a square one all the same, as most are that are made
+    // for a home screen: a booklet where the case is a jewel case, and no box.
+    constexpr float kSquare = 0.1f;
+    return std::abs(std::log(picture)) > kSquare ||
+           case_shape_of(title.made_for, picture).kind == CaseKind::jewel;
 }
 
 } // namespace hui::library

@@ -708,12 +708,12 @@ TEST_F(LibraryDesign, CrossMovesATitleToACustomTabAndItIsRemembered)
 
     // Options opens the menu on Ciel Ouvert: Launch, Details, Open case,
     // Favourite, Hide,
-    // Rename, Label, Choose picture, Find other art, Find art by name, Choose music,
+    // Rename, Label, Console, Choose picture, Find other art, Find art by name, Choose music,
     // then Move to tab…, which lists the built-in shelves (Games, where it
     // is, then Homebrew and Media), the player's tabs and New tab….
     send(*design, press(hui::Action::menu));
     EXPECT_FALSE(last_cues_.empty());
-    for (int i = 0; i < 11; ++i)
+    for (int i = 0; i < 12; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     expect_drawable(*design);
@@ -754,7 +754,7 @@ TEST_F(LibraryDesign, SelectedTitlesMoveTogether)
     // Ciel Ouvert's menu: Select several sits after Move to tab… and, with a
     // tab of the player's there, Also show in….
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 13; ++i)
+    for (int i = 0; i < 14; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     // Ciel Ouvert ticked; Glyph Garden too, then back to untick nothing more.
@@ -794,7 +794,7 @@ TEST_F(LibraryDesign, TickedTitlesAreStarredAndHiddenTogether)
     const auto start_selecting = [&]
     {
         send(*design, press(hui::Action::menu));
-        for (int i = 0; i < 12; ++i)
+        for (int i = 0; i < 13; ++i)
             send(*design, nav(Direction::down));
         send(*design, press(hui::Action::confirm));
     };
@@ -838,7 +838,7 @@ TEST_F(LibraryDesign, ATitleIsShownOnAnotherTabToo)
     auto design = with_fixture();
     // Ciel Ouvert's menu: Also show in… sits after Move to tab….
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 12; ++i)
+    for (int i = 0; i < 13; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     // exFAT first, under the heading; then Series.
@@ -867,7 +867,7 @@ TEST_F(LibraryDesign, EveryTabCanBeChosenPastTheFirstPage)
     auto design = with_fixture();
     // Ciel Ouvert's menu: Move to tab… comes before Also show in….
     send(*design, press(hui::Action::menu));
-    for (int i = 0; i < 11; ++i)
+    for (int i = 0; i < 12; ++i)
         send(*design, nav(Direction::down));
     send(*design, press(hui::Action::confirm));
     // Games, Homebrew, Media, the first eight tabs, then More….
@@ -898,7 +898,7 @@ TEST_F(LibraryDesign, ATitleIsMovedWithinItsTab)
     const auto arrange = [&]
     {
         send(*design, press(hui::Action::menu));
-        for (int i = 0; i < 13; ++i)
+        for (int i = 0; i < 14; ++i)
             send(*design, nav(Direction::down));
         send(*design, press(hui::Action::confirm));
     };

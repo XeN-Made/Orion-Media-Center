@@ -136,6 +136,10 @@ class Shell
     {
         return std::exchange(context_.new_names, {});
     }
+    bool take_machines_change()
+    {
+        return std::exchange(context_.machines_changed, false);
+    }
     bool take_kinds_change()
     {
         return std::exchange(context_.kinds_changed, false);

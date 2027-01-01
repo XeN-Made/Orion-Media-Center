@@ -48,6 +48,10 @@ struct CaseShape
 // titles, else its system's (by the libretro database name) that its cover
 // was printed for. Homebrew and media take a PS5-sized case.
 CaseShape case_shape(const Title &title);
+// Whether its picture is box art, printed for the front of such a case, and not
+// the square one a console title has on the home screen. A title shown as a game
+// of another console has one once the player gave it one.
+bool shows_box_art(const Title &title);
 // The Blu-ray case a console title of the PS5's own stands in (what
 // case_shape gives for one).
 CaseShape console_case_shape();

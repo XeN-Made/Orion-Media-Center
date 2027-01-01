@@ -45,6 +45,7 @@ src/library/drive_games.cpp
 src/library/emulators.cpp
 src/library/favourites.cpp
 src/library/game_files.cpp
+src/library/game_machines.cpp
 src/library/game_names.cpp
 src/library/game_set.cpp
 src/library/icon.cpp

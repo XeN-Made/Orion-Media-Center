@@ -5,6 +5,7 @@
 #include "library_scenes.hpp"
 
 #include "core/save_file.hpp"
+#include "library/game_machines.hpp"
 #include "library/library.hpp"
 #include "orion/prefs.hpp"
 #include "orion/romm.hpp"
@@ -142,6 +143,72 @@ TEST_F(LibraryMenus, ATitleTakesANameOfThePlayersAndItsOwnBack)
     EXPECT_TRUE(played(Cue::modal_close));
     EXPECT_EQ(saved().title_name(kFirst), "");
     EXPECT_EQ(context_.new_names.size(), 2u);
+}
+
+// Console…: the maker, then the console, a page at a time; Automatic takes it
+// back.
+TEST_F(LibraryMenus, ARebuiltGameIsShownAsTheOneItWas)
+{
+    auto design = show();
+    choose(*design, "Console…");
+    EXPECT_EQ(menu_rows(*design)[0].label, "Automatic");
+    EXPECT_TRUE(menu_rows(*design)[0].here);
+    pick(*design, "Nintendo");
+    pick(*design, "More…");
+    pick(*design, "Game Boy Advance");
+    EXPECT_TRUE(played(Cue::place));
+    EXPECT_EQ(saved().title_systems.of(kFirst), "Nintendo - Game Boy Advance");
+    EXPECT_TRUE(std::exchange(context_.machines_changed, false));
+    EXPECT_TRUE(
+        says(*design, std::string(kFirstName) + " looks like a game for Game Boy Advance now"))
+        << screen(*design);
+
+    // Back… from a maker's first page goes to the makers.
+    choose(*design, "Console…");
+    EXPECT_FALSE(menu_rows(*design)[0].here);
+    pick(*design, "Sega");
+    pick(*design, "Back…");
+    pick(*design, "Automatic");
+    EXPECT_EQ(saved().title_systems.of(kFirst), "");
+    EXPECT_TRUE(context_.machines_changed);
+}
+
+// What the app does with the choice, in the 3D cases and over the whole
+// screen: every console in turn, and back to none.
+TEST_F(LibraryMenus, EveryConsoleCanBeChosenWhileItsCaseIsInView)
+{
+    hui::orion::LibraryPrefs prefs = saved();
+    prefs.view = "cases";
+    prefs.cases_3d = prefs.case_backs = prefs.full_screen = true;
+    ASSERT_TRUE(hui::orion::save_prefs(dir_, prefs));
+    auto design = show();
+    const auto applied = [&]
+    {
+        ASSERT_TRUE(std::exchange(context_.machines_changed, false));
+        EXPECT_EQ(hui::library::apply_machines(library_, saved().title_systems), 1);
+        ++library_.generation;
+        send(*design, idle(), 0.3f);
+        EXPECT_FALSE(screen(*design).empty());
+    };
+    for (const hui::library::GameMachine &machine : hui::library::game_machines())
+    {
+        SCOPED_TRACE(std::string(machine.system));
+        choose(*design, "Console…");
+        pick(*design, machine.maker.empty() ? "Others" : std::string(machine.maker));
+        const auto offered = [&]
+        {
+            const std::vector<MenuRow> rows = menu_rows(*design);
+            return std::any_of(rows.begin(), rows.end(),
+                               [&](const MenuRow &row) { return row.label == machine.name; });
+        };
+        while (!offered())
+            pick(*design, "More…");
+        pick(*design, std::string(machine.name));
+        applied();
+    }
+    choose(*design, "Console…");
+    pick(*design, "Automatic");
+    applied();
 }
 
 // Label…: ORION's labels for the console's kinds of title, the player's

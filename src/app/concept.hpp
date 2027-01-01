@@ -145,6 +145,9 @@ struct Context
     // or took one away: the app applies the kinds they give between frames
     // (library::apply_kinds) and bumps library.generation.
     bool kinds_changed = false;
+    // The player chose the console titles were made for: the app applies it
+    // (library::apply_machines) and bumps library.generation.
+    bool machines_changed = false;
     // PS5 games just installed where ShadowMountPlus looks (the folder or the
     // image of each): the app lists them between frames (library::add_titles)
     // and bumps library.generation.

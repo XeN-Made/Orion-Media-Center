@@ -84,6 +84,10 @@ enum : int
     kItemFoundShare = 11500,  // + an index in found_shares_
     kItemTabPlace = 12000, // where a new tab goes: 0 the tab bar, else 1 + an index in place_keys_
     kItemCopy = 13000,     // + the tab's index: shown there too (or not any more)
+    kItemMachineMenu = 14500,  // Console…: the one a rebuilt game was made for
+    kItemMachineOwn,           // none: the PS5 title it is
+    kItemMachineMaker = 14510, // + an index in library::machine_makers()
+    kItemMachine = 14600,      // + an index in library::game_machines()
 };
 } // namespace menu_tags
 
@@ -114,7 +118,10 @@ struct TitleMenu
     std::optional<std::string> copy_here; // the tab in view, where it is shown as a copy
     bool arrange = false;                 // its place in this tab can be changed
     bool full_screen = false;             // the library is: the way out of it is here
-    bool removable = false;               // Remove… (orion::removable)
+    // A title of the console's own that can be shown as a game of another:
+    // that one's name, empty for none. Not for a game for an emulator.
+    std::optional<std::string> made_for;
+    bool removable = false; // Remove… (orion::removable)
 };
 
 // A title's menu: starting it, what it looks and sounds like, where it is
@@ -148,6 +155,13 @@ TickedDelete deleted_together(const library::Library &library,
 
 // What Remove… opens: the ways this title can go.
 std::vector<ui::MenuItem> remove_menu(const library::Title &title);
+
+// What Console… opens: none, then who made them. The one of the console that
+// was chosen (a system of library::game_machines; empty: none) is named.
+std::vector<ui::MenuItem> machine_menu(const std::string &chosen);
+// The consoles of one maker (an index in library::machine_makers()), the
+// chosen one marked Here.
+std::vector<ui::MenuItem> machines_of(int maker, const std::string &chosen);
 
 // What the menu of the ticked titles depends on.
 struct SelectionMenu
